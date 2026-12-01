@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+
+import json
+
+import numpy
+
+from lian.config.constants import SYMBOL_OR_STATE
+from lian.util import util
+from lian.util.data_model import DataModel
+from lian.common_structs import (
+    AccessPoint,
+    BitVectorManager,
+    State,
+    StateDefNode,
+    StmtStatus,
+    Symbol,
+    SymbolDefNode,
+    SymbolStateSpace,
+)
+from lian.util.loader.base import (
+    MethodLevelAnalysisResultLoader,
+    _iter_loader_columns,
+    json_dict_value_list_to_set_hook,
+)
+
+
+class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+
+    def unflatten_item_dataframe_when_loading(self, _id, flattened_item):
+        manager = BitVectorManager()
+        counter = 0
+        id_to_bit_pos = {}
+        bit_pos_to_id = {}
+        if isinstance(flattened_item, list):
+            for row in flattened_item:
+                counter += 1
+                bit_id = None
+                state_id = row.get("state_id")
+                symbol_id = row.get("symbol_id")
+                if state_id:
+                    bit_id = StateDefNode(index=int(row["index"]), state_id=int(state_id), stmt_id=int(row["stmt_id"]))
+                elif symbol_id:
+                    bit_id = SymbolDefNode(index=int(row["index"]), symbol_id=int(symbol_id), stmt_id=int(row["stmt_id"]))
+                if not bit_id:
+                    continue
+                bit_pos = int(row["bit_pos"])
+                bit_pos_to_id[bit_pos] = bit_id
+                id_to_bit_pos[bit_id] = bit_pos
+            manager.counter = counter
+            manager.id_to_bit_pos = id_to_bit_pos
+            manager.bit_pos_to_id = bit_pos_to_id
+            return manager
+        for row in flattened_item:
+            counter += 1
+            bit_id = None
+            if row.state_id:
+                bit_id = StateDefNode(index = int(row.index), state_id = int(row.state_id), stmt_id = int(row.stmt_id))
+            elif row.symbol_id:
+                bit_id = SymbolDefNode(index = int(row.index), symbol_id = int(row.symbol_id), stmt_id = int(row.stmt_id))
+            if not bit_id:
+                continue
+            bit_pos_to_id[int(row.bit_pos)] = bit_id
+            id_to_bit_pos[bit_id] = int(row.bit_pos)
+        manager.counter = counter
+        manager.id_to_bit_pos = id_to_bit_pos
+        manager.bit_pos_to_id = bit_pos_to_id
+        return manager
+
+    def flatten_item_when_saving(self, method_id, bit_vector_manager: BitVectorManager):
+        return bit_vector_manager.to_dict(method_id)
+
+
+class StmtStatusLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+    def estimate_flattened_bytes(self, flattened_item) -> int:
+        if not flattened_item:
+            return 0
+        total = 0
+        for row in flattened_item:
+            total += (
+                len(row["in_symbol_bits"])
+                + len(row["out_symbol_bits"])
+                + len(row["in_state_bits"])
+                + len(row["out_state_bits"])
+            )
+        return total
+
+    def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
+        stmt_to_status = {}
+        sym_node_cache, state_node_cache = {}, {}
+        sym_bits_str_cache, state_bits_str_cache = {}, {}
+
+        def _parse_def_bits(raw_str, cls, id_key, str_cache, node_cache):
+            if not raw_str or raw_str == "[]":
+                return set()
+            cached = str_cache.get(raw_str)
+            if cached is None:
+                nodes = []
+                for item in json.loads(raw_str):
+                    key = (int(item["index"]), int(item[id_key]), int(item["stmt_id"]))
+                    node = node_cache.get(key)
+                    if node is None:
+                        node = cls(key[0], key[1], key[2])
+                        node_cache[key] = node
+                    nodes.append(node)
+                cached = tuple(nodes)
+                str_cache[raw_str] = cached
+            return set(cached)
+
+        def _parse_int_list(raw):
+            return [] if (not raw or raw == "[]") else json.loads(raw)
+
+        cols = (
+            "stmt_id",
+            "defined_symbol",
+            "used_symbols",
+            "implicitly_defined_symbols",
+            "implicitly_used_symbols",
+            "in_symbol_bits",
+            "out_symbol_bits",
+            "defined_states",
+            "in_state_bits",
+            "out_state_bits",
+            "field",
+        )
+        for (
+            stmt_id,
+            defined_symbol,
+            used_symbols,
+            implicitly_defined_symbols,
+            implicitly_used_symbols,
+            in_symbol_bits,
+            out_symbol_bits,
+            defined_states,
+            in_state_bits,
+            out_state_bits,
+            field_name,
+        ) in _iter_loader_columns(flattened_item, cols):
+            stmt_to_status[stmt_id] = StmtStatus(
+                stmt_id = int(stmt_id),
+                defined_symbol = int(defined_symbol),
+                used_symbols = _parse_int_list(used_symbols),
+                implicitly_defined_symbols = _parse_int_list(implicitly_defined_symbols),
+                implicitly_used_symbols = _parse_int_list(implicitly_used_symbols),
+                in_symbol_bits = _parse_def_bits(in_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
+                out_symbol_bits = _parse_def_bits(out_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
+                defined_states = set() if (not defined_states or defined_states == "[]") else set(json.loads(defined_states)),
+                in_state_bits = _parse_def_bits(in_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
+                out_state_bits = _parse_def_bits(out_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
+                field_name = field_name,
+            )
+        return stmt_to_status
+
+    def flatten_item_when_saving(self, method_id, stmt_to_status: dict[int, StmtStatus]):
+        sym_node_str, state_node_str = {}, {}
+        sym_bits_cache, state_bits_cache = {}, {}
+        # Hold references to cached bit sets for the duration of the loop so
+        # Python cannot recycle id(bit_set) while iterating.
+        kept_sets = []
+
+        def _dump_int_seq(seq):
+            if not seq:
+                return "[]"
+            parts = []
+            for x in seq:
+                if isinstance(x, (int, numpy.integer)):
+                    parts.append(str(int(x)))
+                else:
+                    return json.dumps(list(seq) if isinstance(seq, set) else seq)
+            return "[" + ", ".join(parts) + "]"
+
+        def _dump_def_bits(bit_set, cls, id_key, node_cache, bits_cache):
+            if not bit_set:
+                return "[]"
+            sid = id(bit_set)
+            cached = bits_cache.get(sid)
+            if cached is not None:
+                return cached
+            parts = []
+            for b in bit_set:
+                s = node_cache.get(b)
+                if s is None:
+                    if isinstance(b, cls):
+                        s = f'{{"index": {int(b.index)}, "{id_key}": {int(getattr(b, id_key))}, "stmt_id": {int(b.stmt_id)}}}'
+                    else:
+                        s = json.dumps(b.to_simple_dict())
+                    node_cache[b] = s
+                parts.append(s)
+            res = "[" + ", ".join(parts) + "]"
+            kept_sets.append(bit_set)
+            bits_cache[sid] = res
+            return res
+
+        all_status = []
+        for _, status in stmt_to_status.items():
+            all_status.append({
+                "method_id"                 : method_id,
+                "stmt_id"                   : status.stmt_id,
+                "defined_symbol"            : status.defined_symbol,
+                "used_symbols"              : _dump_int_seq(status.used_symbols),
+                "implicitly_defined_symbols": _dump_int_seq(status.implicitly_defined_symbols),
+                "implicitly_used_symbols"   : _dump_int_seq(status.implicitly_used_symbols),
+                "in_symbol_bits"            : _dump_def_bits(status.in_symbol_bits, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache),
+                "out_symbol_bits"           : _dump_def_bits(status.out_symbol_bits, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache),
+                "defined_states"            : _dump_int_seq(status.defined_states),
+                "in_state_bits"             : _dump_def_bits(status.in_state_bits, StateDefNode, "state_id", state_node_str, state_bits_cache),
+                "out_state_bits"            : _dump_def_bits(status.out_state_bits, StateDefNode, "state_id", state_node_str, state_bits_cache),
+                "field"                     : status.field_name,
+            })
+        return all_status
+
+
+class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+    def unflatten_item_dataframe_when_loading(self, _id, flattened_item):
+        symbol_state_space = SymbolStateSpace()
+        cols = (
+            "symbol_or_state",
+            "stmt_id",
+            "symbol_id",
+            "source_unit_id",
+            "name",
+            "default_data_type",
+            "states",
+            "access_path",
+            "tangping_elements",
+            "fields",
+            "array",
+            "data_type",
+            "state_type",
+            "state_id",
+            "value",
+            "tangping_flag",
+        )
+        for (
+            symbol_or_state,
+            stmt_id,
+            symbol_id,
+            source_unit_id,
+            name,
+            default_data_type,
+            states,
+            raw_ap,
+            raw_tp,
+            raw_fields,
+            raw_array,
+            data_type,
+            state_type,
+            state_id,
+            value,
+            tangping_flag,
+        ) in _iter_loader_columns(flattened_item, cols):
+            if symbol_or_state == SYMBOL_OR_STATE.SYMBOL:
+                item = Symbol(
+                    stmt_id = stmt_id,
+                    symbol_id = symbol_id,
+                    source_unit_id = source_unit_id,
+                    name = name,
+                    default_data_type = default_data_type,
+                    states = {int(s) for s in states} if (states is not None and len(states) > 0) else set(),
+                    symbol_or_state = symbol_or_state
+                )
+            else:
+                if not raw_ap or raw_ap == "[]":
+                    access_path = []
+                else:
+                    access_path = [
+                        AccessPoint(
+                            kind = access_path_point['kind'],
+                            key = access_path_point['key'],
+                            state_id = access_path_point['state_id']
+                        )
+                        for access_path_point in json.loads(raw_ap)
+                    ]
+                if not raw_tp or raw_tp == "[]":
+                    tangping_elements = set()
+                else:
+                    tangping_elements = json.loads(raw_tp)
+                    if isinstance(tangping_elements, list):
+                        tangping_elements = set(tangping_elements)
+                fields = {} if (not raw_fields or raw_fields == "{}") else json.loads(raw_fields, object_hook=json_dict_value_list_to_set_hook)
+                array = [] if (not raw_array or raw_array == "[]") else json.loads(raw_array, object_hook=json_dict_value_list_to_set_hook)
+                item = State(
+                    stmt_id = stmt_id,
+                    data_type = data_type,
+                    state_type = state_type,
+                    state_id = state_id,
+                    value = value,
+                    fields = fields,
+                    array = array,
+                    tangping_flag = tangping_flag,
+                    tangping_elements = tangping_elements,
+                    access_path = access_path,
+                    symbol_or_state = symbol_or_state
+                )
+            symbol_state_space.add(item)
+
+        return symbol_state_space
+
+    def flatten_item_when_saving(self, _id, symbol_state_space: SymbolStateSpace):
+        return symbol_state_space.to_dict(_id)
+
+    def estimate_flattened_bytes(self, flattened_item) -> int:
+        if not flattened_item:
+            return 0
+        total = 0
+        for row in flattened_item:
+            total += 256
+            if isinstance(row, dict):
+                for col in ("fields", "array", "tangping_elements", "access_path", "value"):
+                    val = row.get(col)
+                    if isinstance(val, str):
+                        total += len(val)
+                states = row.get("states")
+                if states:
+                    total += len(states) * 8
+        return total
+
+
+class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+
+    # @profile
+    def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
+        defined_symbols = {}
+        if isinstance(flattened_item, list):
+            for row in flattened_item:
+                symbol_id = row["symbol_id"]
+                if symbol_id not in defined_symbols:
+                    defined_symbols[symbol_id] = set()
+                for each_defined in row["defined"]:
+                    if isinstance(each_defined, (tuple, numpy.ndarray)):
+                        defined_symbols[symbol_id].add(
+                            SymbolDefNode(index=int(each_defined[0]), symbol_id=int(symbol_id), stmt_id=int(each_defined[1]))
+                        )
+                    else:
+                        defined_symbols[symbol_id].add(each_defined)
+            return defined_symbols
+        for row in flattened_item:
+            if row.symbol_id not in defined_symbols:
+                defined_symbols[row.symbol_id] = set()
+
+            defined = row.defined
+            for each_defined in defined:
+                if isinstance(each_defined, (tuple, numpy.ndarray)):
+                    defined_symbols[row.symbol_id].add(
+                        SymbolDefNode(index = int(each_defined[0]), symbol_id = int(row.symbol_id), stmt_id = int(each_defined[1]))
+                    )
+
+                else:
+                    defined_symbols[row.symbol_id].add(each_defined)
+
+        return defined_symbols
+
+    def flatten_item_when_saving(self, method_id, defined_symbols):
+        all_defined = []
+        for symbol_id, defined_set in defined_symbols.items():
+            defined = []
+            for each_defined in defined_set:
+                if isinstance(each_defined, SymbolDefNode):
+                    defined.append((each_defined.index, each_defined.stmt_id))
+
+                else:
+                    defined.append(each_defined)
+
+            all_defined.append({
+                "method_id": method_id,
+                "symbol_id": symbol_id,
+                "defined": defined
+            })
+        return all_defined
+
+
+class MethodStateToDefinedLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+
+    def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
+        defined_states = {}
+        if isinstance(flattened_item, list):
+            if not flattened_item:
+                return defined_states
+            for row in flattened_item:
+                state_id = row.get("state_id")
+                if util.is_empty(state_id):
+                    continue
+                if state_id not in defined_states:
+                    defined_states[state_id] = set()
+                defined_vals = row.get("defined")
+                if util.is_empty(defined_vals):
+                    continue
+                for each_defined in defined_vals:
+                    if isinstance(each_defined, (list, tuple)) and len(each_defined) >= 2:
+                        defined_states[state_id].add(
+                            StateDefNode(
+                                index=int(each_defined[0]),
+                                state_id=int(state_id),
+                                stmt_id=int(each_defined[1]),
+                            )
+                        )
+            return defined_states
+        if util.is_empty(flattened_item) or not isinstance(flattened_item, DataModel):
+            return defined_states
+        for row in flattened_item:
+            state_id = getattr(row, "state_id", None)
+            if util.is_empty(state_id):
+                continue
+            if state_id not in defined_states:
+                defined_states[state_id] = set()
+            defined_vals = getattr(row, "defined", None)
+            if util.is_empty(defined_vals):
+                continue
+            for each_defined in defined_vals:
+                if isinstance(each_defined, (list, tuple)) and len(each_defined) >= 2:
+                    defined_states[state_id].add(
+                        StateDefNode(
+                            index=int(each_defined[0]),
+                            state_id=int(state_id),
+                            stmt_id=int(each_defined[1]),
+                        )
+                    )
+        return defined_states
+
+    def flatten_item_when_saving(self, method_id, defined_states):
+        all_defined = []
+        if util.is_empty(defined_states) or not hasattr(defined_states, "items"):
+            return all_defined
+        for state_id, defined_set in defined_states.items():
+            defined = []
+            for each_defined in defined_set:
+                if isinstance(each_defined, StateDefNode):
+                    defined.append((each_defined.index, each_defined.stmt_id))
+
+                else:
+                    defined.append(each_defined)
+
+            all_defined.append({
+                "method_id": method_id,
+                "state_id": state_id,
+                "defined": defined
+            })
+        return all_defined
+
+
+class MethodSymbolToUsedLoader(MethodLevelAnalysisResultLoader):
+    def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
+        stmt_to_use = {}
+        for row in flattened_item:
+            stmt_to_use[row.symbol_id] = set(row.used)
+        return stmt_to_use
+
+    def flatten_item_when_saving(self, method_id, used_symbols):
+        all_used = []
+        for symbol_id, used in used_symbols.items():
+            all_used.append({
+                "method_id": method_id,
+                "symbol_id": symbol_id,
+                "used": list(used)
+            })
+        return all_used
