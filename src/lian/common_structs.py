@@ -33,6 +33,8 @@ from lian.config.constants import (
 from lian.config import config
 
 class BasicElement:
+    __slots__ = ()
+
     def get_id(self):
         pass
 
@@ -458,7 +460,7 @@ class SimpleSet:
     def __contains__(self, index):
         return index in self.all_data
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class Scope(BasicElement):
     unit_id: int = -1
     stmt_id: int = -1
@@ -523,7 +525,7 @@ class ControlFlowGraph(BasicGraph):
         else:
             super().add_edge(src_stmt, dst_stmt, control_flow_type)
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class AccessPoint:
     kind: int = ACCESS_POINT_KIND.TOP_LEVEL
     key: str = ""
@@ -580,8 +582,9 @@ class AccessPoint:
 
 #global_unique_id = config.START_INDEX
 global_state_id = config.START_INDEX
+_EMPTY_FROZENSET = frozenset()
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class State(BasicElement):
     """
     state_id: _id
@@ -595,7 +598,7 @@ class State(BasicElement):
     state_type: int = STATE_TYPE_KIND.REGULAR
 
     data_type: str = ""
-    data_type_ids: set[int] = dataclasses.field(default_factory=set)
+    data_type_ids: frozenset[int] = _EMPTY_FROZENSET
 
     value: object = ""
     fields: dict = dataclasses.field(default_factory=lambda: {})
@@ -797,7 +800,7 @@ class State(BasicElement):
 
         return access_path_str[:-1] if access_path_str else ""
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class Symbol(BasicElement):
     """
     symbol_id: _id
@@ -866,7 +869,7 @@ class Symbol(BasicElement):
 
         return result
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class ParameterMapping:
     arg_index_in_space: int = -1
     arg_state_id: int = -1
@@ -1390,7 +1393,7 @@ class SymbolDefNode:
             "stmt_id": int(self.stmt_id)
         }
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class StmtStatus:
     stmt_id: int = -1
 
@@ -1499,7 +1502,6 @@ class StateFlowGraph(SymbolGraph):
                 return
             self._add_one_edge(src_node, dst_node, weight)
 
-@dataclasses.dataclass
 class SFGNode:
     """
     node_type: the type of sfg node (symbol or state)
@@ -1510,6 +1512,19 @@ class SFGNode:
     name: the name of symbol node
     value: the value of state node
     """
+    __slots__ = (
+        "node_type",
+        "def_stmt_id",
+        "index",
+        "node_id",
+        "name",
+        "context_id",
+        "line_no",
+        "access_path",
+        "operation",
+        "stmt",
+        "_hash",
+    )
 
     # @profile
     def __init__(self, node_type=-1, def_stmt_id=-1, method_id=-1, index=-1, node_id=-1, context=None, stmt=None, name="ep", access_path=[]):
@@ -1605,7 +1620,7 @@ class SFGNode:
         self.node_type, self.def_stmt_id, self.index, self.node_id, self.context_id, self.name, self.stmt, self.line_no, self.operation, self.access_path= tup
         return self
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class SFGEdge:
     """
     edge_type: the type of sfg edge (SYMBOL_FLOW, STATE COPY, STATE INCLUSION etc.)
@@ -2404,6 +2419,8 @@ class Parameter:
         return hash((self.method_id, self.position, self.name, self.symbol_id))
 
 class CallSite:
+    __slots__ = ("caller_id", "call_stmt_id", "callee_id")
+
     def __init__(self, caller_id, call_stmt_id, callee_id):
         self.caller_id = caller_id
         self.call_stmt_id = call_stmt_id
@@ -2440,7 +2457,7 @@ class CallSite:
     def hash(self):
         return self.__hash__()
 
-@dataclasses.dataclass(frozen=True)  # frozen=True Make it immutable
+@dataclasses.dataclass(frozen=True, slots=True)  # frozen=True Make it immutable
 class CallPath:
     path: tuple = dataclasses.field(default_factory=tuple)
 

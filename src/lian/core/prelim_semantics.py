@@ -1026,7 +1026,7 @@ class P2PrelimSemanticAnalysis:
 
     def unset_states_of_defined_symbol(self, stmt_id, frame: ComputeFrame, status: StmtStatus):
         defined_symbol = frame.symbol_state_space[status.defined_symbol]
-        if defined_symbol:
+        if isinstance(defined_symbol, Symbol):
             defined_symbol.states = set()
         status.implicitly_defined_symbols = []
 
@@ -1034,7 +1034,7 @@ class P2PrelimSemanticAnalysis:
         self, stmt_id, frame: ComputeFrame, status: StmtStatus, old_defined_symbol_states, old_implicitly_defined_symbols, old_status_defined_states
     ):
         defined_symbol = frame.symbol_state_space[status.defined_symbol]
-        if defined_symbol:
+        if isinstance(defined_symbol, Symbol):
             defined_symbol.states = old_defined_symbol_states
         status.implicitly_defined_symbols = old_implicitly_defined_symbols
         status.defined_states = old_status_defined_states
@@ -1043,7 +1043,7 @@ class P2PrelimSemanticAnalysis:
         outdated_state_indexes = set()
         for defined_symbol_index in [status.defined_symbol, *status.implicitly_defined_symbols]:
             defined_symbol = frame.symbol_state_space[defined_symbol_index]
-            if defined_symbol:
+            if isinstance(defined_symbol, Symbol):
                 for each_state_index in defined_symbol.states:
                     if frame.state_bit_vector_manager.exist_state_index(each_state_index):
                         outdated_state_indexes.add(each_state_index)
@@ -1168,7 +1168,7 @@ class P2PrelimSemanticAnalysis:
             self.collect_defined_states_amount_for_debug(stmt_id, stmt, len(new_out_states), in_states)
 
         new_defined_symbol_states = set()
-        if defined_symbol := frame.symbol_state_space[status.defined_symbol]:
+        if isinstance(defined_symbol := frame.symbol_state_space[status.defined_symbol], Symbol):
             new_defined_symbol_states = defined_symbol.states
 
         if new_out_states:
