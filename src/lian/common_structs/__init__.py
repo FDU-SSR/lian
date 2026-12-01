@@ -2,9 +2,7 @@
 
 import builtins
 
-try:
-    builtins.profile
-except AttributeError:
+if not hasattr(builtins, "profile"):
     def _noop_profile(func):
         return func
     builtins.profile = _noop_profile

@@ -2583,12 +2583,16 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         return node
 
     def _serialize_edge(self, edge: SFGEdge):
-        if isinstance(edge, SFGEdge) and type(edge.name) is str:
-            try:
-                name_json = '""' if edge.name == "" else json.dumps(edge.name)
-                return f"[{int(edge.edge_type)}, {int(edge.stmt_id)}, {int(edge.round)}, {int(edge.pos)}, {name_json}]"
-            except (TypeError, ValueError):
-                pass
+        if (
+            isinstance(edge, SFGEdge)
+            and self._is_int_like(edge.edge_type)
+            and self._is_int_like(edge.stmt_id)
+            and self._is_int_like(edge.round)
+            and self._is_int_like(edge.pos)
+            and type(edge.name) is str
+        ):
+            name_json = '""' if edge.name == "" else json.dumps(edge.name)
+            return f"[{int(edge.edge_type)}, {int(edge.stmt_id)}, {int(edge.round)}, {int(edge.pos)}, {name_json}]"
         return json.dumps(edge.to_tuple(), default=self._json_default)
 
     def _deserialize_edge(self, raw_edge):
