@@ -1896,6 +1896,9 @@ class MethodDefUseSummary:
             this_symbol_id = self.this_symbol_id
         )
 
+def _copy_int_set_dict(d):
+    return {k: v.copy() if isinstance(v, set) else copy.deepcopy(v) for k, v in d.items()}
+
 @dataclasses.dataclass
 class MethodSummaryTemplate:
     key: int = -1
@@ -1913,13 +1916,13 @@ class MethodSummaryTemplate:
     def copy(self):
         summary = MethodSummaryTemplate(
             key = self.key,
-            parameter_symbols = copy.deepcopy(self.parameter_symbols),
-            defined_external_symbols = copy.deepcopy(self.defined_external_symbols),
-            used_external_symbols = copy.deepcopy(self.used_external_symbols),
-            return_symbols = copy.deepcopy(self.return_symbols),
-            key_dynamic_content = copy.deepcopy(self.key_dynamic_content),
+            parameter_symbols = _copy_int_set_dict(self.parameter_symbols),
+            defined_external_symbols = _copy_int_set_dict(self.defined_external_symbols),
+            used_external_symbols = _copy_int_set_dict(self.used_external_symbols),
+            return_symbols = _copy_int_set_dict(self.return_symbols),
+            key_dynamic_content = _copy_int_set_dict(self.key_dynamic_content),
             dynamic_call_stmts = self.dynamic_call_stmts.copy(),
-            this_symbols = copy.deepcopy(self.this_symbols),
+            this_symbols = _copy_int_set_dict(self.this_symbols),
             external_symbol_to_state = self.external_symbol_to_state.copy(),
             raw_to_new_index = self.raw_to_new_index.copy(),
             index_to_default_value = self.index_to_default_value.copy()
@@ -2050,13 +2053,13 @@ class MethodSummaryInstance(MethodSummaryTemplate):
     def copy(self):
         summary = MethodSummaryInstance(
             key=self.call_site,
-            parameter_symbols=copy.deepcopy(self.parameter_symbols),
-            defined_external_symbols=copy.deepcopy(self.defined_external_symbols),
-            used_external_symbols=copy.deepcopy(self.used_external_symbols),
-            return_symbols=copy.deepcopy(self.return_symbols),
-            key_dynamic_content=copy.deepcopy(self.key_dynamic_content),
+            parameter_symbols=_copy_int_set_dict(self.parameter_symbols),
+            defined_external_symbols=_copy_int_set_dict(self.defined_external_symbols),
+            used_external_symbols=_copy_int_set_dict(self.used_external_symbols),
+            return_symbols=_copy_int_set_dict(self.return_symbols),
+            key_dynamic_content=_copy_int_set_dict(self.key_dynamic_content),
             dynamic_call_stmts=self.dynamic_call_stmts.copy(),
-            this_symbols=copy.deepcopy(self.this_symbols),
+            this_symbols=_copy_int_set_dict(self.this_symbols),
             external_symbol_to_state=self.external_symbol_to_state.copy(),
             raw_to_new_index=self.raw_to_new_index.copy(),
             index_to_default_value=self.index_to_default_value.copy(),
