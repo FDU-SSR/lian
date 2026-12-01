@@ -276,27 +276,28 @@ class BasicGraph:
         return satisfying_nodes
 
 class BasicGraphWithSelfCircle(BasicGraph):
-    def _add_one_edge(self, src_stmt_id, dst_stmt_id, weight):
-        def _coerce(x):
-            if isinstance(x, (int, numpy.int64)):
-                return int(x)
-            if isinstance(x, (float, numpy.floating)):
-                if util.is_empty(x):
-                    return None
-                if float(x).is_integer():
-                    return int(x)
+    @staticmethod
+    def _coerce_node_id(x):
+        if isinstance(x, (int, numpy.int64)):
+            return int(x)
+        if isinstance(x, (float, numpy.floating)):
+            if util.is_empty(x):
                 return None
-            if isinstance(x, str):
-                s = x.strip()
-                if not s:
-                    return None
-                if s.lstrip('-').isdigit():
-                    return int(s)
-                return s
-            return x
+            if float(x).is_integer():
+                return int(x)
+            return None
+        if isinstance(x, str):
+            s = x.strip()
+            if not s:
+                return None
+            if s.lstrip('-').isdigit():
+                return int(s)
+            return s
+        return x
 
-        src_id = _coerce(src_stmt_id)
-        dst_id = _coerce(dst_stmt_id)
+    def _add_one_edge(self, src_stmt_id, dst_stmt_id, weight):
+        src_id = self._coerce_node_id(src_stmt_id)
+        dst_id = self._coerce_node_id(dst_stmt_id)
         if src_id is None or dst_id is None:
             return
         if isinstance(src_id, (int, numpy.integer)) and src_id < 0:
@@ -1486,6 +1487,13 @@ class StateFlowGraph(SymbolGraph):
             self.state_index_to_nodes[node.index].add(node)
 
     def _add_one_edge(self, src_node, dst_node, weight):
+        if type(src_node) is SFGNode and type(dst_node) is SFGNode:
+            self.graph.add_edge(src_node, dst_node, weight = weight)
+            if src_node.node_type == SFG_NODE_KIND.STATE:
+                self.state_index_to_nodes[src_node.index].add(src_node)
+            if dst_node.node_type == SFG_NODE_KIND.STATE:
+                self.state_index_to_nodes[dst_node.index].add(dst_node)
+            return
         super()._add_one_edge(src_node, dst_node, weight)
         if self.graph.has_node(src_node):
             self._index_state_node(src_node)
@@ -1493,6 +1501,9 @@ class StateFlowGraph(SymbolGraph):
             self._index_state_node(dst_node)
 
     def add_edge(self, src_node, dst_node, weight = None):
+        if type(src_node) is SFGNode and type(dst_node) is SFGNode:
+            self._add_one_edge(src_node, dst_node, weight)
+            return
         if util.is_empty(dst_node):
             return
 

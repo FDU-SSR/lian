@@ -2296,6 +2296,22 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         return str(item)
 
     def _serialize_node(self, node: SFGNode):
+        if (
+            isinstance(node, SFGNode)
+            and node.stmt is None
+            and isinstance(node.access_path, list)
+            and not node.access_path
+            and node.operation == ""
+            and type(node.name) is str
+        ):
+            try:
+                return (
+                    f"[{int(node.node_type)}, {int(node.def_stmt_id)}, {int(node.index)}, "
+                    f"{int(node.node_id)}, {int(node.context_id)}, {json.dumps(node.name)}, "
+                    f"null, {int(node.line_no)}, \"\", []]"
+                )
+            except (TypeError, ValueError):
+                pass
         return json.dumps(node.to_tuple(), default=self._json_default)
 
     def _deserialize_access_path(self, access_path):
@@ -2323,6 +2339,12 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         return node
 
     def _serialize_edge(self, edge: SFGEdge):
+        if isinstance(edge, SFGEdge) and type(edge.name) is str:
+            try:
+                name_json = '""' if edge.name == "" else json.dumps(edge.name)
+                return f"[{int(edge.edge_type)}, {int(edge.stmt_id)}, {int(edge.round)}, {int(edge.pos)}, {name_json}]"
+            except (TypeError, ValueError):
+                pass
         return json.dumps(edge.to_tuple(), default=self._json_default)
 
     def _deserialize_edge(self, raw_edge):
