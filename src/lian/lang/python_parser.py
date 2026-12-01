@@ -847,6 +847,12 @@ class Parser(common_parser.Parser):
                 continue
 
             else:
+                if (
+                    not meet_splat
+                    and index >= config.MAX_ARRAY_LEN
+                    and self.is_pure_literal_initializer_node(item)
+                ):
+                    continue
                 if meet_splat:
                     shadow_expr = self.parse(item, statements)
                     self.append_stmts(statements, node, {"array_append": {"array": tmp_var, "source": shadow_expr}})

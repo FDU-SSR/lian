@@ -33,7 +33,7 @@ class ArgsParser:
             parser.add_argument("-i", "--included-headers", type=str, help="Specifying C-like Headers")
             parser.add_argument("-I", "--enable-header-preprocess", action="store_true", help="Deal with C-like Headers")
             parser.add_argument("-p", "--print-stmts", action="store_true", help="Print statements")
-            parser.add_argument("-c", "--cores", default=1, help="Configure the available CPU cores")
+            parser.add_argument("-c", "--cores", default=1, type=int, help="Configure the available CPU cores")
             parser.add_argument("--android", action="store_true", help="Enable the Android analysis mode")
             parser.add_argument("-e", "--event-handlers", default=[], action='append', help="Config the event handlers dir")
             parser.add_argument('-l', "--lang", default="", type=str, help='programming lang', required=True)

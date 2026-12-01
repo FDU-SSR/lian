@@ -3307,9 +3307,23 @@ class StmtStates:
 
         return P2ResultFlag()
 
+    def _is_non_array_keyed_receiver(self, receiver_states):
+        has_state = False
+        for receiver_state_index in receiver_states:
+            state = self.frame.symbol_state_space[receiver_state_index]
+            if not isinstance(state, State):
+                continue
+            has_state = True
+            if state.data_type == LIAN_INTERNAL.ARRAY or state.array:
+                return False
+            if state.data_type not in (LIAN_INTERNAL.OBJECT, LIAN_INTERNAL.RECORD) and not state.fields:
+                return False
+        return has_state
+
     def common_element_read_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
         # 统一建模为 receiver field
         # [例] target = receiver[field], target = receiver.field
+        receiver_states = self.read_used_states(status.used_symbols[0], in_states)
         field_index = status.used_symbols[1]
         field_states = self.read_used_states(field_index, in_states)
         is_array_operation = False
@@ -3323,13 +3337,14 @@ class StmtStates:
                 is_array_operation = True
                 break
 
-        if is_array_operation:
+        if is_array_operation and not self._is_non_array_keyed_receiver(receiver_states):
             return self.array_read_stmt_state(stmt_id, stmt, status, in_states)
         return self.field_read_stmt_state(stmt_id, stmt, status, in_states)
 
     def common_element_write_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
         # 统一建模为 receiver field source
         # [例] receiver[field] = source, receiver.field = source
+        receiver_states = self.read_used_states(status.used_symbols[0], in_states)
         field_index = status.used_symbols[1]
         field_states = self.read_used_states(field_index, in_states)
         is_array_operation = False
@@ -3341,7 +3356,7 @@ class StmtStates:
                 is_array_operation = True
                 break
 
-        if is_array_operation:
+        if is_array_operation and not self._is_non_array_keyed_receiver(receiver_states):
             return self.array_write_stmt_state(stmt_id, stmt, status, in_states)
         return self.field_write_stmt_state(stmt_id, stmt, status, in_states)
 
@@ -4322,7 +4337,7 @@ class StmtStates:
                     tangping()
                     continue
 
-                field_key = each_field_state.value
+                field_key = str(each_field_state.value)
                 if field_key not in receiver_state.fields and len(receiver_state.fields) >= config.MAX_STATE_FIELDS:
                     tangping()
                     continue

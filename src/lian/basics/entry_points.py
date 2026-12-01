@@ -2,7 +2,6 @@
 
 import os
 import ast
-import yaml
 import dataclasses,pprint
 import lian.util.data_model as dm
 
@@ -44,7 +43,26 @@ class EntryPointGenerator:
         self.loader:Loader = loader
         self.entry_point_rules = []
         self.entry_point_results = set()
+        self._indexed_rule_count = -1
+        self._generic_rules_by_lang = {}
+        self._unit_name_rules_by_lang = {}
         self._load_settings()
+
+    def _ensure_rule_index(self):
+        if self._indexed_rule_count == len(self.entry_point_rules):
+            return
+        generic_by_lang = {}
+        unit_name_by_lang = {}
+        for idx, rule in enumerate(self.entry_point_rules):
+            lang_key = rule.lang if rule.is_lang_available else ""
+            entry = (idx, rule)
+            if rule.is_unit_name_available:
+                unit_name_by_lang.setdefault(lang_key, {}).setdefault(rule.unit_name, []).append(entry)
+            else:
+                generic_by_lang.setdefault(lang_key, []).append(entry)
+        self._generic_rules_by_lang = generic_by_lang
+        self._unit_name_rules_by_lang = unit_name_by_lang
+        self._indexed_rule_count = len(self.entry_point_rules)
 
     def _parse_config_file(self, file_path):
         # 判断是否可以打开
@@ -54,7 +72,7 @@ class EntryPointGenerator:
 
         data = None
         with open(file_path, "r") as f:
-            data = yaml.safe_load(f)
+            data = util.yaml_safe_load(f)
             if data is None:
                 util.error("Failed to load entry point file: " + file_path)
                 return
@@ -79,36 +97,38 @@ class EntryPointGenerator:
                 self._parse_config_file(os.path.join(root, file_name))
 
     def filter_rule_by_unit_info(self, unit_info):
-        unit_name = os.path.basename(unit_info.unit_path)
-        candidate_rules = []
+        self._ensure_rule_index()
+        unit_path = unit_info.unit_path
+        unit_name = os.path.basename(unit_path)
+        module_id = unit_info.module_id
+        lang_keys = (unit_info.lang, "") if unit_info.lang else ("",)
+        matched = []
 
-        for rule in self.entry_point_rules:
-            # 按语言过滤
-            if rule.is_lang_available and rule.lang != unit_info.lang:
-                continue
+        for lang_key in lang_keys:
+            for idx, rule in self._generic_rules_by_lang.get(lang_key, ()):
+                if rule.unit_id >= 0 and rule.unit_id != module_id:
+                    continue
+                if rule.is_unit_path_available and rule.unit_path not in unit_path:
+                    continue
+                if rule.is_exclude_paths_available and any(ex in unit_path for ex in rule.exclude_paths):
+                    continue
+                matched.append((idx, rule))
 
-            # 按 unit_id 过滤（精确匹配）
-            if rule.unit_id >= 0 and rule.unit_id != unit_info.module_id:
-                continue
+            for rule_unit_name, grouped_rules in self._unit_name_rules_by_lang.get(lang_key, {}).items():
+                if rule_unit_name not in unit_name:
+                    continue
+                for idx, rule in grouped_rules:
+                    if rule.unit_id >= 0 and rule.unit_id != module_id:
+                        continue
+                    if rule.is_unit_path_available and rule.unit_path not in unit_path:
+                        continue
+                    if rule.is_exclude_paths_available and any(ex in unit_path for ex in rule.exclude_paths):
+                        continue
+                    matched.append((idx, rule))
 
-            # 按 unit_name 过滤（子串包含）
-            if rule.is_unit_name_available and rule.unit_name not in unit_name:
-                continue
-
-            # 按 unit_path 过滤（子串包含）
-            if rule.is_unit_path_available and rule.unit_path not in unit_info.unit_path:
-                continue
-
-            # 按 exclude_paths 排除（子串包含任一即跳过该 unit）
-            if rule.is_exclude_paths_available and any(
-                ex in unit_info.unit_path for ex in rule.exclude_paths
-            ):
-                continue
-
-            # 通过 unit 级别过滤，加入候选
-            candidate_rules.append(rule)
-
-        return candidate_rules
+        if len(matched) > 1:
+            matched.sort(key=lambda item: item[0])
+        return [rule for _, rule in matched]
     
     def check_rules(self, unit_info, unit_scope, candidate_rules):
         all_method_scopes = unit_scope.query_index_column_value("scope_kind", LIAN_SYMBOL_KIND.METHOD_KIND)

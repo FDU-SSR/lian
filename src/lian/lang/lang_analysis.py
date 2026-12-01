@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
 
+import builtins
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+import multiprocessing
 import os,sys
 import pprint
+import types
 from ctypes import c_void_p, cdll
 import tree_sitter
 import importlib
+
+if not hasattr(builtins, "profile"):
+    builtins.profile = lambda func: func
+
 from lian.events.event_manager import EventManager
 from lian.util import util
 from lian.config import lang_config
@@ -284,8 +293,13 @@ class GIRParser:
         self.max_rows = config.MAX_ROWS
         self.count = 0
         self.ananymous_func_to_scope = {}
+        self._ast_parser_cache = {}
 
     def obtain_ast_parser(self, lang: lang_config.LangConfig):
+        cache_key = (lang.name, lang.so_path)
+        cached = self._ast_parser_cache.get(cache_key)
+        if cached is not None:
+            return cached
         try:
             lib = cdll.LoadLibrary(lang.so_path)
             function_name = lang.name if lang.name != "csharp" else "c_sharp"
@@ -294,6 +308,7 @@ class GIRParser:
             lang_id = lang_function()
             lang_inter = tree_sitter.Language(lang_id)
             tree_sitter_parser = tree_sitter.Parser(lang_inter)
+            self._ast_parser_cache[cache_key] = tree_sitter_parser
             return tree_sitter_parser
         except ValueError as e:
             if "Incompatible Language version" in str(e):
@@ -365,6 +380,35 @@ class GIRParser:
         self.ananymous_func_to_scope = getattr(parser, "ananymous_func_to_scope", {})
         return gir_statements
 
+    def parse_unit_to_unflattened_gir(self, unit_info, file_unit, lang_option, lang_table):
+        gir_statements = self.parse(unit_info, file_unit, lang_option, lang_table = lang_table)
+        if not gir_statements:
+            return None
+        if self.options.debug and self.options.print_stmts:
+            pprint.pprint(gir_statements, compact=True, sort_dicts=False)
+
+        event = EventData(lang_option, EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED, gir_statements)
+        self.event_manager.notify(event)
+        if lang_option == "abc":
+            event.out_data = prepare_code(self.ananymous_func_to_scope).run(event.out_data)
+        return event.out_data
+
+    def flatten_unit_gir(self, current_node_id, lang_option, unflattened_gir):
+        if not unflattened_gir:
+            return (current_node_id, None)
+        current_node_id, flatten_nodes = GIRProcessing(current_node_id).flatten(unflattened_gir)
+        if not flatten_nodes:
+            return (current_node_id, flatten_nodes)
+
+        event = EventData(lang_option, EVENT_KIND.GIR_LIST_GENERATED, flatten_nodes)
+        self.event_manager.notify(event)
+        if lang_option == "abc":
+            event.out_data = prepare_code().find_lex_var(event.out_data)
+        if self.options.debug and self.options.print_stmts:
+            pprint.pprint(event.out_data, compact=True, sort_dicts=False)
+
+        return (current_node_id, event.out_data)
+
     def deal_with_file_unit(self, current_node_id, unit_info, file_unit, lang_table):
         """
         处理单个文件单元：
@@ -378,28 +422,10 @@ class GIRParser:
         if not self.options.quiet:
             print("GIR-Parsing:", file_unit)
 
-        gir_statements = self.parse(unit_info, file_unit, lang_option, lang_table = lang_table)
-        if not gir_statements:
-            return (current_node_id, None)
-        if self.options.debug and self.options.print_stmts:
-            pprint.pprint(gir_statements, compact=True, sort_dicts=False)
-
-        event = EventData(lang_option, EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED, gir_statements)
-        self.event_manager.notify(event)
-        if lang_option == "abc":
-            event.out_data = prepare_code(self.ananymous_func_to_scope).run(event.out_data)
-        current_node_id, flatten_nodes = GIRProcessing(current_node_id).flatten(event.out_data)
-        if not flatten_nodes:
-            return (current_node_id, flatten_nodes)
-
-        event = EventData(lang_option, EVENT_KIND.GIR_LIST_GENERATED, flatten_nodes)
-        self.event_manager.notify(event)
-        if lang_option == "abc":
-            event.out_data = prepare_code().find_lex_var(event.out_data)
-        if self.options.debug and self.options.print_stmts:
-            pprint.pprint(event.out_data, compact=True, sort_dicts=False)
-
-        return (current_node_id, event.out_data)
+        unflattened_gir = self.parse_unit_to_unflattened_gir(
+            unit_info, file_unit, lang_option, lang_table = lang_table
+        )
+        return self.flatten_unit_gir(current_node_id, lang_option, unflattened_gir)
 
     def add_unit_gir(self, unit_info, flatten_nodes):
         """
@@ -414,6 +440,29 @@ class GIRParser:
         for node in flatten_nodes:
             node["unit_id"] = unit_id
         self.loader.save_unit_gir(unit_id, flatten_nodes)
+
+
+_WORKER_GIR_PARSER = None
+_WORKER_LANG_TABLE = None
+
+
+def _init_parse_worker(options, lang_table):
+    global _WORKER_GIR_PARSER, _WORKER_LANG_TABLE
+    config.DEBUG_FLAG = getattr(options, "debug", False)
+    _WORKER_GIR_PARSER = GIRParser(options, EventManager(options), None, "")
+    _WORKER_LANG_TABLE = lang_table
+
+
+def _parse_unit_worker(file_unit, original_path, module_id, lang_option):
+    unit_stub = types.SimpleNamespace(
+        unit_path=file_unit,
+        original_path=original_path,
+        module_id=module_id,
+    )
+    return _WORKER_GIR_PARSER.parse_unit_to_unflattened_gir(
+        unit_stub, file_unit, lang_option, _WORKER_LANG_TABLE
+    )
+
 
 class LangAnalysis:
     def __init__(self, lian):
@@ -446,6 +495,21 @@ class LangAnalysis:
         if remainder != 0:
             node_id += (10 - remainder)
         return node_id
+
+    def _resolve_parallel_workers(self, unit_count):
+        try:
+            requested = int(getattr(self.options, "cores", 1) or 1)
+        except (TypeError, ValueError):
+            return 1
+        if (
+            requested <= 1
+            or unit_count < 4
+            or (self.options.debug and self.options.print_stmts)
+            or getattr(self.options, "event_handlers", None)
+            or type(self.event_manager) is not EventManager
+        ):
+            return 1
+        return min(requested, unit_count, os.cpu_count() or 1)
 
     def run(self):
         """
@@ -483,16 +547,56 @@ class LangAnalysis:
                 else:
                     units_to_analyze.append(unit_info)
 
-        for unit_info in units_to_analyze:
-            unit_path = ""
-            if self.options.strict_parse_mode:
-                unit_path = unit_info.original_path
-            else:
-                unit_path = unit_info.unit_path
-            current_node_id, gir = gir_parser.deal_with_file_unit(
-                current_node_id, unit_info, unit_path, lang_table = self.lang_table
-            )
-            gir_parser.add_unit_gir(unit_info, gir)
-            current_node_id = self.adjust_node_id(current_node_id)
+        workers = self._resolve_parallel_workers(len(units_to_analyze))
+        if workers <= 1:
+            for unit_info in units_to_analyze:
+                unit_path = self.options.strict_parse_mode and unit_info.original_path or unit_info.unit_path
+                current_node_id, gir = gir_parser.deal_with_file_unit(
+                    current_node_id, unit_info, unit_path, lang_table = self.lang_table
+                )
+                gir_parser.add_unit_gir(unit_info, gir)
+                current_node_id = self.adjust_node_id(current_node_id)
+        else:
+            max_in_flight = workers * 2
+            pending = deque()
+            ctx = multiprocessing.get_context("spawn")
+
+            def _drain_one():
+                nonlocal current_node_id
+                unit_info, unit_path, lang_option, future = pending.popleft()
+                if not self.options.quiet:
+                    print("GIR-Parsing:", unit_path)
+                unflattened_gir = future.result() if future is not None else None
+                current_node_id, gir = gir_parser.flatten_unit_gir(
+                    current_node_id, lang_option, unflattened_gir
+                )
+                gir_parser.add_unit_gir(unit_info, gir)
+                current_node_id = self.adjust_node_id(current_node_id)
+
+            with ProcessPoolExecutor(
+                max_workers=workers,
+                mp_context=ctx,
+                initializer=_init_parse_worker,
+                initargs=(self.options, self.lang_table),
+            ) as executor:
+                for unit_info in units_to_analyze:
+                    unit_path = self.options.strict_parse_mode and unit_info.original_path or unit_info.unit_path
+                    lang_option = determine_lang_by_path(unit_path)
+                    future = (
+                        executor.submit(
+                            _parse_unit_worker,
+                            unit_path,
+                            unit_info.original_path,
+                            unit_info.module_id,
+                            lang_option,
+                        )
+                        if lang_option is not None
+                        else None
+                    )
+                    pending.append((unit_info, unit_path, lang_option, future))
+                    if len(pending) >= max_in_flight:
+                        _drain_one()
+                while pending:
+                    _drain_one()
 
         self.loader.save_max_gir_id(current_node_id)

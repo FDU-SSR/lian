@@ -33,6 +33,8 @@ from lian.config.constants import (
 from lian.config import config
 
 class BasicElement:
+    __slots__ = ()
+
     def get_id(self):
         pass
 
@@ -96,6 +98,8 @@ class BasicSpace:
         return result
 
     def __getitem__(self, index):
+        if type(index) is int:
+            return self.space[index] if 0 <= index < len(self.space) else None
         if not isinstance(index, (int, numpy.int64)):
             if int_index := util.str_to_int(index):
                 index = int_index
@@ -272,27 +276,28 @@ class BasicGraph:
         return satisfying_nodes
 
 class BasicGraphWithSelfCircle(BasicGraph):
-    def _add_one_edge(self, src_stmt_id, dst_stmt_id, weight):
-        def _coerce(x):
-            if isinstance(x, (int, numpy.int64)):
-                return int(x)
-            if isinstance(x, (float, numpy.floating)):
-                if util.is_empty(x):
-                    return None
-                if float(x).is_integer():
-                    return int(x)
+    @staticmethod
+    def _coerce_node_id(x):
+        if isinstance(x, (int, numpy.int64)):
+            return int(x)
+        if isinstance(x, (float, numpy.floating)):
+            if util.is_empty(x):
                 return None
-            if isinstance(x, str):
-                s = x.strip()
-                if not s:
-                    return None
-                if s.lstrip('-').isdigit():
-                    return int(s)
-                return s
-            return x
+            if float(x).is_integer():
+                return int(x)
+            return None
+        if isinstance(x, str):
+            s = x.strip()
+            if not s:
+                return None
+            if s.lstrip('-').isdigit():
+                return int(s)
+            return s
+        return x
 
-        src_id = _coerce(src_stmt_id)
-        dst_id = _coerce(dst_stmt_id)
+    def _add_one_edge(self, src_stmt_id, dst_stmt_id, weight):
+        src_id = self._coerce_node_id(src_stmt_id)
+        dst_id = self._coerce_node_id(dst_stmt_id)
         if src_id is None or dst_id is None:
             return
         if isinstance(src_id, (int, numpy.integer)) and src_id < 0:
@@ -317,8 +322,6 @@ class SimpleWorkList:
         self.all_data = set()
         self.graph = graph
         self.priority_dict = {}
-        if init_data:
-            self.add(init_data)
 
         if self.graph:
             if not entry_node:
@@ -339,6 +342,9 @@ class SimpleWorkList:
 
         if not self.priority_dict:
             self.work_list = deque(self.work_list)
+
+        if init_data:
+            self.add(init_data)
 
     def _add_with_priority(self, item):
         if isinstance(item, (int, numpy.integer)) and int(item) <= 0:
@@ -373,7 +379,7 @@ class SimpleWorkList:
             return None
 
         if self.priority_dict:
-            result = self.work_list.pop(0)
+            result = heapq.heappop(self.work_list)
         else:
             result = self.work_list.popleft()
         if isinstance(result, tuple):
@@ -384,7 +390,7 @@ class SimpleWorkList:
 
     def insert_to_first(self, stmt_id):
         if self.priority_dict:
-            heapq.heappush(self.work_list, (0, stmt_id))
+            heapq.heappush(self.work_list, (-1, stmt_id))
         else:
             self.work_list.appendleft(stmt_id)
         self.all_data.add(stmt_id)
@@ -458,7 +464,7 @@ class SimpleSet:
     def __contains__(self, index):
         return index in self.all_data
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class Scope(BasicElement):
     unit_id: int = -1
     stmt_id: int = -1
@@ -523,7 +529,7 @@ class ControlFlowGraph(BasicGraph):
         else:
             super().add_edge(src_stmt, dst_stmt, control_flow_type)
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class AccessPoint:
     kind: int = ACCESS_POINT_KIND.TOP_LEVEL
     key: str = ""
@@ -580,8 +586,9 @@ class AccessPoint:
 
 #global_unique_id = config.START_INDEX
 global_state_id = config.START_INDEX
+_EMPTY_FROZENSET = frozenset()
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class State(BasicElement):
     """
     state_id: _id
@@ -595,7 +602,7 @@ class State(BasicElement):
     state_type: int = STATE_TYPE_KIND.REGULAR
 
     data_type: str = ""
-    data_type_ids: set[int] = dataclasses.field(default_factory=set)
+    data_type_ids: frozenset[int] = _EMPTY_FROZENSET
 
     value: object = ""
     fields: dict = dataclasses.field(default_factory=lambda: {})
@@ -718,7 +725,8 @@ class State(BasicElement):
             self.fields[new_k] = value
 
     def to_dict(self, counter, _id):
-        self._adjust_fields()
+        if self.fields:
+            self._adjust_fields()
 
         result = {
             "index"                 : counter,
@@ -734,12 +742,12 @@ class State(BasicElement):
             "data_type"             : self.data_type,
             "value"                 : str(self.value), 
             "tangping_flag"         : self.tangping_flag,
-            "tangping_elements"     : json.dumps([x.item() if hasattr(x, "item") else x for x in self.tangping_elements]),
-            "fields"                : json.dumps(self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
-            "array"                 : json.dumps(self.array, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
+            "tangping_elements"     : "[]" if not self.tangping_elements else json.dumps([x.item() if hasattr(x, "item") else x for x in self.tangping_elements]),
+            "fields"                : "{}" if not self.fields else json.dumps(self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
+            "array"                 : "[]" if not self.array else json.dumps(self.array, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
             "source_symbol_id"      : self.source_symbol_id,
             "source_state_id"       : self.source_state_id,
-            "access_path"           : json.dumps(self.access_path, default=lambda x: x.to_dict()),
+            "access_path"           : "[]" if not self.access_path else json.dumps(self.access_path, default=lambda x: x.to_dict()),
             # "unique_id"              : self.unique_id,
             # "analysis_round_number"  : self.analysis_round_number,
             # "analysis_phase_id"      : self.analysis_phase_id,
@@ -797,7 +805,7 @@ class State(BasicElement):
 
         return access_path_str[:-1] if access_path_str else ""
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class Symbol(BasicElement):
     """
     symbol_id: _id
@@ -866,7 +874,7 @@ class Symbol(BasicElement):
 
         return result
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class ParameterMapping:
     arg_index_in_space: int = -1
     arg_state_id: int = -1
@@ -1390,7 +1398,7 @@ class SymbolDefNode:
             "stmt_id": int(self.stmt_id)
         }
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class StmtStatus:
     stmt_id: int = -1
 
@@ -1479,6 +1487,13 @@ class StateFlowGraph(SymbolGraph):
             self.state_index_to_nodes[node.index].add(node)
 
     def _add_one_edge(self, src_node, dst_node, weight):
+        if type(src_node) is SFGNode and type(dst_node) is SFGNode:
+            self.graph.add_edge(src_node, dst_node, weight = weight)
+            if src_node.node_type == SFG_NODE_KIND.STATE:
+                self.state_index_to_nodes[src_node.index].add(src_node)
+            if dst_node.node_type == SFG_NODE_KIND.STATE:
+                self.state_index_to_nodes[dst_node.index].add(dst_node)
+            return
         super()._add_one_edge(src_node, dst_node, weight)
         if self.graph.has_node(src_node):
             self._index_state_node(src_node)
@@ -1486,6 +1501,9 @@ class StateFlowGraph(SymbolGraph):
             self._index_state_node(dst_node)
 
     def add_edge(self, src_node, dst_node, weight = None):
+        if type(src_node) is SFGNode and type(dst_node) is SFGNode:
+            self._add_one_edge(src_node, dst_node, weight)
+            return
         if util.is_empty(dst_node):
             return
 
@@ -1499,7 +1517,6 @@ class StateFlowGraph(SymbolGraph):
                 return
             self._add_one_edge(src_node, dst_node, weight)
 
-@dataclasses.dataclass
 class SFGNode:
     """
     node_type: the type of sfg node (symbol or state)
@@ -1510,6 +1527,19 @@ class SFGNode:
     name: the name of symbol node
     value: the value of state node
     """
+    __slots__ = (
+        "node_type",
+        "def_stmt_id",
+        "index",
+        "node_id",
+        "name",
+        "context_id",
+        "line_no",
+        "access_path",
+        "operation",
+        "stmt",
+        "_hash",
+    )
 
     # @profile
     def __init__(self, node_type=-1, def_stmt_id=-1, method_id=-1, index=-1, node_id=-1, context=None, stmt=None, name="ep", access_path=[]):
@@ -1605,7 +1635,7 @@ class SFGNode:
         self.node_type, self.def_stmt_id, self.index, self.node_id, self.context_id, self.name, self.stmt, self.line_no, self.operation, self.access_path= tup
         return self
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class SFGEdge:
     """
     edge_type: the type of sfg edge (SYMBOL_FLOW, STATE COPY, STATE INCLUSION etc.)
@@ -1879,6 +1909,9 @@ class MethodDefUseSummary:
             this_symbol_id = self.this_symbol_id
         )
 
+def _copy_int_set_dict(d):
+    return {k: v.copy() if isinstance(v, set) else copy.deepcopy(v) for k, v in d.items()}
+
 @dataclasses.dataclass
 class MethodSummaryTemplate:
     key: int = -1
@@ -1896,13 +1929,13 @@ class MethodSummaryTemplate:
     def copy(self):
         summary = MethodSummaryTemplate(
             key = self.key,
-            parameter_symbols = copy.deepcopy(self.parameter_symbols),
-            defined_external_symbols = copy.deepcopy(self.defined_external_symbols),
-            used_external_symbols = copy.deepcopy(self.used_external_symbols),
-            return_symbols = copy.deepcopy(self.return_symbols),
-            key_dynamic_content = copy.deepcopy(self.key_dynamic_content),
+            parameter_symbols = _copy_int_set_dict(self.parameter_symbols),
+            defined_external_symbols = _copy_int_set_dict(self.defined_external_symbols),
+            used_external_symbols = _copy_int_set_dict(self.used_external_symbols),
+            return_symbols = _copy_int_set_dict(self.return_symbols),
+            key_dynamic_content = _copy_int_set_dict(self.key_dynamic_content),
             dynamic_call_stmts = self.dynamic_call_stmts.copy(),
-            this_symbols = copy.deepcopy(self.this_symbols),
+            this_symbols = _copy_int_set_dict(self.this_symbols),
             external_symbol_to_state = self.external_symbol_to_state.copy(),
             raw_to_new_index = self.raw_to_new_index.copy(),
             index_to_default_value = self.index_to_default_value.copy()
@@ -2033,13 +2066,13 @@ class MethodSummaryInstance(MethodSummaryTemplate):
     def copy(self):
         summary = MethodSummaryInstance(
             key=self.call_site,
-            parameter_symbols=copy.deepcopy(self.parameter_symbols),
-            defined_external_symbols=copy.deepcopy(self.defined_external_symbols),
-            used_external_symbols=copy.deepcopy(self.used_external_symbols),
-            return_symbols=copy.deepcopy(self.return_symbols),
-            key_dynamic_content=copy.deepcopy(self.key_dynamic_content),
+            parameter_symbols=_copy_int_set_dict(self.parameter_symbols),
+            defined_external_symbols=_copy_int_set_dict(self.defined_external_symbols),
+            used_external_symbols=_copy_int_set_dict(self.used_external_symbols),
+            return_symbols=_copy_int_set_dict(self.return_symbols),
+            key_dynamic_content=_copy_int_set_dict(self.key_dynamic_content),
             dynamic_call_stmts=self.dynamic_call_stmts.copy(),
-            this_symbols=copy.deepcopy(self.this_symbols),
+            this_symbols=_copy_int_set_dict(self.this_symbols),
             external_symbol_to_state=self.external_symbol_to_state.copy(),
             raw_to_new_index=self.raw_to_new_index.copy(),
             index_to_default_value=self.index_to_default_value.copy(),
@@ -2404,6 +2437,8 @@ class Parameter:
         return hash((self.method_id, self.position, self.name, self.symbol_id))
 
 class CallSite:
+    __slots__ = ("caller_id", "call_stmt_id", "callee_id")
+
     def __init__(self, caller_id, call_stmt_id, callee_id):
         self.caller_id = caller_id
         self.call_stmt_id = call_stmt_id
@@ -2440,7 +2475,7 @@ class CallSite:
     def hash(self):
         return self.__hash__()
 
-@dataclasses.dataclass(frozen=True)  # frozen=True Make it immutable
+@dataclasses.dataclass(frozen=True, slots=True)  # frozen=True Make it immutable
 class CallPath:
     path: tuple = dataclasses.field(default_factory=tuple)
 

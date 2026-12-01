@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import copy
 from lian.common_structs import AccessPoint, State, ComputeFrame, Symbol
 from lian.core.stmt_states import StmtStates
 from lian.events.handler_template import EventData
@@ -47,17 +46,23 @@ def resolve_this_field_method(data: EventData):
         data.out_data.receiver_states = receiver_states
         app_return = er.config_continue_event_processing(app_return)
         return app_return
-    # Retrieve methods_in_class for the specified class
-    current_method_id = frame.method_id
-    current_class_id = loader.convert_method_id_to_class_id(current_method_id)
-    methods_in_class = copy.deepcopy(loader.get_methods_in_class(current_class_id))
-    for each_class in frame.classes_of_method:
-        if each_class != current_class_id:
-            method_in_current_class = loader.get_methods_in_class(each_class)
-            methods_in_class.extend(method_in_current_class)
-    method_name = loader.convert_method_id_to_method_name(current_method_id)
-    class_name = loader.convert_class_id_to_class_name(current_class_id)
-    #       "\nCurrent method originates from",class_name,"类的",method_name)
+    # Lazily index methods by name across the class hierarchy without copying MethodInClass objects.
+    current_class_id = loader.convert_method_id_to_class_id(frame.method_id)
+    methods_by_name = None
+
+    def _get_methods_by_name():
+        nonlocal methods_by_name
+        if methods_by_name is None:
+            methods_by_name = {}
+            seen_classes = set()
+            for cid in (current_class_id, *(frame.classes_of_method or ())):
+                if cid in seen_classes:
+                    continue
+                seen_classes.add(cid)
+                for method in loader.get_methods_in_class(cid):
+                    methods_by_name.setdefault(method.name, []).append(method.stmt_id)
+        return methods_by_name
+
     for each_receiver_state_index in receiver_states:
         each_receiver_state : State = frame.symbol_state_space[each_receiver_state_index]
         if not isinstance(each_receiver_state, State):
@@ -75,9 +80,9 @@ def resolve_this_field_method(data: EventData):
             if field_name in each_receiver_state.fields and len(each_receiver_state.fields[field_name]) > 0:
                 continue
 
-            # Retrieve all methods named field_name from methods_in_class
-            found_method_ids = [method.stmt_id for method in methods_in_class if method.name == field_name]
-            if util.is_empty(found_method_ids):
+            # Retrieve all methods named field_name from indexed class methods
+            found_method_ids = _get_methods_by_name().get(field_name)
+            if not found_method_ids:
                 continue
 
             # copy_on_change Create a profound copy of the original receiver_state

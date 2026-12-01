@@ -376,6 +376,8 @@ class DataModel:
         self.set_refresh_flag()
 
 class Row:
+    __slots__ = ("_row", "_schema", "_index")
+
     def __init__(self, row, schema, index):
         object.__setattr__(self, "_row", row)
         object.__setattr__(self, "_schema", schema)
@@ -388,8 +390,8 @@ class Row:
         return Row(new_row, new_schema, new_index)
 
     def __getattr__(self, item):
-        pos = self._schema.get(item, -1)
-        if pos != -1:
+        pos = self._schema.get(item)
+        if pos is not None:
             return self._row[pos]
         if item == "copy":
             return self.__copy__
@@ -406,10 +408,8 @@ class Row:
         return str(results)
 
     def to_dict(self):
-        result = {}
-        for key, pos in self._schema.items():
-            result[key] = self._row[pos]
-        return result
+        row = self._row
+        return {key: row[pos] for key, pos in self._schema.items()}
 
     def __setattr__(self, name, value):
         if name.startswith("_"):

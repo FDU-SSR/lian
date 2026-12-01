@@ -11,30 +11,36 @@ import math
 import keyword
 import hashlib
 import dis
+import yaml
 
 from lian.config import config
+
+_CONTAINER_TYPES = {str, list, dict, set, tuple, frozenset}
+_YAML_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def yaml_safe_load(stream):
+    return yaml.load(stream, Loader=_YAML_SAFE_LOADER)
+
 
 def is_empty(element):
     if element is None:
         return True
+    t = type(element)
+    if t is int or t is bool:
+        return False
+    if t is float:
+        return element != element
+    if t in _CONTAINER_TYPES:
+        return not element
     if isinstance(element, (int, float)):
         return math.isnan(element)
     if isinstance(element, (pd.DataFrame, np.ndarray)):
         return element.size == 0
-    if not element:
-        return True
-    return False
+    return not element
 
 def isna(element):
-    if element is None:
-        return True
-    if isinstance(element, (int, float)):
-        return math.isnan(element)
-    if isinstance(element, (pd.DataFrame, np.ndarray)):
-        return element.size == 0
-    if not element:
-        return True
-    return False
+    return is_empty(element)
 
 def is_none(element):
     return is_empty(element)
@@ -255,11 +261,19 @@ class SimpleEnum:
 
 
 def graph_predecessors(graph, node):
+    pred = getattr(graph, "_pred", None)
+    if pred is not None:
+        nbrs = pred.get(node)
+        return list(nbrs) if nbrs else []
     if node in graph.nodes():
         return list(graph.predecessors(node))
     return []
 
 def graph_successors(graph, node):
+    succ = getattr(graph, "_succ", None)
+    if succ is not None:
+        nbrs = succ.get(node)
+        return list(nbrs) if nbrs else []
     if node in graph:
         return list(graph.successors(node))
     return []

@@ -26,12 +26,31 @@ class Parser:
         "false",
         "null",
         "null_literal",
+        "integer",
+        "float",
+        "none",
+        "string_start",
+        "string_content",
+        "string_end",
+        "escape_sequence",
+        "number",
+        "undefined",
+        "property_identifier",
+        "string_fragment",
     })
     PURE_LITERAL_CONTAINER_NODE_TYPES = frozenset({
         "unary_expression",
+        "unary_operator",
         "parenthesized_expression",
         "initializer_list",
         "array_initializer",
+        "string",
+        "list",
+        "tuple",
+        "dictionary",
+        "pair",
+        "array",
+        "object",
     })
 
     def __init__(self, options, unit_info):

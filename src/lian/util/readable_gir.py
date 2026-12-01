@@ -1,7 +1,9 @@
 from lian.util import util
+from lian.util.data_model import Row
 
 class ReadableGir:
     def __init__(self):
+        self._gir_str_cache = util.LRUCache(4096)
 
         self.handlers = {
             "import_stmt": self.import_stmt,
@@ -283,12 +285,18 @@ class ReadableGir:
         return expr
 
     def get_gir_str(self, stmt: object):
+        is_row = type(stmt) is Row
+        if is_row:
+            sid = id(stmt)
+            entry = self._gir_str_cache.get(sid)
+            if entry is not None and entry[0] is stmt:
+                return entry[1]
         op = getattr(stmt, "operation", None)
         handler = self.handlers.get(op, None)
-        if handler:
-            return handler(stmt)
-        else:
-            return f"Unknown statement: {op}"
+        result = handler(stmt) if handler else f"Unknown statement: {op}"
+        if is_row:
+            self._gir_str_cache.put(sid, (stmt, result))
+        return result
         
     def object_call(self, stmt):
         args_str = ""

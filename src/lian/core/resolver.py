@@ -285,7 +285,6 @@ class Resolver:
         if not isinstance(base_state, State):
             return -1
 
-        status.state_bits = status.in_state_bits
         access_path = base_state.access_path
         if access_path is None or len(access_path) < 2:
             return -1

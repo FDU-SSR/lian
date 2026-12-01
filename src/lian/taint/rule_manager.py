@@ -9,7 +9,6 @@
 import dataclasses
 import os
 
-import yaml
 from lian.config import config
 from lian.util import util
 
@@ -119,7 +118,7 @@ class RuleManager:
     def init(self):
         if self.default_settings:
             with open(self.taint_source, 'r') as file:
-                data = yaml.safe_load(file)
+                data = util.yaml_safe_load(file)
                 rule_kind = "source"
                 for rule_group in data:
                     lang = rule_group["lang"]
@@ -147,7 +146,7 @@ class RuleManager:
                         self.all_sources.append(new_rule)
 
             with open(self.taint_sink, 'r') as file:
-                data = yaml.safe_load(file)
+                data = util.yaml_safe_load(file)
                 rule_kind = "sink"
                 for rule_group in data:
                     lang = rule_group["lang"]
@@ -175,7 +174,7 @@ class RuleManager:
                         self.all_sinks.append(new_rule)
 
             with open(self.taint_prop, 'r') as file:
-                data = yaml.safe_load(file)
+                data = util.yaml_safe_load(file)
                 rule_kind = "prop"
                 for rule_group in data:
                     lang = rule_group["lang"]
@@ -201,7 +200,7 @@ class RuleManager:
                         self.all_propagations.append(new_rule)
 
         with open(self.taint_source_from_code, 'r') as file:
-            data = yaml.safe_load(file)
+            data = util.yaml_safe_load(file)
             rule_kind = "source"
             for rule_group in data:
                 lang = rule_group["lang"]
@@ -217,7 +216,7 @@ class RuleManager:
                     self.all_sources_from_code.append(new_rule)
 
         with open(self.taint_sink_from_code, 'r') as file:
-            data = yaml.safe_load(file)
+            data = util.yaml_safe_load(file)
             rule_kind = "sink"
             for rule_group in data:
                 lang = rule_group["lang"]
