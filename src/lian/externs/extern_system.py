@@ -4,7 +4,6 @@ import os
 import pprint
 import re
 import sys
-import yaml
 import dataclasses
 import lian.events.event_return as er
 from lian.events.handler_template import EventData
@@ -171,7 +170,7 @@ class ExternSystem:
         results = []
         data = None
         with open(configuration_file, 'r') as file:
-            data = yaml.safe_load(file)
+            data = util.yaml_safe_load(file)
 
         if self.validate_configuration_data(data) is False:
             return results

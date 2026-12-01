@@ -11,10 +11,16 @@ import math
 import keyword
 import hashlib
 import dis
+import yaml
 
 from lian.config import config
 
 _CONTAINER_TYPES = {str, list, dict, set, tuple, frozenset}
+_YAML_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def yaml_safe_load(stream):
+    return yaml.load(stream, Loader=_YAML_SAFE_LOADER)
 
 
 def is_empty(element):
