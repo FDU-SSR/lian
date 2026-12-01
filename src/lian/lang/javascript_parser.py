@@ -4,6 +4,7 @@ import re
 from tree_sitter import Node
 from lian.lang import common_parser
 from lian.util import util
+from lian.config import config
 from lian.config.constants import LIAN_INTERNAL
 
 import os
@@ -596,6 +597,13 @@ class Parser(common_parser.Parser):
                 self.append_stmts(statements, node, {"array_extend": {"array": tmp_var, "source": pattern}})
 
             else:
+                if (
+                    not meet_spread
+                    and index >= config.MAX_ARRAY_LEN
+                    and self.is_pure_literal_initializer_node(p)
+                ):
+                    index += 1
+                    continue
                 if meet_spread:
                     pattern = self.parse(p, statements)
                     self.append_stmts(statements, node, {"array_append": {"array": tmp_var, "source": pattern}})
@@ -633,6 +641,7 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {"new_object": {"data_type": LIAN_INTERNAL.OBJECT, "target": tmp_var}})
 
         # 写入Object
+        pair_count = 0
         for child in node.named_children:
             if self.is_comment(child):
                 continue
@@ -641,6 +650,12 @@ class Parser(common_parser.Parser):
             shadow_value = ""
 
             if child.type == "pair":
+                if (
+                    pair_count >= config.MAX_STATE_FIELDS
+                    and self.is_pure_literal_initializer_node(child)
+                ):
+                    continue
+                pair_count += 1
                 # 处理键值对
                 shadow_key, shadow_value = self.parse_pair(child, statements)
             elif child.type == "method_definition":
