@@ -11,25 +11,7 @@ from lian.util.loader.base import (
     _iter_loader_columns,
     json_dict_value_list_to_set_hook,
 )
-from lian.util.loader.facade import Loader
-from lian.util.loader.facade_gir_mixin import LoaderGIRAndIndexMixin
-from lian.util.loader.facade_query_mixin import LoaderQueryMixin
-from lian.util.loader.facade_semantic_mixin import LoaderSemanticMixin
-from lian.util.loader.frontend_loaders import (
-    ModuleSymbolsLoader,
-    UniqueSymbolIDAssignerLoader,
-    UnitGIRLoader,
-)
-from lian.util.loader.graph_loaders import (
-    CFGLoader,
-    CallGraphLoader,
-    CallPathLoader,
-    ImportGraphLoader,
-    StateFlowGraphLoader,
-    SymbolGraphLoader,
-    TypeGraphLoader,
-)
-from lian.util.loader.index_loaders import (
+from lian.util.loader.basic_loaders import (
     CallStmtIDToCallFormatInfoLoader,
     ClassIDToFieldIDLoader,
     ClassIDToMembersLoader,
@@ -45,12 +27,15 @@ from lian.util.loader.index_loaders import (
     MethodIDToMethodNameLoader,
     MethodIDToParameterIDLoader,
     MethodIDToStmtIDLoader,
+    ModuleSymbolsLoader,
     ScopeHierarchyLoader,
     ScopeIDToAvailableScopeIDsLoader,
     ScopeIDToSymbolInfoLoader,
     StmtIDToScopeIDLoader,
     SymbolNameToDeclIDsLoader,
     SymbolNameToScopeIDsLoader,
+    UniqueSymbolIDAssignerLoader,
+    UnitGIRLoader,
     UnitIDToClassIDLoader,
     UnitIDToExportSymbolsLoader,
     UnitIDToImportStmtIDLoader,
@@ -60,19 +45,28 @@ from lian.util.loader.index_loaders import (
     UnitIDToVariableIDLoader,
     UnitSymbolDeclSummaryLoader,
 )
-from lian.util.loader.state_loaders import (
+from lian.util.loader.facade import Loader
+from lian.util.loader.graph_loaders import (
+    CFGLoader,
+    CallGraphLoader,
+    CallPathLoader,
+    ImportGraphLoader,
+    StateFlowGraphLoader,
+    SymbolGraphLoader,
+    TypeGraphLoader,
+)
+from lian.util.loader.query_api import LoaderQueryMixin
+from lian.util.loader.semantic_loaders import (
     BitVectorManagerLoader,
+    CalleeParameterMapping,
+    MethodDefUseSummaryLoader,
+    MethodInternalCalleesLoader,
     MethodStateToDefinedLoader,
+    MethodSummaryLoader,
     MethodSymbolToDefinedLoader,
     MethodSymbolToUsedLoader,
     StmtStatusLoader,
     SymbolStateSpaceLoader,
-)
-from lian.util.loader.summary_loaders import (
-    CalleeParameterMapping,
-    MethodDefUseSummaryLoader,
-    MethodInternalCalleesLoader,
-    MethodSummaryLoader,
 )
 
 __all__ = [
@@ -96,9 +90,7 @@ __all__ = [
     "GroupedMethodsLoader",
     "ImportGraphLoader",
     "Loader",
-    "LoaderGIRAndIndexMixin",
     "LoaderQueryMixin",
-    "LoaderSemanticMixin",
     "MethodDefUseSummaryLoader",
     "MethodIDToMethodDeclFormatLoader",
     "MethodIDToMethodNameLoader",
