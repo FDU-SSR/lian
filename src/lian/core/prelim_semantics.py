@@ -84,13 +84,9 @@ class P2PrelimSemanticAnalysis:
         return results
 
     def adjust_defined_symbols_and_init_bit_vector(self, frame: ComputeFrame, method_id):
-        raw_data = self.loader.get_method_defined_symbols_raw_p1(method_id)
-        if util.is_empty(raw_data):
+        symbol_id_to_stmt_ids = self.loader.get_method_defined_symbols_p1(method_id)
+        if util.is_empty(symbol_id_to_stmt_ids):
             return
-        
-        symbol_id_to_stmt_ids = {}
-        for row in raw_data:
-            symbol_id_to_stmt_ids[row.symbol_id] = set(row.defined)
 
         all_symbol_defs = set()
         defined_symbols = {}

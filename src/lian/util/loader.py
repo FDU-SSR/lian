@@ -86,6 +86,14 @@ def _iter_loader_columns(flattened_item, col_names):
             tuple(raw[i] if i != -1 else None for i in indices)
             for raw in arr
         )
+    if isinstance(flattened_item, list):
+        if not flattened_item:
+            return ()
+        if isinstance(flattened_item[0], dict):
+            return (
+                tuple(row.get(name) for name in col_names)
+                for row in flattened_item
+            )
     return (
         tuple(getattr(row, name, None) for name in col_names)
         for row in flattened_item
@@ -343,10 +351,26 @@ class GeneralLoader:
         self.item_cache.put(_id, item_df)
         return item_df 
     
+    supports_active_unflatten = False
+
     def get_item_by_id(self, _id):
         if self.decoded_cache is not None and self.decoded_cache.contain(_id):
             cached = self.decoded_cache.get(_id)
             return cached.copy() if (self.copy_on_hit and cached is not None) else cached
+
+        if (
+            self.supports_active_unflatten
+            and not self.item_cache.contain(_id)
+            and self.item_id_to_bundle_id.get(_id) == -1
+        ):
+            active = self.active_bundle.get(_id)
+            if active is not None and active.data_model is None:
+                result = self.unflatten_item_dataframe_when_loading(_id, active.flattened_item)
+                if self.decoded_cache is not None and (
+                    self.decoded_max_size is None or result is None or len(result) <= self.decoded_max_size
+                ):
+                    self.decoded_cache.put(_id, result)
+                return result.copy() if (self.copy_on_hit and result is not None) else result
 
         item_df = self.get_raw_item_by_id(_id)
         if item_df is None:
@@ -1059,12 +1083,18 @@ class EntryPointsLoader:
         self.entry_points = set(data[0])
 
 class CFGLoader(GeneralLoader):
+    supports_active_unflatten = True
+
     def query_flattened_item_when_loading(self, method_id, bundle_data):
         flattened_item = bundle_data.query_index_column_value("method_id", method_id)
         return flattened_item
 
     def unflatten_item_dataframe_when_loading(self, method_id, item_df):
         cfg = ControlFlowGraph(method_id)
+        if isinstance(item_df, list):
+            for _, src_stmt_id, dst_stmt_id, control_flow_type in item_df:
+                cfg.add_edge(src_stmt_id, dst_stmt_id, control_flow_type)
+            return cfg.graph
         for row in item_df:
             cfg.add_edge(row.src_stmt_id, row.dst_stmt_id, row.control_flow_type)
         return cfg.graph
@@ -1129,11 +1159,32 @@ class MethodLevelAnalysisResultLoader(GeneralLoader):
                 self.bundle_count = max(self.bundle_count, data[1] + 1)
 
 class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+
     def unflatten_item_dataframe_when_loading(self, _id, flattened_item):
         manager = BitVectorManager()
         counter = 0
         id_to_bit_pos = {}
         bit_pos_to_id = {}
+        if isinstance(flattened_item, list):
+            for row in flattened_item:
+                counter += 1
+                bit_id = None
+                state_id = row.get("state_id")
+                symbol_id = row.get("symbol_id")
+                if state_id:
+                    bit_id = StateDefNode(index=int(row["index"]), state_id=int(state_id), stmt_id=int(row["stmt_id"]))
+                elif symbol_id:
+                    bit_id = SymbolDefNode(index=int(row["index"]), symbol_id=int(symbol_id), stmt_id=int(row["stmt_id"]))
+                if not bit_id:
+                    continue
+                bit_pos = int(row["bit_pos"])
+                bit_pos_to_id[bit_pos] = bit_id
+                id_to_bit_pos[bit_id] = bit_pos
+            manager.counter = counter
+            manager.id_to_bit_pos = id_to_bit_pos
+            manager.bit_pos_to_id = bit_pos_to_id
+            return manager
         for row in flattened_item:
             counter += 1
             bit_id = None
@@ -1154,6 +1205,7 @@ class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
         return bit_vector_manager.to_dict(method_id)
 
 class StmtStatusLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
     def estimate_flattened_bytes(self, flattened_item) -> int:
         if not flattened_item:
             return 0
@@ -1292,6 +1344,7 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
         return all_status
 
 class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
     def unflatten_item_dataframe_when_loading(self, _id, flattened_item):
         symbol_state_space = SymbolStateSpace()
         cols = (
@@ -2101,9 +2154,24 @@ class TypeGraphLoader:
         DataModel(results).save(self.path)
 
 class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+
     # @profile
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
         defined_symbols = {}
+        if isinstance(flattened_item, list):
+            for row in flattened_item:
+                symbol_id = row["symbol_id"]
+                if symbol_id not in defined_symbols:
+                    defined_symbols[symbol_id] = set()
+                for each_defined in row["defined"]:
+                    if isinstance(each_defined, (tuple, numpy.ndarray)):
+                        defined_symbols[symbol_id].add(
+                            SymbolDefNode(index=int(each_defined[0]), symbol_id=int(symbol_id), stmt_id=int(each_defined[1]))
+                        )
+                    else:
+                        defined_symbols[symbol_id].add(each_defined)
+            return defined_symbols
         for row in flattened_item:
             if row.symbol_id not in defined_symbols:
                 defined_symbols[row.symbol_id] = set()
@@ -2139,8 +2207,32 @@ class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
         return all_defined
 
 class MethodStateToDefinedLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
         defined_states = {}
+        if isinstance(flattened_item, list):
+            if not flattened_item:
+                return defined_states
+            for row in flattened_item:
+                state_id = row.get("state_id")
+                if util.is_empty(state_id):
+                    continue
+                if state_id not in defined_states:
+                    defined_states[state_id] = set()
+                defined_vals = row.get("defined")
+                if util.is_empty(defined_vals):
+                    continue
+                for each_defined in defined_vals:
+                    if isinstance(each_defined, (list, tuple)) and len(each_defined) >= 2:
+                        defined_states[state_id].add(
+                            StateDefNode(
+                                index=int(each_defined[0]),
+                                state_id=int(state_id),
+                                stmt_id=int(each_defined[1]),
+                            )
+                        )
+            return defined_states
         if util.is_empty(flattened_item) or not isinstance(flattened_item, DataModel):
             return defined_states
         for row in flattened_item:
@@ -2231,9 +2323,29 @@ class GroupedMethodsLoader:
         )
 
 class SymbolGraphLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         method_id = _id
         symbol_graph = SymbolGraph(method_id)
+        if isinstance(item_df, list):
+            for row in item_df:
+                def_stmt_id = row.get("defined_symbol_stmt_id")
+                if util.is_available(def_stmt_id):
+                    key = SymbolDefNode(
+                        index=int(row["defined_symbol_index"]),
+                        symbol_id=int(row["defined_symbol_id"]),
+                        stmt_id=int(def_stmt_id),
+                    )
+                    symbol_graph.add_edge(row["stmt_id"], key, row["edge_type"])
+                else:
+                    key = SymbolDefNode(
+                        index=int(row["used_symbol_index"]),
+                        symbol_id=int(row["used_symbol_id"]),
+                        stmt_id=int(row["used_symbol_stmt_id"]),
+                    )
+                    symbol_graph.add_edge(key, row["stmt_id"], row["edge_type"])
+            return symbol_graph.graph
         for row in item_df:
             if util.is_available(row.defined_symbol_stmt_id):
                 key = SymbolDefNode(
@@ -2282,6 +2394,18 @@ class SymbolGraphLoader(MethodLevelAnalysisResultLoader):
         return edges
 
 class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._stmt_json_cache = util.LRUCache(4096)
+
+    def export(self):
+        super().export()
+        self._stmt_json_cache.clean()
+
+    def remove_unit_id(self, _id):
+        super().remove_unit_id(_id)
+        self._stmt_json_cache.clean()
+
     def _json_default(self, item):
         if hasattr(item, "to_dict"):
             return item.to_dict()
@@ -2295,23 +2419,65 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
             return float(item)
         return str(item)
 
+    @staticmethod
+    def _is_int_like(v):
+        return type(v) is int or (isinstance(v, numpy.integer) and not isinstance(v, bool))
+
+    def _serialize_stmt(self, stmt):
+        sid = id(stmt)
+        entry = self._stmt_json_cache.get(sid)
+        if entry is not None and entry[0] is stmt:
+            return entry[1]
+        s = json.dumps(stmt, default=self._json_default)
+        self._stmt_json_cache.put(sid, (stmt, s))
+        return s
+
     def _serialize_node(self, node: SFGNode):
         if (
             isinstance(node, SFGNode)
-            and node.stmt is None
-            and isinstance(node.access_path, list)
-            and not node.access_path
-            and node.operation == ""
+            and self._is_int_like(node.node_type)
+            and self._is_int_like(node.def_stmt_id)
+            and self._is_int_like(node.index)
+            and self._is_int_like(node.node_id)
+            and self._is_int_like(node.context_id)
+            and self._is_int_like(node.line_no)
             and type(node.name) is str
+            and type(node.operation) is str
+            and isinstance(node.access_path, list)
         ):
-            try:
+            ap_list = node.access_path
+            if not ap_list:
+                ap_json = "[]"
+            else:
+                ap_parts = []
+                for ap in ap_list:
+                    if (
+                        isinstance(ap, AccessPoint)
+                        and self._is_int_like(ap.kind)
+                        and self._is_int_like(ap.state_id)
+                    ):
+                        k = ap.key
+                        if type(k) is str:
+                            key_json = json.dumps(k)
+                        elif self._is_int_like(k):
+                            key_json = str(int(k))
+                        else:
+                            ap_parts = None
+                            break
+                        ap_parts.append(f'{{"kind": {int(ap.kind)}, "key": {key_json}, "state_id": {int(ap.state_id)}}}')
+                    else:
+                        ap_parts = None
+                        break
+                ap_json = None if ap_parts is None else ("[" + ", ".join(ap_parts) + "]")
+
+            if ap_json is not None:
+                stmt_json = "null" if node.stmt is None else self._serialize_stmt(node.stmt)
+                op_json = '""' if node.operation == "" else json.dumps(node.operation)
                 return (
                     f"[{int(node.node_type)}, {int(node.def_stmt_id)}, {int(node.index)}, "
                     f"{int(node.node_id)}, {int(node.context_id)}, {json.dumps(node.name)}, "
-                    f"null, {int(node.line_no)}, \"\", []]"
+                    f"{stmt_json}, {int(node.line_no)}, {op_json}, {ap_json}]"
                 )
-            except (TypeError, ValueError):
-                pass
         return json.dumps(node.to_tuple(), default=self._json_default)
 
     def _deserialize_access_path(self, access_path):
@@ -3422,7 +3588,20 @@ class Loader:
         if cached_item is not None:
             return cached_item.copy()
 
-        item_df = self._symbol_state_space_p1_loader.get_raw_item_by_id(method_id)
+        p1_loader = self._symbol_state_space_p1_loader
+        if (
+            not p1_loader.item_cache.contain(method_id)
+            and p1_loader.item_id_to_bundle_id.get(method_id) == -1
+        ):
+            active = p1_loader.active_bundle.get(method_id)
+            if active is not None and active.data_model is None:
+                decoded_item = p1_loader.unflatten_item_dataframe_when_loading(
+                    method_id, active.flattened_item
+                )
+                self._symbol_state_space_p1_decoded_cache.put(method_id, decoded_item)
+                return decoded_item.copy()
+
+        item_df = p1_loader.get_raw_item_by_id(method_id)
         if item_df is None:
             return None
         if not isinstance(item_df, DataModel):
