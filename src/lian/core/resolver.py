@@ -211,40 +211,28 @@ class Resolver:
     def collect_newest_states_by_state_indexes(
         self, frame: ComputeFrame, stmt_id, state_index_set: set, available_state_defs, old_index_ceiling: int = -1
     ):
-        newest_remaining = set()
-        state_index_set_copy = set()
-        status = frame.stmt_id_to_status[stmt_id]
-        for index in state_index_set:
-            if old_index_ceiling > 0:
-                if index < old_index_ceiling:
-                    state_index_set_copy.add(index)
-                else:
-                    newest_remaining.add(index)
-            else:
-                state_index_set_copy.add(index)
-
-        state_index_to_id = {}
-        for index in state_index_set_copy:
-            state_index_to_id[index] = frame.symbol_state_space.convert_state_index_to_state_id(index)
-
         result = set()
-
-        for state_index in state_index_to_id:
-            state_id = state_index_to_id[state_index]
-            if state_id in frame.defined_states:
-                state_defs = available_state_defs & frame.defined_states[state_id]
+        space = frame.symbol_state_space
+        defined_states = frame.defined_states
+        check_ceiling = old_index_ceiling > 0
+        for index in state_index_set:
+            if check_ceiling and index >= old_index_ceiling:
+                result.add(index)
+                continue
+            state_id = space.convert_state_index_to_state_id(index)
+            defs = defined_states.get(state_id)
+            if defs is not None:
+                state_defs = available_state_defs & defs
                 if state_defs:
                     for each_def in state_defs:
                         if each_def.index != -1:
                             result.add(each_def.index)
                 else:
-                    result.add(state_index)
-
-            # 如果不在frame.defined_states中，就返回自身
+                    result.add(index)
             else:
-                result.add(state_index)
+                result.add(index)
 
-        return result | newest_remaining
+        return result
 
     def collect_newest_states_by_state_ids(
         self, frame: ComputeFrame, status, state_id_set
@@ -693,8 +681,10 @@ class Resolver:
                     resolution_context = state_context["resolution_context"]
 
                     if newest_state_index in state_index_old_to_new:
-                        state_index_old_to_new[state_index] = (
-                            state_index_old_to_new[newest_state_index]
+                        util.add_to_dict_with_default_set(
+                            state_index_old_to_new,
+                            state_index,
+                            state_index_old_to_new[newest_state_index],
                         )
                         resolution_context["return_indexes"].update(
                             state_index_old_to_new[newest_state_index]
@@ -836,6 +826,8 @@ class Resolver:
 
         new_source_states = source_state_indexes.copy()
         for one_point in arg_access_path:
+            if not new_source_states:
+                break
             tmp_indexes = set()
             point_kind = one_point.kind
             for source_state_index in new_source_states:
@@ -1059,8 +1051,11 @@ class Resolver:
                     set_to_update.discard(state_index)
                 return
 
-        if state_symbol_id in caller_frame.defined_symbols:
-            source_state_indexes = self.get_latest_source_state_indexes(caller_frame, state_symbol_id)
+        if state_symbol_id not in caller_frame.defined_symbols:
+            return
+        source_state_indexes = self.get_latest_source_state_indexes(caller_frame, state_symbol_id)
+        if not source_state_indexes:
+            return
 
         accessed_states = self.get_state_from_path(caller_symbol_state_space, access_path, source_state_indexes)
         if accessed_states:
@@ -1150,6 +1145,10 @@ class Resolver:
             updated_arg_indexes = {old_to_new_index.get(old_arg_index, old_arg_index) for old_arg_index in old_arg_indexes}
             concrete_states = self.get_state_from_path(current_space, access_path, updated_arg_indexes)
             set_to_update.update(concrete_states)
+            if len(set_to_update) > config.MAX_FIELD_STATES:
+                kept = current_space.cap_state_indexes(set_to_update, config.MAX_FIELD_STATES)
+                set_to_update.clear()
+                set_to_update.update(kept)
 
     def are_states_identical(self, state_index1, state_index2, space1: SymbolStateSpace, space2: SymbolStateSpace):
         def are_child_identical(child_index1, child_index2):

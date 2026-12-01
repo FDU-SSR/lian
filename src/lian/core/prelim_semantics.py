@@ -141,8 +141,7 @@ class P2PrelimSemanticAnalysis:
         if util.is_empty(frame.cfg):
             return None
 
-        _, parameter_decls, method_body = self.loader.get_splitted_method_gir(method_id)
-        frame.unit_gir = GIRBlockViewer.from_parts(parameter_decls, method_body)
+        frame.unit_gir = self.loader.get_method_gir_viewer(method_id)
 
         for stmt_id in frame.unit_gir.get_all_stmt_ids():
             frame.stmt_counters[stmt_id] = config.FIRST_ROUND
@@ -184,8 +183,125 @@ class P2PrelimSemanticAnalysis:
 
         self.adjust_defined_symbols_and_init_bit_vector(frame, method_id)
         self.adjust_defined_states_and_init_bit_vector(frame, method_id)
+        self._compute_dead_temp_pruning_plan(frame)
 
         return frame
+
+    def _compute_dead_temp_pruning_plan(self, frame: ComputeFrame, min_stmts=None):
+        """
+        Precompute per-statement pruning sets for short-lived `%vv*` compiler
+        temporaries so straight-line generated initializers do not propagate
+        O(N) dead DefNodes across O(N) statements.
+        """
+        if min_stmts is None:
+            min_stmts = config.DEAD_TEMP_PRUNING_MIN_STMTS
+        frame.dead_temp_symbols_after_stmt = {}
+        frame.dead_temp_state_owners_after_stmt = {}
+        frame.tracked_dead_temp_owners = set()
+        frame.temp_owner_to_state_ids = {}
+
+        if util.is_empty(frame.cfg) or len(frame.cfg) < min_stmts or not frame.stmt_id_to_status:
+            return
+
+        excluded_symbol_ids = set()
+        def_use_summary = getattr(frame, "method_def_use_summary", None)
+        if def_use_summary is not None:
+            if getattr(def_use_summary, "this_symbol_id", -1) != -1:
+                excluded_symbol_ids.add(def_use_summary.this_symbol_id)
+            for attr in (
+                "used_external_symbol_ids",
+                "defined_external_symbol_ids",
+                "return_symbol_ids",
+            ):
+                vals = getattr(def_use_summary, attr, None)
+                if vals:
+                    excluded_symbol_ids.update(vals)
+            for p_entry in getattr(def_use_summary, "parameter_symbol_ids", ()) or ():
+                if isinstance(p_entry, (tuple, list)):
+                    excluded_symbol_ids.update(x for x in p_entry if isinstance(x, (int, numpy.integer)))
+                elif isinstance(p_entry, (int, numpy.integer)):
+                    excluded_symbol_ids.add(int(p_entry))
+
+        space = frame.symbol_state_space
+        unit_gir = frame.unit_gir
+        local_symbol_ids = frame.all_local_symbol_ids or set()
+        temp_prefix = LIAN_INTERNAL.VARIABLE_DECL_PREF
+
+        def_stmts_by_sym = {}
+        uses_by_sym = {}
+        non_self_use_stmts = {}
+        addr_of_sym_ids = set()
+
+        for stmt_id, status in frame.stmt_id_to_status.items():
+            def_sym_id = -1
+            if status.defined_symbol >= 0:
+                def_sym = space[status.defined_symbol]
+                if (
+                    isinstance(def_sym, Symbol)
+                    and def_sym.symbol_id in local_symbol_ids
+                    and def_sym.symbol_id not in excluded_symbol_ids
+                    and isinstance(def_sym.name, str)
+                    and def_sym.name.startswith(temp_prefix)
+                ):
+                    def_sym_id = def_sym.symbol_id
+                    def_stmts_by_sym.setdefault(def_sym_id, set()).add(stmt_id)
+
+            stmt = unit_gir.get_stmt_by_id(stmt_id) if unit_gir is not None else None
+            stmt_op = stmt.operation if stmt is not None else None
+            is_ret = stmt_op in RETURN_STMT_OPERATION
+            is_addr_of = stmt_op == "addr_of"
+
+            for sym_idx in (*status.used_symbols, *status.implicitly_used_symbols):
+                u_sym = space[sym_idx]
+                if isinstance(u_sym, Symbol):
+                    u_sym_id = u_sym.symbol_id
+                    uses_by_sym.setdefault(u_sym_id, set()).add(stmt_id)
+                    if is_ret:
+                        excluded_symbol_ids.add(u_sym_id)
+                    if is_addr_of:
+                        addr_of_sym_ids.add(u_sym_id)
+                    if u_sym_id != def_sym_id:
+                        non_self_use_stmts.setdefault(u_sym_id, set()).add(stmt_id)
+
+        if not def_stmts_by_sym:
+            return
+
+        sccs = list(nx.strongly_connected_components(frame.cfg))
+        cond = nx.condensation(frame.cfg, sccs)
+        mapping = cond.graph["mapping"]
+        scc_rank = {scc_idx: rank for rank, scc_idx in enumerate(nx.topological_sort(cond))}
+        node_rank = {n: scc_rank[mapping[n]] for n in frame.cfg}
+        node_trivial = {
+            n: (len(sccs[mapping[n]]) == 1 and not frame.cfg.has_edge(n, n))
+            for n in frame.cfg
+        }
+
+        for sym_id, def_stmts in def_stmts_by_sym.items():
+            if sym_id in excluded_symbol_ids or sym_id not in local_symbol_ids:
+                continue
+            use_stmts = uses_by_sym.get(sym_id)
+            if not use_stmts:
+                for d in def_stmts:
+                    if node_trivial.get(d, False):
+                        frame.dead_temp_symbols_after_stmt.setdefault(d, set()).add(sym_id)
+                        if sym_id not in addr_of_sym_ids:
+                            frame.dead_temp_state_owners_after_stmt.setdefault(d, set()).add(sym_id)
+                            frame.tracked_dead_temp_owners.add(sym_id)
+                continue
+
+            if any(u not in node_rank for u in use_stmts):
+                continue
+            last_use_stmt = max(use_stmts, key=lambda u: node_rank[u])
+            max_rank = node_rank[last_use_stmt]
+            if not node_trivial.get(last_use_stmt, False):
+                continue
+            if any((d not in node_rank or node_rank[d] > max_rank) for d in def_stmts):
+                continue
+
+            frame.dead_temp_symbols_after_stmt.setdefault(last_use_stmt, set()).add(sym_id)
+            if sym_id not in addr_of_sym_ids and len(non_self_use_stmts.get(sym_id, ())) <= 1:
+                frame.dead_temp_state_owners_after_stmt.setdefault(last_use_stmt, set()).add(sym_id)
+                frame.tracked_dead_temp_owners.add(sym_id)
 
     def update_current_symbol_bit(self, bit_id: SymbolDefNode, frame: ComputeFrame, current_bits):
         symbol_id = bit_id.symbol_id
@@ -213,27 +329,28 @@ class P2PrelimSemanticAnalysis:
         # 只杀掉当前 bitset 里仍可达的旧定义。全量历史会随轮次增长，
         # 每条语句都扫一遍就是 O(N^2)，大方法上 P2 跑不完。
         if live_by_state_id is None:
-            candidates = [
+            stale = [
                 each_def_state for each_def_state in current_bits
-                if isinstance(each_def_state, StateDefNode) and each_def_state.state_id == state_id
+                if isinstance(each_def_state, StateDefNode)
+                and each_def_state.state_id == state_id
+                and each_def_state.index not in new_defined_state_set
             ]
-        else:
-            candidates = live_by_state_id.get(state_id, [])
+            if stale:
+                current_bits.difference_update(stale)
+            current_bits.add(bit_id)
+            return current_bits
 
-        kept = []
-        stale = []
-        for each_def_state in candidates:
-            if each_def_state.index in new_defined_state_set:
-                kept.append(each_def_state)
-            else:
-                stale.append(each_def_state)
-        if stale:
-            current_bits.difference_update(stale)
+        candidates = live_by_state_id.pop(state_id, None)
+        if candidates:
+            stale = [
+                each_def_state for each_def_state in candidates
+                if each_def_state.index not in new_defined_state_set
+            ]
+            if stale:
+                current_bits.difference_update(stale)
         current_bits.add(bit_id)
-        if bit_id not in kept:
-            kept.append(bit_id)
-        if live_by_state_id is not None:
-            live_by_state_id[state_id] = kept
+        if bit_id.index not in new_defined_state_set:
+            live_by_state_id[state_id] = [bit_id]
 
         return current_bits
 
@@ -252,22 +369,54 @@ class P2PrelimSemanticAnalysis:
             defined_states = status.defined_states
 
         state_current_bits = status.in_state_bits
-        live_by_state_id = {}
-        for each_bit in state_current_bits:
-            if isinstance(each_bit, StateDefNode):
-                live_by_state_id.setdefault(each_bit.state_id, []).append(each_bit)
-
-        # 为每个defined_state创建一个StateDefNode，并更新out_state_bits
+        defined_state_pairs = []
+        target_state_ids = set()
+        tracked_owners = getattr(frame, "tracked_dead_temp_owners", None)
         for defined_state_index in defined_states:
             defined_state: State = frame.symbol_state_space[defined_state_index]
             if not isinstance(defined_state, State):
                 continue
-
             state_id = defined_state.state_id
-            state_node = StateDefNode(index=defined_state_index, state_id=state_id, stmt_id=stmt_id)
-            state_current_bits = self.update_current_state_bit(
-                state_node, frame, state_current_bits, new_defined_state_set, live_by_state_id
-            )
+            defined_state_pairs.append((defined_state_index, state_id))
+            target_state_ids.add(state_id)
+            if tracked_owners:
+                src_sym = defined_state.source_symbol_id
+                if src_sym in tracked_owners:
+                    frame.temp_owner_to_state_ids.setdefault(src_sym, set()).add(state_id)
+
+        if defined_state_pairs:
+            stale_by_state_id = {}
+            for each_bit in state_current_bits:
+                if (
+                    isinstance(each_bit, StateDefNode)
+                    and each_bit.state_id in target_state_ids
+                    and each_bit.index not in new_defined_state_set
+                ):
+                    stale_by_state_id.setdefault(each_bit.state_id, []).append(each_bit)
+
+            # 为每个defined_state创建一个StateDefNode，并更新out_state_bits
+            for defined_state_index, state_id in defined_state_pairs:
+                state_node = StateDefNode(index=defined_state_index, state_id=state_id, stmt_id=stmt_id)
+                state_current_bits = self.update_current_state_bit(
+                    state_node, frame, state_current_bits, new_defined_state_set, stale_by_state_id
+                )
+
+        dead_owners_map = getattr(frame, "dead_temp_state_owners_after_stmt", None)
+        dead_owners = dead_owners_map.get(stmt_id) if dead_owners_map else None
+        if dead_owners:
+            kill_sids = set()
+            for owner_sym in dead_owners:
+                owner_sids = frame.temp_owner_to_state_ids.get(owner_sym)
+                if owner_sids:
+                    kill_sids.update(owner_sids)
+            if kill_sids:
+                if state_current_bits is status.in_state_bits:
+                    state_current_bits = state_current_bits.copy()
+                for sid in kill_sids:
+                    defs = frame.defined_states.get(sid)
+                    if defs:
+                        state_current_bits.difference_update(defs)
+
         status.out_state_bits = state_current_bits
 
         # 若本句语句的defined_symbol没有被解析出任何状态，生成一个UNSOLVED状态给它。并不加入到out_state_bits
@@ -292,6 +441,18 @@ class P2PrelimSemanticAnalysis:
 
         if status.out_symbol_bits != old_out_symbol_bits or def_changed:
             frame.stmts_with_symbol_update.add(util.graph_successors(frame.cfg, stmt_id))
+
+    def _prune_dead_temp_symbol_bits(self, stmt_id, frame: ComputeFrame, status: StmtStatus, current_bits):
+        dead_syms_map = getattr(frame, "dead_temp_symbols_after_stmt", None)
+        dead_syms = dead_syms_map.get(stmt_id) if dead_syms_map else None
+        if dead_syms:
+            if current_bits is status.in_symbol_bits:
+                current_bits = current_bits.copy()
+            for dead_sym_id in dead_syms:
+                defs = frame.defined_symbols.get(dead_sym_id)
+                if defs:
+                    current_bits.difference_update(defs)
+        return current_bits
 
     @profile
     def analyze_reachable_symbols(self, stmt_id, stmt, frame: ComputeFrame):
@@ -367,6 +528,7 @@ class P2PrelimSemanticAnalysis:
                     )
                 )
 
+        current_bits = self._prune_dead_temp_symbol_bits(stmt_id, frame, status, current_bits)
         status.out_symbol_bits = current_bits
 
         # check if the out bits are changed
@@ -420,6 +582,7 @@ class P2PrelimSemanticAnalysis:
                 )
             )
 
+        current_bits = self._prune_dead_temp_symbol_bits(stmt_id, frame, status, current_bits)
         status.out_symbol_bits = current_bits
 
         # check if the out bits are changed
@@ -581,13 +744,15 @@ class P2PrelimSemanticAnalysis:
         # all_in_states are all states of used symbols
         # all_in_states -> align -> status.used_symbols
         symbol_id_to_state_index = {}
+        available_state_defs = None
         for each_in_symbol_index in in_symbol_indexes:
             each_in_symbol = frame.symbol_state_space[each_in_symbol_index]
             if not isinstance(each_in_symbol, Symbol):
                 continue
 
             symbol_id = each_in_symbol.symbol_id
-            available_state_defs = frame.state_bit_vector_manager.explain(status.in_state_bits)
+            if available_state_defs is None:
+                available_state_defs = frame.state_bit_vector_manager.explain(status.in_state_bits)
             latest_state_index_set = self.resolver.collect_newest_states_by_state_indexes(
                 frame, stmt_id, each_in_symbol.states, available_state_defs
             )
@@ -995,6 +1160,7 @@ class P2PrelimSemanticAnalysis:
             change_flag = P2ResultFlag()
 
         self.adjust_computation_results(stmt_id, frame, status, old_index_ceiling)
+        self._fuse_duplicate_defined_states(stmt_id, stmt, frame, status)
         util.debug("after adjust_computation_results")
         new_out_states = self.update_out_states(stmt_id, frame, status, old_index_ceiling)
 
@@ -1027,6 +1193,89 @@ class P2PrelimSemanticAnalysis:
 
         return change_flag
 
+    def _fuse_duplicate_defined_states(self, stmt_id, stmt, frame: ComputeFrame, status: StmtStatus):
+        defined_states = status.defined_states
+        if len(defined_states) <= 1:
+            return
+
+        space = frame.symbol_state_space
+        seen_sids = set()
+        has_dup = False
+        for idx in defined_states:
+            state = space[idx]
+            if isinstance(state, State) and state.state_id != -1:
+                if state.state_id in seen_sids:
+                    has_dup = True
+                    break
+                seen_sids.add(state.state_id)
+        if not has_dup:
+            return
+
+        groups = {}
+        for idx in defined_states:
+            state = space[idx]
+            if isinstance(state, State) and state.state_id != -1:
+                groups.setdefault(state.state_id, set()).add(idx)
+
+        memo = {}
+        for state_id, group in groups.items():
+            if len(group) <= 1:
+                continue
+            frame.stmt_state_analysis.fuse_states_to_one_state(
+                group, stmt_id, stmt, status, _memo=memo
+            )
+
+        for sid, (fused_idx, merged_inputs) in list(memo.items()):
+            if sid in groups:
+                extra = groups[sid] - merged_inputs - {fused_idx}
+                if extra:
+                    frame.stmt_state_analysis.fuse_states_to_one_state(
+                        extra | {fused_idx}, stmt_id, stmt, status, _memo=memo
+                    )
+
+        remapped = {}
+        for sid, (fused_idx, merged_inputs) in memo.items():
+            defined_states.difference_update(merged_inputs)
+            defined_states.add(fused_idx)
+            for old_idx in merged_inputs:
+                remapped[old_idx] = fused_idx
+
+        if not remapped:
+            return
+
+        def _remap_set(idx_set):
+            if not idx_set or not any(idx in remapped for idx in idx_set):
+                return idx_set
+            return {remapped.get(idx, idx) for idx in idx_set}
+
+        if status.defined_symbol >= 0:
+            defined_symbol = space[status.defined_symbol]
+            if isinstance(defined_symbol, Symbol) and defined_symbol.states:
+                defined_symbol.states = _remap_set(defined_symbol.states)
+
+        imp_symbol_ids = set()
+        for imp_idx in status.implicitly_defined_symbols:
+            imp_sym = space[imp_idx]
+            if isinstance(imp_sym, Symbol):
+                if imp_sym.states:
+                    imp_sym.states = _remap_set(imp_sym.states)
+                imp_symbol_ids.add(imp_sym.symbol_id)
+
+        if imp_symbol_ids:
+            for summary_obj in (
+                getattr(frame, "method_summary_template", None),
+                getattr(frame, "method_summary_instance", None),
+            ):
+                if not summary_obj:
+                    continue
+                for record_name in ("defined_external_symbols", "this_symbols"):
+                    record = getattr(summary_obj, record_name, None)
+                    if not record:
+                        continue
+                    for sym_id in imp_symbol_ids:
+                        if sym_id in record:
+                            record[sym_id] = _remap_set(record[sym_id])
+
     def group_states_with_state_ids(self, frame: ComputeFrame, state_indexes: set):
         state_id_to_indexes = {}
         space = frame.symbol_state_space
@@ -1058,6 +1307,33 @@ class P2PrelimSemanticAnalysis:
         self.loader.save_symbol_state_space_summary_p2(frame.method_id, compact_space)
         self.loader.save_method_summary_template(frame.method_id, method_summary)
 
+    def _fuse_index_set_by_state_id(
+        self, frame: ComputeFrame, raw_indexes, stmt_id, stmt, status, memo, index_to_default_value=None
+    ):
+        if len(raw_indexes) <= 1:
+            return raw_indexes
+        state_id_to_indexes = self.group_states_with_state_ids(frame, raw_indexes)
+        fused_indexes = {
+            idx for idx in raw_indexes
+            if not isinstance(frame.symbol_state_space[idx], State)
+        }
+        for same_id_indexes in state_id_to_indexes.values():
+            if len(same_id_indexes) == 1:
+                fused_indexes.update(same_id_indexes)
+                continue
+            default_val_id = (
+                next((index_to_default_value[i] for i in same_id_indexes if i in index_to_default_value), None)
+                if index_to_default_value is not None else None
+            )
+            fusion_state = frame.stmt_state_analysis.fuse_states_to_one_state(
+                same_id_indexes, stmt_id, stmt, status, _memo=memo
+            )
+            fused_indexes.update(fusion_state)
+            if default_val_id is not None:
+                for fused_idx in fusion_state:
+                    index_to_default_value[fused_idx] = default_val_id
+        return fused_indexes
+
     def generate_and_save_analysis_summary(self, frame: ComputeFrame, method_summary: MethodSummaryTemplate):
         def_use_summary = frame.method_def_use_summary
         if util.is_empty(def_use_summary):
@@ -1075,10 +1351,13 @@ class P2PrelimSemanticAnalysis:
             basic_target_symbol_ids.update(each_id_set)
 
         all_indexes = set()
+        last_exit_info = None
+        summary_fuse_memo = {}
 
         for stmt_id in util.find_cfg_last_nodes(frame.cfg):
             stmt = frame.unit_gir.get_stmt_by_id(stmt_id)
             status = frame.stmt_id_to_status[stmt_id]
+            last_exit_info = (stmt_id, stmt, status)
             current_symbol_bits = status.out_symbol_bits
             current_state_bits = status.out_state_bits
 
@@ -1148,30 +1427,18 @@ class P2PrelimSemanticAnalysis:
                 old_states = symbol_id_to_old_state_indexes[symbol_id]
                 latest_states = retrieve_latest_summary_states(old_states)
                 # 将latest_states中所有state_id相同的states进行合并成一个state,避免summary中保存的state过多。
-                state_id_to_indexes = self.group_states_with_state_ids(frame, latest_states)
-                fusion_states = set()
-                for state_id, states_with_same_id in state_id_to_indexes.items():
-                    if (len(states_with_same_id) > 1):
-                        fusion_state = frame.stmt_state_analysis.fuse_states_to_one_state(states_with_same_id, stmt_id, stmt, status)
-                        fusion_states.update(fusion_state)
-                    else:
-                        fusion_states.update(states_with_same_id)
-                symbol_id_to_latest_state_indexes[symbol_id] = fusion_states
+                symbol_id_to_latest_state_indexes[symbol_id] = self._fuse_index_set_by_state_id(
+                    frame, latest_states, stmt_id, stmt, status, summary_fuse_memo
+                )
 
             # 补充defined_external_symbol_ids的情况，因为defined_external_symbol_ids在frame里没有symbol_def_node
             for symbol_id in def_use_summary.defined_external_symbol_ids:
                 state_index = frame.external_symbol_id_to_initial_state_index.get(symbol_id, None)
                 if state_index is not None and state_index >= 0:
                     latest_states = retrieve_latest_summary_states({state_index})
-                    state_id_to_indexes = self.group_states_with_state_ids(frame, latest_states)
-                    fusion_states = set()
-                    for state_id, states_with_same_id in state_id_to_indexes.items():
-                        if (len(states_with_same_id) > 1):
-                            fusion_state = frame.stmt_state_analysis.fuse_states_to_one_state(states_with_same_id, stmt_id, stmt, status)
-                            fusion_states.update(fusion_state)
-                        else:
-                           fusion_states.update(states_with_same_id)
-                    symbol_id_to_latest_state_indexes[symbol_id] = fusion_states
+                    symbol_id_to_latest_state_indexes[symbol_id] = self._fuse_index_set_by_state_id(
+                        frame, latest_states, stmt_id, stmt, status, summary_fuse_memo
+                    )
 
             # save results
             lines_to_be_updated = (
@@ -1185,10 +1452,6 @@ class P2PrelimSemanticAnalysis:
             )
             # 逐条语句添加
             for summary_ids, content_record in lines_to_be_updated:
-                for symbol_id in content_record:
-                    state_index_set = content_record[symbol_id]
-                    all_indexes.update(state_index_set)
-
                 for symbol_id in summary_ids:
                     default_value_symbol_id = -1
                     if isinstance(symbol_id, (int, numpy.int64)):
@@ -1206,7 +1469,6 @@ class P2PrelimSemanticAnalysis:
                                 symbol_id,
                                 {each_state_index}
                             )
-                            all_indexes.add(each_state_index)
                             if default_value_symbol_id != -1:
                                 method_summary.index_to_default_value[each_state_index] = default_value_symbol_id
 
@@ -1219,13 +1481,39 @@ class P2PrelimSemanticAnalysis:
                     SUMMARY_GENERAL_SYMBOL_ID.RETURN_SYMBOL_ID,
                     new_return_states
                 )
-                all_indexes.update(new_return_states)
+
+        if last_exit_info is not None:
+            fusion_stmt_id, fusion_stmt, fusion_status = last_exit_info
+            for content_record in (
+                method_summary.parameter_symbols,
+                method_summary.defined_external_symbols,
+                method_summary.this_symbols,
+                method_summary.return_symbols,
+            ):
+                for symbol_id, raw_indexes in list(content_record.items()):
+                    if len(raw_indexes) > 1:
+                        content_record[symbol_id] = self._fuse_index_set_by_state_id(
+                            frame, raw_indexes, fusion_stmt_id, fusion_stmt, fusion_status,
+                            summary_fuse_memo, method_summary.index_to_default_value,
+                        )
+
+            all_indexes = set()
+            for content_record in (
+                method_summary.parameter_symbols,
+                method_summary.defined_external_symbols,
+                method_summary.key_dynamic_content,
+                method_summary.this_symbols,
+                method_summary.return_symbols,
+            ):
+                for state_index_set in content_record.values():
+                    all_indexes.update(state_index_set)
 
         method_summary.external_symbol_to_state = frame.external_symbol_id_to_initial_state_index
 
         if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
             # save space
             compact_space = frame.symbol_state_space.extract_related_elements_to_new_space(all_indexes)
+            compact_space.compact_duplicate_state_ids()
             # adjust ids and save summary template
             method_summary.adjust_ids(compact_space.old_index_to_new_index)
             self.save_analysis_summary_and_space(frame, method_summary, compact_space)

@@ -319,7 +319,7 @@ class Parser(common_parser.Parser):
         for i in node.named_children:
 
             if i.type == "type_parameter_constraints_clause":
-                self.type_parameter_constraints_clause(node,variable_constraint)
+                self.type_parameter_constraints_clause(i, variable_constraint)
         new_body = []
         child = self.find_child_by_type(node, "block")
         if child:
@@ -336,6 +336,7 @@ class Parser(common_parser.Parser):
 
     def type_parameter_constraints_clause(self,node,statements):
         name = self.find_child_by_field(node,"target")
+        name = self.read_node_text(name)
         attrs = self.find_child_by_field(node,"constraints")
         attr_text = self.read_node_text(attrs)
         self.append_stmts(statements, node, {"variable_decl":{"attrs":attr_text,"name":name}})
@@ -994,7 +995,7 @@ class Parser(common_parser.Parser):
                 if self.is_comment(stmt):
                     continue
 
-                shadow_expr = self.parse(body, new_body)
+                shadow_expr = self.parse(stmt, new_body)
                 if stmt == body.named_children[-1]:
                     new_body.append({"return": {"target": shadow_expr}})
 

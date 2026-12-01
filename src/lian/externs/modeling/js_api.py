@@ -5,6 +5,7 @@ from lian.events.handler_template import EventData
 from lian.common_structs import (
     Argument,
     MethodCallArguments,
+    P2ResultFlag,
     State,
     Symbol
 )
@@ -67,6 +68,10 @@ def js_then(data: EventData):
     state_analysis = in_data.state_analysis
     args = in_data.args
 
+    if not status.used_symbols:
+        data.out_data = P2ResultFlag()
+        return
+
     this_symbol_index = status.used_symbols[0]
     name_symbol: Symbol = frame.symbol_state_space[this_symbol_index]
     this_states = state_analysis.read_used_states(this_symbol_index, in_states)
@@ -77,6 +82,8 @@ def js_then(data: EventData):
     arg_set = set()
     for callee_state_index in unsolved_callee_states:
         callee_state = frame.symbol_state_space[callee_state_index]
+        if not hasattr(callee_state, "access_path"):
+            continue
         access_path = callee_state.access_path
         # obj.then(cb) carries [receiver, then]. A bare name has no receiver.
         if not access_path or len(access_path) < 2:

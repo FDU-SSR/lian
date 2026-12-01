@@ -65,11 +65,13 @@ class DataModel:
         return self.access_column(column_name)
 
     def __iter__(self):
-        for index, row in zip(
-            self._data.index,
-            self._data.itertuples(index=False, name=None),
-        ):
-            yield Row(np.asarray(row, dtype=object), self._schema, index)
+        df = self._data
+        if df is None or len(df) == 0:
+            return
+        schema = self._schema
+        rows = df.to_numpy(dtype=object)
+        for index, row in zip(df.index.tolist(), rows):
+            yield Row(row, schema, index)
 
     def __len__(self):
         return len(self._data)

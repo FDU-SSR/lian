@@ -55,17 +55,29 @@ DEFAULT_SETTINGS                                             = os.path.join(ROOT
 DEFAULT_SETTINGS_PATH                                        = os.path.join(ROOT_DIR, DEFAULT_SETTINGS)
 
 BUNDLE_CACHE_CAPACITY                                        = 256
+P1_BUNDLE_CACHE_CAPACITY                                     = 16
+P2_BUNDLE_CACHE_CAPACITY                                     = 16
+STMT_STATUS_BUNDLE_CACHE_CAPACITY                            = 4
+STMT_STATUS_MAX_ROWS                                         = 50000
+STMT_STATUS_MAX_BYTES                                        = 64 * 1024 * 1024
+S2SPACE_MAX_ROWS                                             = 100000
+S2SPACE_MAX_BYTES                                            = 64 * 1024 * 1024
+DEAD_TEMP_PRUNING_MIN_STMTS                                  = 128
+SFG_MAX_ROWS                                                 = 200000
 LRU_CACHE_CAPACITY                                           = 20
 MIN_CACHE_CAPACITY                                           = 1
 MEDIUM_CACHE_CAPACITY                                        = 8
 P1_SYMBOL_STATE_SPACE_DECODED_CACHE_CAPACITY                 = 32
+P2_DECODED_CACHE_CAPACITY                                    = 1536
+P2_DECODED_STMT_STATUS_MAX_STMTS                             = 2000
+P2_DECODED_SPACE_MAX_ITEMS                                   = 10000
 
 IMPLICIT_ROOT_SCOPES_CACHE_CAPACITY                          = 10
 IMPORT_GRAPH_NODE_CACHE_CAPACITY                             = 10
 
 GIR_CACHE_CAPACITY                                           = 1000
-METHOD_HEADER_CACHE_CAPABILITY                               = 100
-METHOD_BODY_CACHE_CAPABILITY                                 = 10
+METHOD_HEADER_CACHE_CAPABILITY                               = 1024
+METHOD_BODY_CACHE_CAPABILITY                                 = 256
 STMT_SCOPE_CACHE_CAPABILITY                                  = 1000
 MAX_STMT_CACHE_CAPACITY                                      = 1000
 
@@ -75,6 +87,14 @@ DEFAULT_MAX_GIR_ID                                           = 100000000
 
 MAX_TYPE_CAST_SOURCE_STATES                                  = 4
 MAX_ARRAY_ELEMENT_STATES                                     = 4
+MAX_ARRAY_LEN                                                = 64
+MAX_STATE_FIELDS                                             = 256
+MAX_FIELD_STATES                                             = 64
+MAX_TANGPING_ELEMENTS                                        = 128
+MAX_ACCESS_PATH_LEN                                          = 16
+MAX_BINARY_RESULT_STATES                                     = 16
+MAX_BINARY_OPERAND_PAIRS                                     = 256
+MAX_BINARY_STRING_LEN                                        = 4096
 
 MAX_METHOD_CALL_COUNT                                        = 30
 
