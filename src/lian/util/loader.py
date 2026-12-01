@@ -2,6 +2,7 @@
 from collections import namedtuple
 import json
 import math
+import operator
 import os
 import ast
 import re
@@ -69,6 +70,26 @@ def json_dict_value_list_to_set_hook(d):
         if isinstance(value, list):
             d[key] = set(value)
     return d
+
+
+def _iter_loader_columns(flattened_item, col_names):
+    if isinstance(flattened_item, DataModel):
+        df = flattened_item._data
+        if df is None or len(df) == 0:
+            return ()
+        schema = flattened_item._schema
+        indices = [schema.get(name, -1) for name in col_names]
+        arr = df.to_numpy(dtype=object)
+        if -1 not in indices:
+            return map(operator.itemgetter(*indices), arr)
+        return (
+            tuple(raw[i] if i != -1 else None for i in indices)
+            for raw in arr
+        )
+    return (
+        tuple(getattr(row, name, None) for name in col_names)
+        for row in flattened_item
+    )
 
 @dataclass
 class ActiveItem:
@@ -1171,21 +1192,45 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
         def _parse_int_list(raw):
             return [] if (not raw or raw == "[]") else json.loads(raw)
 
-        for row in flattened_item:
-            stmt_to_status[row.stmt_id] = \
-                StmtStatus(
-                    stmt_id = int(row.stmt_id),
-                    defined_symbol = int(row.defined_symbol),
-                    used_symbols = _parse_int_list(row.used_symbols),
-                    implicitly_defined_symbols = _parse_int_list(row.implicitly_defined_symbols),
-                    implicitly_used_symbols = _parse_int_list(row.implicitly_used_symbols),
-                    in_symbol_bits = _parse_def_bits(row.in_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
-                    out_symbol_bits = _parse_def_bits(row.out_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
-                    defined_states = set() if (not row.defined_states or row.defined_states == "[]") else set(json.loads(row.defined_states)),
-                    in_state_bits = _parse_def_bits(row.in_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
-                    out_state_bits = _parse_def_bits(row.out_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
-                    field_name = row.field,
-                )
+        cols = (
+            "stmt_id",
+            "defined_symbol",
+            "used_symbols",
+            "implicitly_defined_symbols",
+            "implicitly_used_symbols",
+            "in_symbol_bits",
+            "out_symbol_bits",
+            "defined_states",
+            "in_state_bits",
+            "out_state_bits",
+            "field",
+        )
+        for (
+            stmt_id,
+            defined_symbol,
+            used_symbols,
+            implicitly_defined_symbols,
+            implicitly_used_symbols,
+            in_symbol_bits,
+            out_symbol_bits,
+            defined_states,
+            in_state_bits,
+            out_state_bits,
+            field_name,
+        ) in _iter_loader_columns(flattened_item, cols):
+            stmt_to_status[stmt_id] = StmtStatus(
+                stmt_id = int(stmt_id),
+                defined_symbol = int(defined_symbol),
+                used_symbols = _parse_int_list(used_symbols),
+                implicitly_defined_symbols = _parse_int_list(implicitly_defined_symbols),
+                implicitly_used_symbols = _parse_int_list(implicitly_used_symbols),
+                in_symbol_bits = _parse_def_bits(in_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
+                out_symbol_bits = _parse_def_bits(out_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
+                defined_states = set() if (not defined_states or defined_states == "[]") else set(json.loads(defined_states)),
+                in_state_bits = _parse_def_bits(in_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
+                out_state_bits = _parse_def_bits(out_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
+                field_name = field_name,
+            )
         return stmt_to_status
 
     def flatten_item_when_saving(self, method_id, stmt_to_status: dict[int, StmtStatus]):
@@ -1249,19 +1294,53 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
 class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
     def unflatten_item_dataframe_when_loading(self, _id, flattened_item):
         symbol_state_space = SymbolStateSpace()
-        for row in flattened_item:
-            if row.symbol_or_state == SYMBOL_OR_STATE.SYMBOL:
+        cols = (
+            "symbol_or_state",
+            "stmt_id",
+            "symbol_id",
+            "source_unit_id",
+            "name",
+            "default_data_type",
+            "states",
+            "access_path",
+            "tangping_elements",
+            "fields",
+            "array",
+            "data_type",
+            "state_type",
+            "state_id",
+            "value",
+            "tangping_flag",
+        )
+        for (
+            symbol_or_state,
+            stmt_id,
+            symbol_id,
+            source_unit_id,
+            name,
+            default_data_type,
+            states,
+            raw_ap,
+            raw_tp,
+            raw_fields,
+            raw_array,
+            data_type,
+            state_type,
+            state_id,
+            value,
+            tangping_flag,
+        ) in _iter_loader_columns(flattened_item, cols):
+            if symbol_or_state == SYMBOL_OR_STATE.SYMBOL:
                 item = Symbol(
-                    stmt_id = row.stmt_id,
-                    symbol_id = row.symbol_id,
-                    source_unit_id = row.source_unit_id,
-                    name = row.name,
-                    default_data_type = row.default_data_type,
-                    states = {int(s) for s in row.states} if (row.states is not None and len(row.states) > 0) else set(),
-                    symbol_or_state = row.symbol_or_state
+                    stmt_id = stmt_id,
+                    symbol_id = symbol_id,
+                    source_unit_id = source_unit_id,
+                    name = name,
+                    default_data_type = default_data_type,
+                    states = {int(s) for s in states} if (states is not None and len(states) > 0) else set(),
+                    symbol_or_state = symbol_or_state
                 )
             else:
-                raw_ap = row.access_path
                 if not raw_ap or raw_ap == "[]":
                     access_path = []
                 else:
@@ -1273,29 +1352,26 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                         )
                         for access_path_point in json.loads(raw_ap)
                     ]
-                raw_tp = row.tangping_elements
                 if not raw_tp or raw_tp == "[]":
                     tangping_elements = set()
                 else:
                     tangping_elements = json.loads(raw_tp)
                     if isinstance(tangping_elements, list):
                         tangping_elements = set(tangping_elements)
-                raw_fields = row.fields
                 fields = {} if (not raw_fields or raw_fields == "{}") else json.loads(raw_fields, object_hook=json_dict_value_list_to_set_hook)
-                raw_array = row.array
                 array = [] if (not raw_array or raw_array == "[]") else json.loads(raw_array, object_hook=json_dict_value_list_to_set_hook)
                 item = State(
-                    stmt_id = row.stmt_id,
-                    data_type = row.data_type,
-                    state_type = row.state_type,
-                    state_id = row.state_id,
-                    value = row.value,
+                    stmt_id = stmt_id,
+                    data_type = data_type,
+                    state_type = state_type,
+                    state_id = state_id,
+                    value = value,
                     fields = fields,
                     array = array,
-                    tangping_flag = row.tangping_flag,
+                    tangping_flag = tangping_flag,
                     tangping_elements = tangping_elements,
                     access_path = access_path,
-                    symbol_or_state = row.symbol_or_state
+                    symbol_or_state = symbol_or_state
                 )
             symbol_state_space.add(item)
 
@@ -2306,6 +2382,7 @@ class Loader:
         self._symbol_state_space_p1_decoded_cache = util.LRUCache(
             capacity=config.P1_SYMBOL_STATE_SPACE_DECODED_CACHE_CAPACITY
         )
+        self._unit_source_code_cache = util.LRUCache(capacity=64)
 
         self._module_symbols_loader: ModuleSymbolsLoader = ModuleSymbolsLoader(
             options,
@@ -3885,10 +3962,14 @@ class Loader:
             return []
 
         unit_path = unit_info.original_path
+        cached = self._unit_source_code_cache.get(unit_path)
+        if cached is not None:
+            return cached
         try:
             with open(unit_path, "r", encoding="utf-8", errors="replace") as f:
-                lines = f.readlines()
-            return [line.rstrip("\n") for line in lines]
+                result = [line.rstrip("\n") for line in f]
+            self._unit_source_code_cache.put(unit_path, result)
+            return result
         except Exception as e:
             # 可选：只在 debug 时输出，避免污染正常输出
             util.debug(f"get_unit_source_code_by_stmt_id failed: stmt_id={stmt_id}, unit_id={unit_id}, path={unit_path}, err={e}")

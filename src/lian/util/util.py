@@ -14,27 +14,27 @@ import dis
 
 from lian.config import config
 
+_CONTAINER_TYPES = {str, list, dict, set, tuple, frozenset}
+
+
 def is_empty(element):
     if element is None:
         return True
+    t = type(element)
+    if t is int or t is bool:
+        return False
+    if t is float:
+        return element != element
+    if t in _CONTAINER_TYPES:
+        return not element
     if isinstance(element, (int, float)):
         return math.isnan(element)
     if isinstance(element, (pd.DataFrame, np.ndarray)):
         return element.size == 0
-    if not element:
-        return True
-    return False
+    return not element
 
 def isna(element):
-    if element is None:
-        return True
-    if isinstance(element, (int, float)):
-        return math.isnan(element)
-    if isinstance(element, (pd.DataFrame, np.ndarray)):
-        return element.size == 0
-    if not element:
-        return True
-    return False
+    return is_empty(element)
 
 def is_none(element):
     return is_empty(element)

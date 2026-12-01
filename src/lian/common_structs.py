@@ -98,6 +98,8 @@ class BasicSpace:
         return result
 
     def __getitem__(self, index):
+        if type(index) is int:
+            return self.space[index] if 0 <= index < len(self.space) else None
         if not isinstance(index, (int, numpy.int64)):
             if int_index := util.str_to_int(index):
                 index = int_index
