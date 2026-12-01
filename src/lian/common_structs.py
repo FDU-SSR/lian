@@ -319,8 +319,6 @@ class SimpleWorkList:
         self.all_data = set()
         self.graph = graph
         self.priority_dict = {}
-        if init_data:
-            self.add(init_data)
 
         if self.graph:
             if not entry_node:
@@ -341,6 +339,9 @@ class SimpleWorkList:
 
         if not self.priority_dict:
             self.work_list = deque(self.work_list)
+
+        if init_data:
+            self.add(init_data)
 
     def _add_with_priority(self, item):
         if isinstance(item, (int, numpy.integer)) and int(item) <= 0:
@@ -375,7 +376,7 @@ class SimpleWorkList:
             return None
 
         if self.priority_dict:
-            result = self.work_list.pop(0)
+            result = heapq.heappop(self.work_list)
         else:
             result = self.work_list.popleft()
         if isinstance(result, tuple):
@@ -386,7 +387,7 @@ class SimpleWorkList:
 
     def insert_to_first(self, stmt_id):
         if self.priority_dict:
-            heapq.heappush(self.work_list, (0, stmt_id))
+            heapq.heappush(self.work_list, (-1, stmt_id))
         else:
             self.work_list.appendleft(stmt_id)
         self.all_data.add(stmt_id)
