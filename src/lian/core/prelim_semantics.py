@@ -385,6 +385,8 @@ class P2PrelimSemanticAnalysis:
                     frame.temp_owner_to_state_ids.setdefault(src_sym, set()).add(state_id)
 
         if defined_state_pairs:
+            if state_current_bits is status.in_state_bits:
+                state_current_bits = state_current_bits.copy()
             stale_by_state_id = {}
             for each_bit in state_current_bits:
                 if (
@@ -410,11 +412,13 @@ class P2PrelimSemanticAnalysis:
                 if owner_sids:
                     kill_sids.update(owner_sids)
             if kill_sids:
-                if state_current_bits is status.in_state_bits:
-                    state_current_bits = state_current_bits.copy()
+                copied = state_current_bits is not status.in_state_bits
                 for sid in kill_sids:
                     defs = frame.defined_states.get(sid)
-                    if defs:
+                    if defs and not state_current_bits.isdisjoint(defs):
+                        if not copied:
+                            state_current_bits = state_current_bits.copy()
+                            copied = True
                         state_current_bits.difference_update(defs)
 
         status.out_state_bits = state_current_bits
@@ -442,24 +446,45 @@ class P2PrelimSemanticAnalysis:
         if status.out_symbol_bits != old_out_symbol_bits or def_changed:
             frame.stmts_with_symbol_update.add(util.graph_successors(frame.cfg, stmt_id))
 
-    def _prune_dead_temp_symbol_bits(self, stmt_id, frame: ComputeFrame, status: StmtStatus, current_bits):
+    def _prune_dead_temp_symbol_bits(self, stmt_id, frame: ComputeFrame, status: StmtStatus, current_bits, copy_on_mutate=True):
         dead_syms_map = getattr(frame, "dead_temp_symbols_after_stmt", None)
         dead_syms = dead_syms_map.get(stmt_id) if dead_syms_map else None
-        if dead_syms:
-            if current_bits is status.in_symbol_bits:
-                current_bits = current_bits.copy()
+        if dead_syms and current_bits:
+            copied = not copy_on_mutate
             for dead_sym_id in dead_syms:
                 defs = frame.defined_symbols.get(dead_sym_id)
-                if defs:
+                if defs and not current_bits.isdisjoint(defs):
+                    if not copied:
+                        current_bits = current_bits.copy()
+                        copied = True
                     current_bits.difference_update(defs)
         return current_bits
+
+    @staticmethod
+    def _merge_parent_out_bits(stmt_id_to_status, parent_stmt_ids, use_state_bits=False):
+        in_bits = None
+        in_copied = False
+        for each_parent_stmt_id in parent_stmt_ids:
+            parent_status = stmt_id_to_status.get(each_parent_stmt_id)
+            if parent_status is None:
+                continue
+            parent_bits = parent_status.out_state_bits if use_state_bits else parent_status.out_symbol_bits
+            if not parent_bits:
+                continue
+            if in_bits is None:
+                in_bits = parent_bits
+            elif in_bits is not parent_bits:
+                if not in_copied:
+                    in_bits = in_bits.copy()
+                    in_copied = True
+                in_bits |= parent_bits
+        return in_bits if in_bits is not None else set()
 
     @profile
     def analyze_reachable_symbols(self, stmt_id, stmt, frame: ComputeFrame):
         status = frame.stmt_id_to_status[stmt_id]
         old_out_symbol_bits = status.out_symbol_bits
         old_in_symbol_bits = status.in_symbol_bits
-        status.in_symbol_bits = set()
 
         # collect parent stmts
         parent_stmt_ids = util.graph_predecessors(frame.cfg, stmt_id)
@@ -475,16 +500,17 @@ class P2PrelimSemanticAnalysis:
                         new_parent_stmt_ids.append(each_parent_stmt_id)
             parent_stmt_ids = new_parent_stmt_ids
 
-        # collect in symbol bits
-        for each_parent_stmt_id in parent_stmt_ids:
-            if each_parent_stmt_id in frame.stmt_id_to_status:
-                status.in_symbol_bits |= frame.stmt_id_to_status[each_parent_stmt_id].out_symbol_bits
+        # collect in symbol bits (share immutable reference on single predecessor)
+        status.in_symbol_bits = self._merge_parent_out_bits(
+            frame.stmt_id_to_status, parent_stmt_ids, use_state_bits=False
+        )
 
         if self.analysis_phase_id in [ANALYSIS_PHASE_ID.PRELIM_SEMANTICS]:
             if not frame.is_first_round[stmt_id] and status.in_symbol_bits == old_in_symbol_bits:
                 return
 
-        current_bits = status.in_symbol_bits.copy()
+        current_bits = status.in_symbol_bits
+        out_copied = False
         all_defined_symbols = [status.defined_symbol] + status.implicitly_defined_symbols
         for tmp_counter, defined_symbol_index in enumerate(all_defined_symbols):
             defined_symbol = frame.symbol_state_space[defined_symbol_index]
@@ -494,6 +520,9 @@ class P2PrelimSemanticAnalysis:
             key = SymbolDefNode(index = defined_symbol_index, symbol_id = symbol_id, stmt_id = stmt_id)
             if key in current_bits:
                 continue
+            if not out_copied:
+                current_bits = current_bits.copy()
+                out_copied = True
             current_bits = self.update_current_symbol_bit(key, frame, current_bits)
 
             edge_type = SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND.EXPLICITLY_DEFINED
@@ -528,7 +557,9 @@ class P2PrelimSemanticAnalysis:
                     )
                 )
 
-        current_bits = self._prune_dead_temp_symbol_bits(stmt_id, frame, status, current_bits)
+        current_bits = self._prune_dead_temp_symbol_bits(
+            stmt_id, frame, status, current_bits, copy_on_mutate=not out_copied
+        )
         status.out_symbol_bits = current_bits
 
         # check if the out bits are changed
@@ -546,6 +577,7 @@ class P2PrelimSemanticAnalysis:
         status = frame.stmt_id_to_status[stmt_id]
         old_out_symbol_bits = status.out_symbol_bits
         current_bits = status.out_symbol_bits
+        out_copied = False
         all_defined_symbols = status.implicitly_defined_symbols
         for defined_symbol_index in all_defined_symbols:
             defined_symbol = frame.symbol_state_space[defined_symbol_index]
@@ -555,6 +587,9 @@ class P2PrelimSemanticAnalysis:
             key = SymbolDefNode(index=defined_symbol_index, symbol_id=symbol_id, stmt_id=stmt_id)
             if key in current_bits:
                 continue
+            if not out_copied:
+                current_bits = current_bits.copy()
+                out_copied = True
             current_bits = self.update_current_symbol_bit(key, frame, current_bits)
             frame.symbol_graph.add_edge(stmt_id, key, SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND.IMPLICITLY_DEFINED)
             tmp_context = None
@@ -582,7 +617,9 @@ class P2PrelimSemanticAnalysis:
                 )
             )
 
-        current_bits = self._prune_dead_temp_symbol_bits(stmt_id, frame, status, current_bits)
+        current_bits = self._prune_dead_temp_symbol_bits(
+            stmt_id, frame, status, current_bits, copy_on_mutate=not out_copied
+        )
         status.out_symbol_bits = current_bits
 
         # check if the out bits are changed
@@ -719,7 +756,6 @@ class P2PrelimSemanticAnalysis:
         return result
 
     def collect_in_state_bits(self, stmt_id, stmt, frame: ComputeFrame):
-        in_state_bits = set()
         parent_stmt_ids = util.graph_predecessors(frame.cfg, stmt_id)
         if stmt.operation in LOOP_OPERATIONS:
             new_parent_stmt_ids = []
@@ -731,11 +767,9 @@ class P2PrelimSemanticAnalysis:
                     new_parent_stmt_ids.append(each_parent_stmt_id)
             parent_stmt_ids = new_parent_stmt_ids
 
-        for each_parent_stmt_id in parent_stmt_ids:
-            if each_parent_stmt_id in frame.stmt_id_to_status:
-                in_state_bits |= frame.stmt_id_to_status[each_parent_stmt_id].out_state_bits
-
-        return in_state_bits
+        return self._merge_parent_out_bits(
+            frame.stmt_id_to_status, parent_stmt_ids, use_state_bits=True
+        )
 
     def group_in_states(self, stmt_id, stmt, in_symbol_indexes, frame: ComputeFrame, status):
         stmt_sfg_node = None

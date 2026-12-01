@@ -261,11 +261,19 @@ class SimpleEnum:
 
 
 def graph_predecessors(graph, node):
+    pred = getattr(graph, "_pred", None)
+    if pred is not None:
+        nbrs = pred.get(node)
+        return list(nbrs) if nbrs else []
     if node in graph.nodes():
         return list(graph.predecessors(node))
     return []
 
 def graph_successors(graph, node):
+    succ = getattr(graph, "_succ", None)
+    if succ is not None:
+        nbrs = succ.get(node)
+        return list(nbrs) if nbrs else []
     if node in graph:
         return list(graph.successors(node))
     return []
