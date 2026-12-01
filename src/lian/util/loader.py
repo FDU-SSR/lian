@@ -112,6 +112,7 @@ class ModuleSymbolsLoader:
         self.options = options
         self.path = path
         self.module_symbol_table = None
+        self._dirty = False
         #self.cache = util.LRUCache(capacity = config.TMP_UNIT_INFO_CACHE_CAPABILITY)
         self.init_self()
 
@@ -128,10 +129,12 @@ class ModuleSymbolsLoader:
 
     def save(self, module_symbol_results):
         self.module_symbol_table = DataModel(module_symbol_results)
+        self._dirty = True
         self._do_cache()
 
     def restore(self):
         self.module_symbol_table = DataModel().load(self.path)
+        self._dirty = False
         self._do_cache()
 
     def _do_cache(self):
@@ -173,8 +176,9 @@ class ModuleSymbolsLoader:
         self.module_dir_ids = self.all_module_ids - self.module_unit_ids
 
     def export(self):
-        if util.is_available(self.module_symbol_table):
+        if self._dirty and util.is_available(self.module_symbol_table):
             self.module_symbol_table.save(self.path)
+            self._dirty = False
 
     def is_module_id(self, module_id):
         return module_id in self.all_module_ids
@@ -282,6 +286,7 @@ class GeneralLoader:
         self.active_item_bytes = {}
         self.item_id_to_bundle_id = {}
         self.bundle_count = 0
+        self._indexing_dirty = True
 
     def estimate_flattened_bytes(self, flattened_item) -> int:
         return 0
@@ -401,6 +406,7 @@ class GeneralLoader:
         if _id in self.item_id_to_bundle_id:
             bundle_id = self.item_id_to_bundle_id[_id]
             del self.item_id_to_bundle_id[_id]
+            self._indexing_dirty = True
 
             if bundle_id == -1:
                 # in active bundle
@@ -425,6 +431,7 @@ class GeneralLoader:
             self.active_bundle_bytes -= self.active_item_bytes.pop(_id, 0)
         self.active_bundle[_id] = ActiveItem(flattened_item = flattened_item, data_model = None)
         self.item_id_to_bundle_id[_id] = -1
+        self._indexing_dirty = True
         self.active_bundle_length += len(flattened_item)
         if self.max_bytes is not None:
             item_bytes = self.estimate_flattened_bytes(flattened_item)
@@ -456,15 +463,19 @@ class GeneralLoader:
             self.active_bundle_length = 0
             self.active_bundle_bytes = 0
             self.active_item_bytes = {}
+            self._indexing_dirty = True
 
         #self.item_cache.clean()
 
     def export_indexing(self):
+        if not self._indexing_dirty:
+            return
         results = []
         for (key, value) in self.item_id_to_bundle_id.items():
             results.append([key, value])
 
         DataModel(results, columns = schema.loader_indexing_schema).save(self.loader_indexing_path)
+        self._indexing_dirty = False
 
     def restore_indexing(self):
         if not os.path.exists(self.loader_indexing_path):
@@ -483,6 +494,7 @@ class GeneralLoader:
                 key_tuple = tuple(data[0])
                 self.item_id_to_bundle_id[key_tuple] = data[1]
                 self.bundle_count = max(self.bundle_count, data[1] + 1)
+        self._indexing_dirty = False
 
 
 class UnitLevelLoader(GeneralLoader):
@@ -520,6 +532,7 @@ class UnitGIRLoader(UnitLevelLoader):
 
             self.active_bundle = {}
             self.active_bundle_length = 0
+            self._indexing_dirty = True
 
 class ScopeHierarchyLoader(UnitLevelLoader):
     pass
@@ -679,22 +692,25 @@ class StmtIDToScopeIDLoader:
     def __init__(self, path):
         self.stmt_id_to_scope_id = {}
         self.path = path
+        self._dirty = False
 
     def save(self, stmt_id_to_scope_id):
         if len(stmt_id_to_scope_id) == 0:
             return
         self.stmt_id_to_scope_id.update(stmt_id_to_scope_id)
+        self._dirty = True
 
     def get(self, stmt_id):
         return self.stmt_id_to_scope_id.get(stmt_id, -1)
 
     def export(self):
-        if len(self.stmt_id_to_scope_id) == 0:
+        if not self._dirty or len(self.stmt_id_to_scope_id) == 0:
             return
-        results = []
-        for (stmt_id, scope_id) in self.stmt_id_to_scope_id.items():
-            results.append([stmt_id, scope_id])
-        DataModel(results, columns = schema.stmt_id_to_scope_id_schema).save(self.path)
+        DataModel({
+            schema.stmt_id_to_scope_id_schema[0]: list(self.stmt_id_to_scope_id.keys()),
+            schema.stmt_id_to_scope_id_schema[1]: list(self.stmt_id_to_scope_id.values()),
+        }).save(self.path)
+        self._dirty = False
 
     def restore(self):
         df = DataModel().load(self.path)
@@ -702,6 +718,7 @@ class StmtIDToScopeIDLoader:
             stmt_id = row.stmt_id
             scope_id = row.scope_id
             self.stmt_id_to_scope_id[stmt_id] = scope_id
+        self._dirty = False
 
 class SymbolNameToDeclIDsLoader(GeneralLoader):
     def query_flattened_item_when_loading(self, unit_id, bundle_data):
@@ -728,60 +745,69 @@ class CallStmtIDToCallFormatInfoLoader:
     def __init__(self, path):
         self.call_stmt_id_to_call_format_info = {}
         self.path = path
+        self._dirty = False
 
     def get_map_call_stmt_id_to_call_format_info(self):
         return self.call_stmt_id_to_call_format_info
 
     def save(self, call_stmt_id, call_format_info):
         self.call_stmt_id_to_call_format_info[call_stmt_id] = call_format_info
+        self._dirty = True
 
     def get(self, call_stmt_id):
         return self.call_stmt_id_to_call_format_info.get(call_stmt_id, None)
 
     def export(self):
-        if len(self.call_stmt_id_to_call_format_info) == 0:
+        if not self._dirty or len(self.call_stmt_id_to_call_format_info) == 0:
             return
 
         results = []
         for (stmt_id, call_format_info) in self.call_stmt_id_to_call_format_info.items():
             results.append(call_format_info)
         DataModel(results).save(self.path)
+        self._dirty = False
 
     def restore(self):
         df = DataModel().load(self.path)
         for row in df:
             self.call_stmt_id_to_call_format_info[row.stmt_id] = row
+        self._dirty = False
 
 class MethodIDToMethodDeclFormatLoader:
     def __init__(self, path):
         self.method_id_to_method_decl_format = {}
         self.path = path
+        self._dirty = False
 
     def save(self, method_id, method_decl_format):
         self.method_id_to_method_decl_format[method_id] = method_decl_format
+        self._dirty = True
 
     def get(self, method_id):
         return self.method_id_to_method_decl_format.get(method_id, None)
 
     def export(self):
-        if len(self.method_id_to_method_decl_format) == 0:
+        if not self._dirty or len(self.method_id_to_method_decl_format) == 0:
             return
 
         results = []
         for (method_id, method_decl_format) in self.method_id_to_method_decl_format.items():
             results.append(method_decl_format)
         DataModel(results).save(self.path)
+        self._dirty = False
 
     def restore(self):
         df = DataModel().load(self.path)
         for row in df:
             self.method_id_to_method_decl_format[row.method_id] = row
+        self._dirty = False
 
 class UnitIDToStmtIDLoader:
     def __init__(self, path):
         self.unit_id_to_stmt_ids = {}
         self.stmt_id_to_unit_id = {}
         self.path = path
+        self._dirty = False
 
     def save(self, unit_id, all_ids):
         if len(all_ids) == 0:
@@ -790,6 +816,7 @@ class UnitIDToStmtIDLoader:
         self.unit_id_to_stmt_ids[unit_id] = all_ids
         for stmt_id in all_ids:
             self.stmt_id_to_unit_id[stmt_id] = unit_id
+        self._dirty = True
 
     def get(self, stmt_id):
         return self.stmt_id_to_unit_id.get(stmt_id, -1)
@@ -804,13 +831,14 @@ class UnitIDToStmtIDLoader:
         return self.unit_id_to_stmt_ids.keys()
 
     def export(self):
-        if len(self.unit_id_to_stmt_ids) == 0:
+        if not self._dirty or len(self.unit_id_to_stmt_ids) == 0:
             return
 
         results = []
         for (unit_id, stmt_ids) in self.unit_id_to_stmt_ids.items():
             results.append([unit_id, min(stmt_ids), max(stmt_ids)])
         DataModel(results, columns = schema.unit_id_to_stmt_id_schema).save(self.path)
+        self._dirty = False
 
     def restore(self):
         df = DataModel().load(self.path)
@@ -822,6 +850,7 @@ class UnitIDToStmtIDLoader:
             self.unit_id_to_stmt_ids[unit_id] = stmt_ids
             for stmt_id in stmt_ids:
                 self.stmt_id_to_unit_id[stmt_id] = unit_id
+        self._dirty = False
 
 class OneToManyMapLoader:
     def __init__(self, path, schema):
@@ -829,6 +858,7 @@ class OneToManyMapLoader:
         self.schema = schema
         self.one_to_many = {}
         self.many_to_one = {}
+        self._dirty = False
 
     def save(self, one, many):
         if len(many) == 0:
@@ -844,6 +874,7 @@ class OneToManyMapLoader:
         else:
             for each_id in many:
                 self.many_to_one[each_id] = one
+        self._dirty = True
 
     def convert_one_to_many(self, one):
         return self.one_to_many.get(one, [])
@@ -858,13 +889,14 @@ class OneToManyMapLoader:
         return self.one_to_many.keys()
 
     def export(self):
-        if len(self.one_to_many) == 0:
+        if not self._dirty or len(self.one_to_many) == 0:
             return
 
         results = []
         for (one, many) in self.one_to_many.items():
             results.append([one, many])
         DataModel(results, columns = self.schema).save(self.path)
+        self._dirty = False
 
     def restore(self):
         df = DataModel().load(self.path)
@@ -873,6 +905,7 @@ class OneToManyMapLoader:
             self.one_to_many[one] = many
             for item_in_many in many:
                 self.many_to_one[item_in_many] = one
+        self._dirty = False
 
 class UnitIDToMethodIDLoader(OneToManyMapLoader):
     def __init__(self, path):
@@ -888,6 +921,7 @@ class UnitIDToMethodIDLoader(OneToManyMapLoader):
             self.one_to_many[unit_id] = [method_id]
 
         self.many_to_one[method_id] = unit_id
+        self._dirty = True
 
 class ClassIdToNameLoader(OneToManyMapLoader):
     def __init__(self, path):
@@ -898,6 +932,7 @@ class ClassIdToNameLoader(OneToManyMapLoader):
             self.one_to_many[class_name] = set()
         self.one_to_many[class_name].add(class_id)
         self.many_to_one[class_id] = class_name
+        self._dirty = True
 
 class MethodIDToMethodNameLoader(OneToManyMapLoader):
     def __init__(self, path):
@@ -908,6 +943,7 @@ class MethodIDToMethodNameLoader(OneToManyMapLoader):
             self.one_to_many[method_name] = set()
         self.one_to_many[method_name].add(method_id)
         self.many_to_one[method_id] = method_name
+        self._dirty = True
 
 class UnitIDToClassIDLoader(OneToManyMapLoader):
     def __init__(self, path):
@@ -992,6 +1028,7 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
         self.one_to_many[class_id] = methods
         for each_method in methods:
             self.many_to_one[each_method.stmt_id] = class_id
+        self._dirty = True
 
     def is_method_decl_of_class(self, method_stmt_id, class_id):
         if method_stmt_id in self.many_to_one:
@@ -999,7 +1036,7 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
         return False
 
     def export(self):
-        if len(self.one_to_many) == 0:
+        if not self._dirty or len(self.one_to_many) == 0:
             return
 
         results = []
@@ -1009,6 +1046,7 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
                     each_method.unit_id, each_method.class_id, each_method.name, each_method.stmt_id
                 ])
         DataModel(results, columns = schema.class_id_to_methods_schema).save(self.path)
+        self._dirty = False
 
     def restore(self):
         df = DataModel().load(self.path)
@@ -1021,6 +1059,7 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
             if class_id not in self.one_to_many:
                 self.one_to_many[class_id] = []
             self.one_to_many[class_id].append(method)
+        self._dirty = False
 
 class ExternalSymbolIDCollectionLoader:
     def __init__(self, path):
@@ -1125,6 +1164,8 @@ class MethodLevelAnalysisResultLoader(GeneralLoader):
         return flattened_item
 
     def export_indexing(self):
+        if not self._indexing_dirty:
+            return
         results = []
         for (key, value) in self.item_id_to_bundle_id.items():
             if isinstance(key, CallSite):
@@ -1134,6 +1175,7 @@ class MethodLevelAnalysisResultLoader(GeneralLoader):
             results.append([serializable_key, value])
 
         DataModel(results, columns = schema.loader_indexing_schema).save(self.loader_indexing_path)
+        self._indexing_dirty = False
 
     def restore_indexing(self):
         if not os.path.exists(self.loader_indexing_path):
@@ -1157,6 +1199,7 @@ class MethodLevelAnalysisResultLoader(GeneralLoader):
                 key = tuple(key)
                 self.item_id_to_bundle_id[key] = data[1]
                 self.bundle_count = max(self.bundle_count, data[1] + 1)
+        self._indexing_dirty = False
 
 class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
