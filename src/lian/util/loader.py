@@ -1510,7 +1510,34 @@ class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
     def copy_parameter_mapping(parameter_mapping):
         return parameter_mapping.copy()
 
+    @staticmethod
+    def _parse_access_point(raw_str):
+        try:
+            point = json.loads(raw_str)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            point = ast.literal_eval(raw_str)
+        return AccessPoint(
+            kind=point["kind"],
+            key=point["key"],
+            state_id=point["state_id"],
+        )
+
+    def save(self, _id, item_content):
+        self.decoded_item_cache.remove(_id)
+        return super().save(_id, item_content)
+
     def get_item_by_id(self, _id):
+        if not self.item_cache.contain(_id) and self.item_id_to_bundle_id.get(_id) == -1:
+            active = self.active_bundle.get(_id)
+            if active is not None and active.data_model is None:
+                cached_item = self.decoded_item_cache.get(_id)
+                if cached_item is not None and cached_item[0] is active.flattened_item:
+                    decoded_item = cached_item[1]
+                else:
+                    decoded_item = tuple(self.unflatten_item_dataframe_when_loading(_id, active.flattened_item))
+                    self.decoded_item_cache.put(_id, (active.flattened_item, decoded_item))
+                return [self.copy_parameter_mapping(item) for item in decoded_item]
+
         item_df = self.get_raw_item_by_id(_id)
         if item_df is None:
             return None
@@ -1535,40 +1562,48 @@ class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
 
     def unflatten_item_dataframe_when_loading(self, _id, flattened_item):
         parameter_mapping_list = []
-        for row in flattened_item:
+        cols = (
+            "arg_access_path",
+            "parameter_access_path",
+            "arg_index_in_space",
+            "arg_state_id",
+            "arg_source_symbol_id",
+            "parameter_symbol_id",
+            "parameter_type",
+            "is_default_value",
+        )
+        for (
+            access_path_str_list,
+            parameter_access_point_str,
+            arg_index_in_space,
+            arg_state_id,
+            arg_source_symbol_id,
+            parameter_symbol_id,
+            parameter_type,
+            is_default_value,
+        ) in _iter_loader_columns(flattened_item, cols):
             arg_access_path = []
-            access_path_str_list = row.arg_access_path
-            for access_path_point_str in access_path_str_list:
-                if util.is_available(access_path_point_str):
-                    access_path_point = ast.literal_eval(access_path_point_str)
-                    arg_access_path.append(
-                        AccessPoint(
-                            kind = access_path_point['kind'],
-                            key = access_path_point['key'],
-                            state_id = access_path_point['state_id']
-                        )
-                    )
+            if access_path_str_list is not None:
+                for access_path_point_str in access_path_str_list:
+                    if util.is_available(access_path_point_str):
+                        arg_access_path.append(self._parse_access_point(access_path_point_str))
 
-            parameter_access_point_str = row.parameter_access_path
-            parameter_access_path = AccessPoint()
-            if util.is_available(parameter_access_point_str):
-                parameter_access_point = ast.literal_eval(parameter_access_point_str)
-                parameter_access_path = AccessPoint(
-                    kind = parameter_access_point['kind'],
-                    key = parameter_access_point['key'],
-                    state_id = parameter_access_point['state_id']
-                )
+            parameter_access_path = (
+                self._parse_access_point(parameter_access_point_str)
+                if util.is_available(parameter_access_point_str)
+                else AccessPoint()
+            )
 
             parameter_mapping_list.append(
                 ParameterMapping(
-                    arg_index_in_space = row.arg_index_in_space,
-                    arg_state_id = row.arg_state_id,
-                    arg_source_symbol_id = row.arg_source_symbol_id,
-                    parameter_symbol_id = row.parameter_symbol_id,
-                    arg_access_path = arg_access_path,
-                    parameter_type = row.parameter_type,
-                    parameter_access_path = parameter_access_path,
-                    is_default_value = row.is_default_value,
+                    arg_index_in_space=arg_index_in_space,
+                    arg_state_id=arg_state_id,
+                    arg_source_symbol_id=arg_source_symbol_id,
+                    parameter_symbol_id=parameter_symbol_id,
+                    arg_access_path=arg_access_path,
+                    parameter_type=parameter_type,
+                    parameter_access_path=parameter_access_path,
+                    is_default_value=is_default_value,
                 )
             )
         return parameter_mapping_list
