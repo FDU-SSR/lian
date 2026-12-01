@@ -1152,6 +1152,8 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
         sym_bits_str_cache, state_bits_str_cache = {}, {}
 
         def _parse_def_bits(raw_str, cls, id_key, str_cache, node_cache):
+            if not raw_str or raw_str == "[]":
+                return set()
             cached = str_cache.get(raw_str)
             if cached is None:
                 nodes = []
@@ -1166,17 +1168,20 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
                 str_cache[raw_str] = cached
             return set(cached)
 
+        def _parse_int_list(raw):
+            return [] if (not raw or raw == "[]") else json.loads(raw)
+
         for row in flattened_item:
             stmt_to_status[row.stmt_id] = \
                 StmtStatus(
                     stmt_id = int(row.stmt_id),
                     defined_symbol = int(row.defined_symbol),
-                    used_symbols = json.loads(row.used_symbols),
-                    implicitly_defined_symbols = json.loads(row.implicitly_defined_symbols),
-                    implicitly_used_symbols = json.loads(row.implicitly_used_symbols),
+                    used_symbols = _parse_int_list(row.used_symbols),
+                    implicitly_defined_symbols = _parse_int_list(row.implicitly_defined_symbols),
+                    implicitly_used_symbols = _parse_int_list(row.implicitly_used_symbols),
                     in_symbol_bits = _parse_def_bits(row.in_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
                     out_symbol_bits = _parse_def_bits(row.out_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
-                    defined_states = set(json.loads(row.defined_states)),
+                    defined_states = set() if (not row.defined_states or row.defined_states == "[]") else set(json.loads(row.defined_states)),
                     in_state_bits = _parse_def_bits(row.in_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
                     out_state_bits = _parse_def_bits(row.out_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
                     field_name = row.field,
@@ -1252,31 +1257,41 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                     source_unit_id = row.source_unit_id,
                     name = row.name,
                     default_data_type = row.default_data_type,
-                    states = {int(s) for s in row.states},
+                    states = {int(s) for s in row.states} if (row.states is not None and len(row.states) > 0) else set(),
                     symbol_or_state = row.symbol_or_state
                 )
             else:
-                access_path = []
-                access_path_str_list = json.loads(row.access_path)
-                for access_path_point in access_path_str_list:
-                    access_path.append(
+                raw_ap = row.access_path
+                if not raw_ap or raw_ap == "[]":
+                    access_path = []
+                else:
+                    access_path = [
                         AccessPoint(
                             kind = access_path_point['kind'],
                             key = access_path_point['key'],
                             state_id = access_path_point['state_id']
                         )
-                    )
-                tangping_elements = json.loads(row.tangping_elements)
-                if isinstance(tangping_elements, list):
-                    tangping_elements = set(tangping_elements)
+                        for access_path_point in json.loads(raw_ap)
+                    ]
+                raw_tp = row.tangping_elements
+                if not raw_tp or raw_tp == "[]":
+                    tangping_elements = set()
+                else:
+                    tangping_elements = json.loads(raw_tp)
+                    if isinstance(tangping_elements, list):
+                        tangping_elements = set(tangping_elements)
+                raw_fields = row.fields
+                fields = {} if (not raw_fields or raw_fields == "{}") else json.loads(raw_fields, object_hook=json_dict_value_list_to_set_hook)
+                raw_array = row.array
+                array = [] if (not raw_array or raw_array == "[]") else json.loads(raw_array, object_hook=json_dict_value_list_to_set_hook)
                 item = State(
                     stmt_id = row.stmt_id,
                     data_type = row.data_type,
                     state_type = row.state_type,
                     state_id = row.state_id,
                     value = row.value,
-                    fields = json.loads(row.fields, object_hook=json_dict_value_list_to_set_hook),
-                    array = json.loads(row.array, object_hook=json_dict_value_list_to_set_hook),
+                    fields = fields,
+                    array = array,
                     tangping_flag = row.tangping_flag,
                     tangping_elements = tangping_elements,
                     access_path = access_path,

@@ -721,7 +721,8 @@ class State(BasicElement):
             self.fields[new_k] = value
 
     def to_dict(self, counter, _id):
-        self._adjust_fields()
+        if self.fields:
+            self._adjust_fields()
 
         result = {
             "index"                 : counter,
@@ -737,12 +738,12 @@ class State(BasicElement):
             "data_type"             : self.data_type,
             "value"                 : str(self.value), 
             "tangping_flag"         : self.tangping_flag,
-            "tangping_elements"     : json.dumps([x.item() if hasattr(x, "item") else x for x in self.tangping_elements]),
-            "fields"                : json.dumps(self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
-            "array"                 : json.dumps(self.array, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
+            "tangping_elements"     : "[]" if not self.tangping_elements else json.dumps([x.item() if hasattr(x, "item") else x for x in self.tangping_elements]),
+            "fields"                : "{}" if not self.fields else json.dumps(self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
+            "array"                 : "[]" if not self.array else json.dumps(self.array, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
             "source_symbol_id"      : self.source_symbol_id,
             "source_state_id"       : self.source_state_id,
-            "access_path"           : json.dumps(self.access_path, default=lambda x: x.to_dict()),
+            "access_path"           : "[]" if not self.access_path else json.dumps(self.access_path, default=lambda x: x.to_dict()),
             # "unique_id"              : self.unique_id,
             # "analysis_round_number"  : self.analysis_round_number,
             # "analysis_phase_id"      : self.analysis_phase_id,

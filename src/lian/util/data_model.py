@@ -376,6 +376,8 @@ class DataModel:
         self.set_refresh_flag()
 
 class Row:
+    __slots__ = ("_row", "_schema", "_index")
+
     def __init__(self, row, schema, index):
         object.__setattr__(self, "_row", row)
         object.__setattr__(self, "_schema", schema)
