@@ -99,29 +99,51 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         def shift_index(index):
             return index if index == -1 else index + baseline_index
 
-        def shift_symbol_def(node):
-            return SymbolDefNode(
-                index=shift_index(node.index),
-                symbol_id=node.symbol_id,
-                stmt_id=node.stmt_id,
-            )
-
-        def shift_state_def(node):
-            return StateDefNode(
-                index=shift_index(node.index),
-                state_id=node.state_id,
-                stmt_id=node.stmt_id,
-            )
+        shifted_node_cache = {}
+        shifted_set_cache = {}
+        seen_sets = []
 
         def shift_definition(node):
-            if isinstance(node, SymbolDefNode):
-                return shift_symbol_def(node)
-            if isinstance(node, StateDefNode):
-                return shift_state_def(node)
+            if isinstance(node, (SymbolDefNode, StateDefNode)):
+                if baseline_index == 0:
+                    return node
+                cached = shifted_node_cache.get(node)
+                if cached is not None:
+                    return cached
+                if isinstance(node, SymbolDefNode):
+                    shifted = SymbolDefNode(
+                        index=shift_index(node.index),
+                        symbol_id=node.symbol_id,
+                        stmt_id=node.stmt_id,
+                    )
+                else:
+                    shifted = StateDefNode(
+                        index=shift_index(node.index),
+                        state_id=node.state_id,
+                        stmt_id=node.stmt_id,
+                    )
+                shifted_node_cache[node] = shifted
+                return shifted
             return node
 
         def shift_definitions(nodes):
-            return {shift_definition(node) for node in nodes}
+            if not nodes:
+                return set()
+            nodes_id = id(nodes)
+            cached = shifted_set_cache.get(nodes_id)
+            if cached is not None:
+                return cached.copy()
+            if baseline_index == 0:
+                res = set(nodes)
+            else:
+                cache_get = shifted_node_cache.get
+                res = {
+                    c if (c := cache_get(node)) is not None else shift_definition(node)
+                    for node in nodes
+                }
+            seen_sets.append(nodes)
+            shifted_set_cache[nodes_id] = res
+            return res.copy()
 
         def shift_bit_vector(manager):
             if manager is None:
@@ -201,21 +223,22 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 stmt_status.out_state_bits
             )
 
-        for item in space:
-            if isinstance(item, Symbol):
-                item.states = {shift_index(index) for index in item.states}
-            elif isinstance(item, State):
-                item.fields = {
-                    name: {shift_index(index) for index in indexes}
-                    for name, indexes in item.fields.items()
-                }
-                item.array = [
-                    {shift_index(index) for index in indexes}
-                    for indexes in item.array
-                ]
-                item.tangping_elements = {
-                    shift_index(index) for index in item.tangping_elements
-                }
+        if space is not None:
+            for item in space:
+                if isinstance(item, Symbol):
+                    item.states = {shift_index(index) for index in item.states}
+                elif isinstance(item, State):
+                    item.fields = {
+                        name: {shift_index(index) for index in indexes}
+                        for name, indexes in item.fields.items()
+                    }
+                    item.array = [
+                        {shift_index(index) for index in indexes}
+                        for indexes in item.array
+                    ]
+                    item.tangping_elements = {
+                        shift_index(index) for index in item.tangping_elements
+                    }
 
     def init_compute_frame(self, frame: ComputeFrame, frame_stack: ComputeFrameStack, global_space):   
         if frame.is_meta_frame:
@@ -286,7 +309,8 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             for item in frame.symbol_state_space:
                 global_space.add(item)
             frame.symbol_state_space = global_space
-            
+            self._compute_dead_temp_pruning_plan(frame)
+
             return frame
 
 
@@ -294,8 +318,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         round_number = config.FIRST_ROUND
         if method_id in self.analyzed_method_list:
             round_number = config.SECOND_ROUND
-        _, parameter_decls, method_body = self.loader.get_splitted_method_gir(method_id)
-        frame.unit_gir = GIRBlockViewer.from_parts(parameter_decls, method_body)
+        frame.unit_gir = self.loader.get_method_gir_viewer(method_id)
 
         for stmt_id in frame.unit_gir.get_all_stmt_ids():
             frame.stmt_counters[stmt_id] = round_number
@@ -316,38 +339,22 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         first_stmts = util.find_cfg_first_nodes(frame.cfg)
         frame.stmt_worklist.add(first_stmts)
         frame.stmts_with_symbol_update.add(first_stmts)
+        source_symbol_state_space = self.loader.get_symbol_state_space_p2(method_id)
+        if not source_symbol_state_space:
+            return None
+
         source_defined_symbols = self.loader.get_method_defined_symbols_p2(method_id)
-        defined_symbols = {
-            stmt_id: definitions.copy()
-            for stmt_id, definitions in (source_defined_symbols or {}).items()
-        }
-        if defined_symbols:
-            frame.defined_symbols = defined_symbols
-            all_symbol_defs = set()
-            for stmt_id in frame.defined_symbols:
-                symbol_def_set = frame.defined_symbols[stmt_id]
-                for symbol_def in symbol_def_set:
-                    all_symbol_defs.add(symbol_def)
-            frame.all_symbol_defs = all_symbol_defs
+        defined_symbols = dict(source_defined_symbols) if source_defined_symbols else {}
 
         source_defined_states = self.loader.get_method_defined_states_p2(method_id)
-        defined_states = {
-            state_id: definitions.copy()
-            for state_id, definitions in (source_defined_states or {}).items()
-        }
-        if defined_states:
-            frame.defined_states = defined_states
+        if source_defined_states:
+            frame.defined_states = dict(source_defined_states)
 
         source_status = self.loader.get_stmt_status_p2(method_id)
         stmt_id_to_status = {
             stmt_id: stmt_status.copy()
             for stmt_id, stmt_status in (source_status or {}).items()
         }
-        source_symbol_state_space = self.loader.get_symbol_state_space_p2(method_id)
-        symbol_state_space = (
-            source_symbol_state_space.copy()
-            if source_symbol_state_space else SymbolStateSpace()
-        )
         source_symbol_bit_vector = self.loader.get_symbol_bit_vector_p2(method_id)
         symbol_bit_vector_manager = (
             source_symbol_bit_vector.copy() if source_symbol_bit_vector else None
@@ -363,14 +370,19 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             source_method_summary.copy() if source_method_summary else None
         )
         frame.method_summary_template = method_summary_template
-        self.adjust_index_of_status_space(len(global_space), frame, stmt_id_to_status, symbol_state_space, defined_symbols, symbol_bit_vector_manager, state_bit_vector_manager, method_summary_template)
+        baseline_index = len(global_space)
+        self.adjust_index_of_status_space(
+            baseline_index, frame, stmt_id_to_status, None, defined_symbols,
+            symbol_bit_vector_manager, state_bit_vector_manager, method_summary_template
+        )
         frame.stmt_id_to_status = stmt_id_to_status
         frame.defined_symbols = defined_symbols
-        # This is the results generated by the previous phase
-        if not symbol_state_space:
-            return None
-        for item in symbol_state_space:
-            global_space.add(item)
+        if defined_symbols:
+            all_symbol_defs = set()
+            for defs in defined_symbols.values():
+                all_symbol_defs.update(defs)
+            frame.all_symbol_defs = all_symbol_defs
+        source_symbol_state_space.copy_shifted_into(global_space, baseline_index)
 
         frame.symbol_state_space = global_space
         frame.stmt_id_to_callee_info = self.get_stmt_id_to_callee_info(self.loader.get_method_internal_callees(method_id))
@@ -384,9 +396,10 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             if frame.method_def_use_summary else set()
         )
         frame.external_symbol_id_to_initial_state_index = frame.method_summary_template.external_symbol_to_state
-        frame.space_summary = self.loader.get_symbol_state_space_summary_p2(method_id)
-        frame.symbol_graph.graph = self.loader.get_method_symbol_graph_p2(method_id)
+        symbol_graph = self.loader.get_method_symbol_graph_p2(method_id)
+        frame.symbol_graph.graph = symbol_graph if symbol_graph is not None else nx.DiGraph()
         frame.method_summary_instance.copy_template_to_instance(frame.method_summary_template)
+        self._compute_dead_temp_pruning_plan(frame)
         return frame
 
     def collect_external_symbol_states(self, frame: ComputeFrame, stmt_id, stmt, symbol_id, summary: MethodSummaryTemplate, old_key_state_indexes: set):

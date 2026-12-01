@@ -30,6 +30,8 @@ def isna(element):
         return True
     if isinstance(element, (int, float)):
         return math.isnan(element)
+    if isinstance(element, (pd.DataFrame, np.ndarray)):
+        return element.size == 0
     if not element:
         return True
     return False

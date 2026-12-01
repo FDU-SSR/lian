@@ -3,6 +3,7 @@ import ast
 import pprint
 import re
 import copy
+import numpy as np
 import operator as python_operator
 
 from lian.events.handler_template import EventData
@@ -202,10 +203,92 @@ class StmtStates:
             "unset_stmt": self.unset_stmt_state,
         }
 
+    def _copy_access_path(self, access_path):
+        if not access_path:
+            return []
+        return [
+            AccessPoint(kind=p.kind, key=p.key, state_id=p.state_id)
+            for p in access_path
+        ]
+
     def copy_and_extend_access_path(self, original_access_path, access_point):
         new_path: list = original_access_path.copy()
-        new_path.append(access_point)
+        if len(new_path) < config.MAX_ACCESS_PATH_LEN:
+            new_path.append(access_point)
         return new_path
+
+    def _cap_tangping_elements(self, elements):
+        return self.frame.symbol_state_space.cap_state_indexes(
+            elements, config.MAX_TANGPING_ELEMENTS, dedup_state_id=True
+        )
+
+    def _find_subsuming_state_index(self, grp):
+        space = self.frame.symbol_state_space
+        best_idx = max(
+            grp,
+            key=lambda i: (
+                int(space[i].tangping_flag),
+                len(space[i].fields),
+                len(space[i].array),
+                len(space[i].tangping_elements),
+                i,
+            ),
+        )
+        best = space[best_idx]
+        for idx in grp:
+            if idx == best_idx:
+                continue
+            other = space[idx]
+            if (
+                (other.tangping_flag and not best.tangping_flag)
+                or (other.tangping_elements and not other.tangping_elements.issubset(best.tangping_elements))
+                or len(other.array) > len(best.array)
+                or any(arr_set and not arr_set.issubset(best.array[i]) for i, arr_set in enumerate(other.array))
+                or any(fset and (k not in best.fields or not fset.issubset(best.fields[k])) for k, fset in other.fields.items())
+            ):
+                return -1
+        return best_idx
+
+    def _dedup_state_indexes_by_state_id(self, state_indexes, stmt_id, stmt, status: StmtStatus, memo=None):
+        if not state_indexes:
+            return set()
+        space = self.frame.symbol_state_space
+        if len(state_indexes) == 1:
+            return space.cap_state_indexes(state_indexes, config.MAX_FIELD_STATES)
+
+        space_len = len(space)
+        groups = {}
+        result = set()
+        has_dup = False
+        for raw_idx in state_indexes:
+            if isinstance(raw_idx, (int, np.integer)):
+                idx = int(raw_idx)
+                state = space[idx] if 0 <= idx < space_len else None
+            else:
+                idx = raw_idx
+                state = None
+            if isinstance(state, State) and state.state_id != -1:
+                grp = groups.setdefault(state.state_id, [])
+                grp.append(idx)
+                if len(grp) > 1:
+                    has_dup = True
+            else:
+                result.add(idx)
+
+        if not has_dup:
+            return space.cap_state_indexes(state_indexes, config.MAX_FIELD_STATES)
+
+        if memo is None:
+            memo = {}
+        for sid, grp in groups.items():
+            if len(grp) == 1:
+                result.add(grp[0])
+            elif sid not in memo and (subsuming := self._find_subsuming_state_index(grp)) != -1:
+                result.add(subsuming)
+            else:
+                result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo))
+
+        return space.cap_state_indexes(result, config.MAX_FIELD_STATES)
 
     def make_state_tangping(self, new_state):
         new_state.tangping_flag = True
@@ -215,6 +298,7 @@ class StmtStates:
             new_state.tangping_elements.update(each_field)
         new_state.array = []
         new_state.fields = {}
+        new_state.tangping_elements = self._cap_tangping_elements(new_state.tangping_elements)
 
     def make_state_index_tangping_and_ensure_not_empty(self, new_state_index, status, stmt_id, stmt):
         new_state = self.frame.symbol_state_space[new_state_index]
@@ -334,9 +418,31 @@ class StmtStates:
     def is_state_a_method_decl(self, state):
         if state.data_type == LIAN_INTERNAL.METHOD_DECL:
             return True
-        if self.loader.is_method_decl(state.value):
+        if self.loader is not None and self.loader.is_method_decl(state.value):
             return True
         return False
+
+    def _filter_tangping_elements_for_field(self, tangping_elements, field_name, field_state_type):
+        if len(field_name) > 0 and field_state_type != STATE_TYPE_KIND.ANYTHING:
+            filtered = set()
+            for elem_idx in tangping_elements:
+                elem_state = self.frame.symbol_state_space[elem_idx]
+                if isinstance(elem_state, State) and self.is_state_a_method_decl(elem_state):
+                    m_id = util.str_to_int(elem_state.value)
+                    m_name = (
+                        self.loader.convert_method_id_to_method_name(m_id)
+                        if (m_id and self.loader is not None)
+                        else ""
+                    )
+                    if m_name:
+                        if m_name == field_name:
+                            filtered.add(elem_idx)
+                    else:
+                        filtered.add(elem_idx)
+                else:
+                    filtered.add(elem_idx)
+            return filtered
+        return tangping_elements
 
     def node_is_state(self, node):
         if isinstance(node, SFGNode) and node.node_type == SFG_NODE_KIND.STATE:
@@ -538,15 +644,16 @@ class StmtStates:
         if old_arg_state_index in old_to_new_arg_state:
             return old_to_new_arg_state[old_arg_state_index]
 
-        available_defined_states = self.frame.state_bit_vector_manager.explain(
-            status.in_state_bits
-        )
         available_state_indexes = None
+        available_defined_states = None
         if available_state_indexes_cache is not None:
             available_state_indexes = available_state_indexes_cache.get(
                 "available_state_indexes"
             )
             if available_state_indexes is None:
+                available_defined_states = self.frame.state_bit_vector_manager.explain(
+                    status.in_state_bits
+                )
                 available_state_indexes = (
                     self.resolver._index_available_state_definitions(
                         self.frame, available_defined_states
@@ -555,6 +662,10 @@ class StmtStates:
                 available_state_indexes_cache["available_state_indexes"] = (
                     available_state_indexes
                 )
+        else:
+            available_defined_states = self.frame.state_bit_vector_manager.explain(
+                status.in_state_bits
+            )
 
         latest_old_arg_indexes = self.resolver.retrieve_latest_states(
             self.frame,
@@ -897,7 +1008,11 @@ class StmtStates:
                 value = None
 
         if value is None:
-            value = str(value1) + str(operator) + str(value2)
+            s1 = str(value1)
+            s2 = str(value2)
+            if len(s1) + len(s2) > config.MAX_BINARY_STRING_LEN:
+                return set()
+            value = s1 + str(operator) + s2
             data_type = LIAN_INTERNAL.STRING
 
         if value is not None:
@@ -976,26 +1091,35 @@ class StmtStates:
         operand2_index = status.used_symbols[1]
         operand2_states = self.read_used_states(operand2_index, in_states)
         new_states = set()
-        result_state_cache = {}
+        regular_op1 = []
         for operand_state_index in operand_states:
             operand_state = self.frame.symbol_state_space[operand_state_index]
-            if not isinstance(operand_state, State):
-                continue
-            if operand_state.state_type != STATE_TYPE_KIND.REGULAR:
-                continue
-            for operand2_state_index in operand2_states:
-                operand2_state = self.frame.symbol_state_space[operand2_state_index]
-                if not isinstance(operand2_state, State):
-                    continue
-                if operand2_state.state_type != STATE_TYPE_KIND.REGULAR:
-                    continue
+            if isinstance(operand_state, State) and operand_state.state_type == STATE_TYPE_KIND.REGULAR:
+                regular_op1.append(operand_state)
+        regular_op2 = []
+        for operand2_state_index in operand2_states:
+            operand2_state = self.frame.symbol_state_space[operand2_state_index]
+            if isinstance(operand2_state, State) and operand2_state.state_type == STATE_TYPE_KIND.REGULAR:
+                regular_op2.append(operand2_state)
 
-                new_states.update(
-                    self.compute_two_states(
-                        stmt, operand_state, operand2_state, defined_symbol,
-                        result_state_cache
+        if len(regular_op1) * len(regular_op2) <= config.MAX_BINARY_OPERAND_PAIRS:
+            result_state_cache = {}
+            exceeded = False
+            for operand_state in regular_op1:
+                for operand2_state in regular_op2:
+                    new_states.update(
+                        self.compute_two_states(
+                            stmt, operand_state, operand2_state, defined_symbol,
+                            result_state_cache
+                        )
                     )
-                )
+                    if len(new_states) > config.MAX_BINARY_RESULT_STATES:
+                        status.defined_states.difference_update(new_states)
+                        new_states = set()
+                        exceeded = True
+                        break
+                if exceeded:
+                    break
 
         # if new_states is empty
         if not new_states:
@@ -1295,41 +1419,89 @@ class StmtStates:
         elif self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
             self.loader.save_parameter_mapping_p3(call_site, parameter_mapping_list)
 
-    def fuse_states_to_one_state(self, state_indexes: set, stmt_id, stmt, status: StmtStatus):
+    def fuse_states_to_one_state(self, state_indexes: set, stmt_id, stmt, status: StmtStatus, _memo=None):
         if util.is_empty(state_indexes) or len(state_indexes) == 1:
             return state_indexes
-        # 以集合中的任一个元素作为模板，创建一个fusion_state。create_copy过程中会自动将fusion_state加入status.defined_states中。
-        new_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, list(state_indexes)[0], stmt)
-        new_state: State = self.frame.symbol_state_space[new_state_index]
-        state_array: list[set] = []
-        tangping_flag = False
-        tangping_elements = set()
-        state_fields = {}
-        for each_state_index in state_indexes:
-            each_state = self.frame.symbol_state_space[each_state_index]
-            if not (each_state and isinstance(each_state, State)):
+        state_list = [int(i) if isinstance(i, np.integer) else i for i in state_indexes]
+        space = self.frame.symbol_state_space
+        template_idx = next((idx for idx in state_list if isinstance(space[idx], State)), None)
+        if template_idx is None:
+            return state_indexes
+
+        first_state = space[template_idx]
+        memo_key = first_state.state_id if first_state.state_id != -1 else ("neg", frozenset(state_list))
+        if _memo is None:
+            _memo = {}
+
+        if memo_key in _memo:
+            fused_idx, merged_inputs = _memo[memo_key]
+            to_merge = [idx for idx in state_list if idx not in merged_inputs and idx != fused_idx]
+            if not to_merge:
+                return {fused_idx}
+            merged_inputs.update(to_merge)
+            fused_state: State = space[fused_idx]
+        else:
+            # 以集合中的任一个元素作为模板，创建一个fusion_state。create_copy过程中会自动将fusion_state加入status.defined_states中。
+            fused_idx = self.create_copy_of_state_and_add_space(status, stmt_id, template_idx, stmt)
+            fused_state: State = space[fused_idx]
+            fused_state.array = []
+            fused_state.fields = {}
+            fused_state.tangping_flag = False
+            fused_state.tangping_elements = set()
+            _memo[memo_key] = (fused_idx, set(state_list))
+            to_merge = state_list
+
+        touched_fields = set()
+        touched_arrays = set()
+        for each_state_index in to_merge:
+            each_state = space[each_state_index]
+            if not isinstance(each_state, State):
                 continue
-            for index in range(len(each_state.array)):
-                util.add_to_list_with_default_set(state_array, index, each_state.array[index])
-            for field_name in each_state.fields:
-                util.add_to_dict_with_default_set(state_fields, field_name, each_state.fields[field_name])
-            tangping_flag |= each_state.tangping_flag
-            tangping_elements.update(each_state.tangping_elements)
-        new_state.array = state_array
-        new_state.fields = state_fields
-        new_state.tangping_elements = tangping_elements
-        new_state.tangping_flag = tangping_flag
-        if tangping_flag:
-            self.make_state_tangping(new_state)
-        return {new_state_index}
+            for index, arr_vals in enumerate(each_state.array):
+                util.add_to_list_with_default_set(fused_state.array, index, arr_vals)
+                if len(fused_state.array[index]) > 1:
+                    touched_arrays.add(index)
+            for field_name, field_vals in each_state.fields.items():
+                util.add_to_dict_with_default_set(fused_state.fields, field_name, field_vals)
+                if len(fused_state.fields[field_name]) > 1:
+                    touched_fields.add(field_name)
+            fused_state.tangping_flag |= each_state.tangping_flag
+            fused_state.tangping_elements.update(each_state.tangping_elements)
+
+        if not fused_state.tangping_flag:
+            for fname in touched_fields:
+                if fused_state.tangping_flag:
+                    break
+                field_set = fused_state.fields.get(fname)
+                if field_set and len(field_set) > 1:
+                    fused_state.fields[fname] = self._dedup_state_indexes_by_state_id(
+                        field_set, stmt_id, stmt, status, memo=_memo
+                    )
+            for arr_idx in sorted(touched_arrays):
+                if fused_state.tangping_flag:
+                    break
+                if arr_idx < len(fused_state.array) and len(fused_state.array[arr_idx]) > 1:
+                    fused_state.array[arr_idx] = self._dedup_state_indexes_by_state_id(
+                        fused_state.array[arr_idx], stmt_id, stmt, status, memo=_memo
+                    )
+
+        fused_state.tangping_elements = self._cap_tangping_elements(fused_state.tangping_elements)
+        if fused_state.tangping_flag:
+            self.make_state_tangping(fused_state)
+        return {fused_idx}
 
     def recursively_collect_children_fields(
         self, stmt_id, stmt, status: StmtStatus, state_set_in_summary_field: set,
-        state_set_in_arg_field: set, source_symbol_id, access_path
+        state_set_in_arg_field: set, source_symbol_id, access_path,
+        cache=None, fuse_memo=None
     ):
-        cache = {}
+        if cache is None:
+            cache = {}
+        if fuse_memo is None:
+            fuse_memo = {}
 
         def _set_attributes_on_states(states, fields_to_set, state_type, source_symbol_id, access_path):
+            copied_ap = self._copy_access_path(access_path)
             for state_index in states:
                 state: State = self.frame.symbol_state_space[state_index]
                 state.fields = {
@@ -1338,7 +1510,7 @@ class StmtStates:
                 }
                 state.state_type = state_type
                 state.source_symbol_id = source_symbol_id
-                state.access_path = copy.deepcopy(access_path)
+                state.access_path = self._copy_access_path(copied_ap)
             return states
 
         def _cache_key(state_set_in_summary_field, state_set_in_arg_field):
@@ -1365,6 +1537,13 @@ class StmtStates:
                         return True, state_set_in_arg_field.copy()
                     return True, state_set_in_summary_field.copy()
                 return True, cached_result
+
+            if (
+                self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
+                and state_set_in_summary_field == state_set_in_arg_field
+            ):
+                cache[cache_key] = state_set_in_arg_field
+                return True, state_set_in_arg_field
 
             cache[cache_key] = None
             state_type = STATE_TYPE_KIND.REGULAR
@@ -1404,6 +1583,13 @@ class StmtStates:
                 for field_name in each_state_fields:
                     util.add_to_dict_with_default_set(arg_state_fields, field_name, each_state_fields[field_name])
 
+            if len(state_id_to_states) > config.MAX_FIELD_STATES:
+                rep_to_sid = {max(sidxs): sid for sid, sidxs in state_id_to_states.items()}
+                keep_reps = self.frame.symbol_state_space.cap_state_indexes(
+                    set(rep_to_sid), config.MAX_FIELD_STATES
+                )
+                state_id_to_states = {rep_to_sid[r]: state_id_to_states[rep_to_sid[r]] for r in keep_reps}
+
             states_with_diff_ids = set()
             if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
                 for state_id, states in state_id_to_states.items():
@@ -1411,11 +1597,18 @@ class StmtStates:
                         new_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, next(iter(states)), stmt)
                         states_with_diff_ids.add(new_state_index)
                     else:
-                        states_with_diff_ids.update(self.fuse_states_to_one_state(states, stmt_id, stmt, status))
+                        states_with_diff_ids.update(
+                            self.fuse_states_to_one_state(states, stmt_id, stmt, status, _memo=fuse_memo)
+                        )
             else:
                 if not has_summary_state:
                     for states in state_id_to_states.values():
-                        return_set.update(states)
+                        if len(states) == 1:
+                            return_set.update(states)
+                        else:
+                            return_set.update(
+                                self.fuse_states_to_one_state(states, stmt_id, stmt, status, _memo=fuse_memo)
+                            )
                     cache[cache_key] = return_set
                     return True, return_set
                 for state_id, states in state_id_to_states.items():
@@ -1426,16 +1619,46 @@ class StmtStates:
                         )
                         if new_state_index != -1:
                             states_with_diff_ids.add(new_state_index)
+                    else:
+                        states_with_diff_ids.update(
+                            self.fuse_states_to_one_state(states, stmt_id, stmt, status, _memo=fuse_memo)
+                        )
                 return_set.update(states_with_diff_ids)
                 # Publish the copied roots before descending so self-references
                 # and mutually recursive fields resolve to the new graph.
                 cache[cache_key] = return_set
+
+            for fname in list(summary_states_fields.keys()):
+                if len(summary_states_fields[fname]) > 1:
+                    summary_states_fields[fname] = self._dedup_state_indexes_by_state_id(
+                        summary_states_fields[fname], stmt_id, stmt, status, memo=fuse_memo
+                    )
+            for fname in list(arg_state_fields.keys()):
+                if len(arg_state_fields[fname]) > 1:
+                    arg_state_fields[fname] = self._dedup_state_indexes_by_state_id(
+                        arg_state_fields[fname], stmt_id, stmt, status, memo=fuse_memo
+                    )
+
             if tangping_flag:
+                for fset in summary_states_fields.values():
+                    tangping_elements.update(fset)
+                for fset in arg_state_fields.values():
+                    tangping_elements.update(fset)
+                capped_tp = self._cap_tangping_elements(tangping_elements)
                 for state_index in states_with_diff_ids:
                     state: State = self.frame.symbol_state_space[state_index]
-                    state.tangping_flag = True
-                    state.tangping_elements = tangping_elements.copy()
+                    self.make_state_tangping(state)
+                    state.tangping_elements.update(capped_tp)
+                    state.tangping_elements = self._cap_tangping_elements(state.tangping_elements)
                 return_set.update(states_with_diff_ids)
+                if not return_set:
+                    return_set.update(
+                        self.frame.symbol_state_space.cap_state_indexes(
+                            state_set_in_summary_field, config.MAX_FIELD_STATES
+                        )
+                    )
+                cache[cache_key] = return_set
+                return True, return_set
 
             if not arg_state_fields or not summary_states_fields:
                 if summary_states_fields:
@@ -1487,12 +1710,15 @@ class StmtStates:
         if is_ready:
             return result_or_key
 
+        space = self.frame.symbol_state_space
         root_cache_key = result_or_key
         while stack:
             frame = stack[-1]
             if frame["pending_field_name"] is not None:
                 child_result = cache[frame["pending_cache_key"]]
-                frame["merged_fields"][frame["pending_field_name"]] = child_result
+                frame["merged_fields"][frame["pending_field_name"]] = space.cap_state_indexes(
+                    child_result, config.MAX_FIELD_STATES
+                )
                 frame["pending_field_name"] = None
                 frame["pending_cache_key"] = None
                 continue
@@ -1506,6 +1732,9 @@ class StmtStates:
                     frame["access_path"],
                 )
                 frame["return_set"].update(frame["states_with_diff_ids"])
+                frame["return_set"] = space.cap_state_indexes(
+                    frame["return_set"], config.MAX_FIELD_STATES
+                )
                 cache[frame["cache_key"]] = frame["return_set"]
                 stack.pop()
                 continue
@@ -1515,7 +1744,9 @@ class StmtStates:
             ]
             frame["next_field_index"] += 1
             if field_name not in frame["arg_state_fields"]:
-                frame["merged_fields"][field_name] = summary_field_states
+                frame["merged_fields"][field_name] = space.cap_state_indexes(
+                    summary_field_states, config.MAX_FIELD_STATES
+                )
                 continue
 
             new_access_path = self.copy_and_extend_access_path(
@@ -1532,7 +1763,9 @@ class StmtStates:
                 stack,
             )
             if is_ready:
-                frame["merged_fields"][field_name] = result_or_key
+                frame["merged_fields"][field_name] = space.cap_state_indexes(
+                    result_or_key, config.MAX_FIELD_STATES
+                )
             else:
                 frame["pending_field_name"] = field_name
                 frame["pending_cache_key"] = result_or_key
@@ -1552,9 +1785,33 @@ class StmtStates:
         deferred_index_updates=None,
         old_to_latest_old_arg_state=None,
         available_state_indexes_cache=None,
+        callee_effects=None,
+        skip_if_no_effects=True,
     ):
-        if util.is_empty(old_to_latest_old_arg_state):
+        if old_to_latest_old_arg_state is None:
             old_to_latest_old_arg_state = {}
+
+        if callee_effects is not None:
+            callee_state_arrays = [s.copy() for s in callee_effects[0]]
+            callee_state_fields = {k: v.copy() for k, v in callee_effects[1].items()}
+            tangping_flag = callee_effects[2]
+            tangping_elements = callee_effects[3].copy()
+        else:
+            (
+                callee_state_arrays,
+                callee_state_fields,
+                tangping_flag,
+                tangping_elements,
+            ) = self.collect_callee_state_effects(last_state_indexes, stmt_id, callee_id, stmt, status)
+
+        if (
+            skip_if_no_effects
+            and not callee_state_arrays
+            and not callee_state_fields
+            and not tangping_flag
+            and not tangping_elements
+        ):
+            return
 
         new_arg_state_index = self.copy_on_write_arg_state(
             stmt_id,
@@ -1569,28 +1826,33 @@ class StmtStates:
             return
         new_arg_state: State = self.frame.symbol_state_space[new_arg_state_index]
 
-        (
-            callee_state_arrays,
-            callee_state_fields,
-            tangping_flag,
-            tangping_elements,
-        ) = self.collect_callee_state_effects(last_state_indexes, stmt_id, callee_id)
-
         # 更新caller实参的array/fields/tangping
+        if new_arg_state.tangping_flag or tangping_flag:
+            for arr_set in callee_state_arrays:
+                tangping_elements.update(arr_set)
+            for fset in callee_state_fields.values():
+                tangping_elements.update(fset)
+            self.merge_callee_tangping_into_arg_state(
+                new_arg_state, True, tangping_elements, stmt_id, callee_id
+            )
+            return
+
         self.merge_callee_arrays_into_arg_state(new_arg_state, callee_state_arrays)
         self.merge_callee_tangping_into_arg_state(new_arg_state, tangping_flag, tangping_elements, stmt_id, callee_id)
-        self.merge_callee_fields_into_arg_state(
+        touched_fields = self.merge_callee_fields_into_arg_state(
             stmt_id, stmt, status, new_arg_state, callee_state_fields, parameter_symbol_id
         )
-        self.resolve_anything_in_arg_fields(
-            new_arg_state.fields,
-            stmt_id,
-            parameter_symbol_id,
-            callee_id,
-            deferred_index_updates,
-        )
+        if touched_fields:
+            self.resolve_anything_in_arg_fields(
+                new_arg_state.fields,
+                stmt_id,
+                parameter_symbol_id,
+                callee_id,
+                deferred_index_updates,
+                target_fields=touched_fields,
+            )
 
-    def collect_callee_state_effects(self, last_state_indexes, stmt_id, callee_id):
+    def collect_callee_state_effects(self, last_state_indexes, stmt_id, callee_id, stmt=None, status=None):
         callee_state_arrays: list[set] = []
         callee_state_fields = {}
         tangping_flag = False
@@ -1611,6 +1873,19 @@ class StmtStates:
             each_state_fields = each_last_state.fields.copy()
             for field_name in each_state_fields:
                 util.add_to_dict_with_default_set(callee_state_fields, field_name, each_state_fields[field_name])
+
+        if len(last_state_indexes) > 1 and stmt is not None and status is not None:
+            fuse_memo = {}
+            for field_name, field_set in callee_state_fields.items():
+                if len(field_set) > 1:
+                    callee_state_fields[field_name] = self._dedup_state_indexes_by_state_id(
+                        field_set, stmt_id, stmt, status, memo=fuse_memo
+                    )
+            for idx, arr_set in enumerate(callee_state_arrays):
+                if len(arr_set) > 1:
+                    callee_state_arrays[idx] = self._dedup_state_indexes_by_state_id(
+                        arr_set, stmt_id, stmt, status, memo=fuse_memo
+                    )
 
         self.resolve_anything_in_arrays(callee_state_arrays, stmt_id, callee_id)
 
@@ -1634,7 +1909,20 @@ class StmtStates:
     def merge_callee_arrays_into_arg_state(self, arg_state: State, callee_state_arrays: list[set]):
         new_array = arg_state.array.copy()
         for index in range(len(callee_state_arrays)):
-            util.add_to_list_with_default_set(new_array, index, callee_state_arrays[index])
+            slot_vals = callee_state_arrays[index]
+            if not util.add_to_list_with_default_set(
+                new_array, index, slot_vals, max_len=config.MAX_ARRAY_LEN
+            ):
+                self.make_state_tangping(arg_state)
+                arg_state.tangping_elements.update(slot_vals)
+                for rem_idx in range(index + 1, len(callee_state_arrays)):
+                    arg_state.tangping_elements.update(callee_state_arrays[rem_idx])
+                arg_state.tangping_elements = self._cap_tangping_elements(arg_state.tangping_elements)
+                return
+            if len(new_array[index]) > config.MAX_FIELD_STATES:
+                new_array[index] = self.frame.symbol_state_space.cap_state_indexes(
+                    new_array[index], config.MAX_FIELD_STATES
+                )
         arg_state.array = new_array
 
     def merge_callee_tangping_into_arg_state(
@@ -1657,17 +1945,37 @@ class StmtStates:
                     callee_id,
                     set_to_update=tangping_elements,
                 )
+        if arg_state.tangping_flag:
+            self.make_state_tangping(arg_state)
         arg_state.tangping_elements.update(tangping_elements)
+        arg_state.tangping_elements = self._cap_tangping_elements(arg_state.tangping_elements)
 
     def merge_callee_fields_into_arg_state(
         self, stmt_id, stmt, status, arg_state: State, callee_state_fields: dict, parameter_symbol_id
     ):
         arg_fields = arg_state.fields
         arg_base_access_path = arg_state.access_path
+        shared_cache = {}
+        shared_fuse_memo = {}
+        touched_fields = set()
+        is_p3 = self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
 
         for field_name, callee_fields in callee_state_fields.items():
             if field_name not in arg_fields:
-                arg_fields[field_name] = callee_fields
+                if len(arg_fields) >= config.MAX_STATE_FIELDS:
+                    self.make_state_tangping(arg_state)
+                    for rem_set in callee_state_fields.values():
+                        arg_state.tangping_elements.update(rem_set)
+                    arg_state.tangping_elements = self._cap_tangping_elements(arg_state.tangping_elements)
+                    return set()
+                arg_fields[field_name] = self.frame.symbol_state_space.cap_state_indexes(
+                    callee_fields, config.MAX_FIELD_STATES
+                )
+                touched_fields.add(field_name)
+                continue
+
+            existing_arg_fields = arg_fields[field_name]
+            if is_p3 and callee_fields == existing_arg_fields:
                 continue
 
             access_path = self.copy_and_extend_access_path(
@@ -1682,17 +1990,32 @@ class StmtStates:
                 stmt,
                 status,
                 callee_fields,
-                arg_fields[field_name],
+                existing_arg_fields,
                 parameter_symbol_id,
                 access_path,
+                cache=shared_cache,
+                fuse_memo=shared_fuse_memo,
             )
+            touched_fields.add(field_name)
+
+        return touched_fields
 
     def resolve_anything_in_arg_fields(
-        self, arg_fields, stmt_id, parameter_symbol_id, callee_id, deferred_index_updates
+        self, arg_fields, stmt_id, parameter_symbol_id, callee_id, deferred_index_updates,
+        target_fields=None
     ):
         # Resolution updates the live field sets. Snapshot only the iteration
         # inputs instead of cloning the whole (potentially wide) field graph.
-        for field_name, field_states in tuple(arg_fields.items()):
+        if target_fields is not None:
+            items = []
+            for field_name in target_fields:
+                field_states = arg_fields.get(field_name)
+                if field_states:
+                    items.append((field_name, field_states))
+        else:
+            items = tuple(arg_fields.items())
+
+        for field_name, field_states in items:
             for each_field_state_index in tuple(field_states):
                 if each_field_state_index < 0:
                     continue
@@ -1722,17 +2045,26 @@ class StmtStates:
         if util.is_empty(instance_state_indexes):
             return
         status = self.frame.stmt_id_to_status[stmt_id]
+        instance_state_indexes = self._dedup_state_indexes_by_state_id(
+            instance_state_indexes, stmt_id, stmt, status
+        )
         old_to_new_arg_state = {}
         this_symbols = callee_summary.this_symbols
         # 收集callee_summary中this_symbols的last_states，并应用到实际传入的instance_state中。
         for this_symbol_id in this_symbols:
             this_symbol_last_states = this_symbols.get(this_symbol_id, [])
             last_state_indexes = self.adjust_indexes(callee_space, callee_summary, this_symbol_last_states)
+            callee_effects = self.collect_callee_state_effects(
+                last_state_indexes, stmt_id, callee_id, stmt, status
+            )
+            if not (callee_effects[0] or callee_effects[1] or callee_effects[2] or callee_effects[3]):
+                continue
             for instance_state_index_in_space in instance_state_indexes.copy():
                 # 将summary中的this_symbol_last_state应用到实际的instance_state上
                 self.apply_parameter_summary_to_args_states(
                     stmt_id, stmt, status, last_state_indexes, instance_state_index_in_space,
-                    old_to_new_arg_state, callee_id = callee_id, deferred_index_updates = deferred_index_updates
+                    old_to_new_arg_state, callee_id = callee_id, deferred_index_updates = deferred_index_updates,
+                    callee_effects = callee_effects
                 )
 
         self.resolver.update_deferred_index(
@@ -1927,6 +2259,7 @@ class StmtStates:
                 mapping.arg_index_in_space,
             )
 
+        callee_effects_cache = {}
         for each_mapping in parameter_mapping_list:
             if each_mapping.is_default_value:
                 self.apply_default_parameter_mapping(
@@ -1968,6 +2301,13 @@ class StmtStates:
                 )
             if equivalent_parameter_graphs.get(parameter_symbol_id, False):
                 continue
+            effects_key = (parameter_symbol_id, frozenset(last_state_indexes))
+            cached_effects = callee_effects_cache.get(effects_key)
+            if cached_effects is None:
+                cached_effects = self.collect_callee_state_effects(
+                    last_state_indexes, stmt_id, callee_id, stmt, status
+                )
+                callee_effects_cache[effects_key] = cached_effects
             self.apply_parameter_summary_to_args_states(
                 stmt_id,
                 stmt,
@@ -1980,6 +2320,7 @@ class StmtStates:
                 deferred_index_updates,
                 old_to_latest_old_arg_state,
                 available_state_indexes_cache,
+                callee_effects=cached_effects,
             )
 
         self.resolver.update_deferred_index(
@@ -2034,6 +2375,7 @@ class StmtStates:
             deferred_index_updates=None,
             old_to_latest_old_arg_state=old_to_latest_old_arg_state,
             available_state_indexes_cache=available_state_indexes_cache,
+            skip_if_no_effects=False,
         )
         new_default_value_state_index = old_to_new_arg_state[tmp_default_value_state_index]
 
@@ -2219,6 +2561,8 @@ class StmtStates:
         defined_symbol_index = status.defined_symbol
         defined_symbol = self.frame.symbol_state_space[defined_symbol_index]
 
+        if not status.used_symbols:
+            return P2ResultFlag()
         name_index = status.used_symbols[0]
         name_symbol = self.frame.symbol_state_space[name_index]
         if not isinstance(name_symbol, Symbol):
@@ -2374,14 +2718,14 @@ class StmtStates:
                 return P2ResultFlag()
             name_index = status.used_symbols[0]
             name_symbol = self.frame.symbol_state_space[name_index]
-            if isinstance(name_symbol, State):
+            if not isinstance(name_symbol, Symbol):
                 return P2ResultFlag()
             return_access_path = []
             for index in name_symbol.states:
                 name_state = self.frame.symbol_state_space[index]
                 if not isinstance(name_state, State) or len(name_state.access_path) == 0:
                     continue
-                return_access_path = copy.deepcopy(name_state.access_path)
+                return_access_path = self._copy_access_path(name_state.access_path)
 
             if stmt.operation == "call_stmt":
                 return_access_path.append(AccessPoint(
@@ -2393,6 +2737,8 @@ class StmtStates:
                     return P2ResultFlag()
                 field_index = status.used_symbols[1]
                 field_state = self.frame.symbol_state_space[field_index]
+                if not isinstance(field_state, State):
+                    return P2ResultFlag()
 
                 return_access_path.append(AccessPoint(
                     kind=ACCESS_POINT_KIND.FIELD_ELEMENT,
@@ -3142,11 +3488,18 @@ class StmtStates:
                 array_state = self.frame.symbol_state_space[each_array_state_index]
                 if not isinstance(array_state, State):
                     continue
+                if array_state.tangping_flag and (
+                    source_states.issubset(array_state.tangping_elements)
+                    or len(array_state.tangping_elements) >= config.MAX_TANGPING_ELEMENTS
+                ):
+                    defined_states.add(each_array_state_index)
+                    continue
                 new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, each_array_state_index, stmt, array_override=array_state.array)
                 new_array_state: State = self.frame.symbol_state_space[new_array_state_index]
 
                 self.make_state_tangping(new_array_state)
                 new_array_state.tangping_elements.update(source_states)
+                new_array_state.tangping_elements = self._cap_tangping_elements(new_array_state.tangping_elements)
                 defined_states.add(new_array_state_index)
         else:
             for array_state_id in array_states:
@@ -3176,15 +3529,24 @@ class StmtStates:
                                 tmp_array[each_index_value] = set(old_slot)
 
                         # 数组下标越界，将数组扩展
-                        if not util.add_to_list_with_default_set(tmp_array, each_index_value, source_states):
+                        if not util.add_to_list_with_default_set(
+                            tmp_array, each_index_value, source_states, max_len=config.MAX_ARRAY_LEN
+                        ):
                             tangping_flag = True
 
                 if tangping_flag or self.is_state_array_empty(array_state):
+                    if array_state.tangping_flag and (
+                        source_states.issubset(array_state.tangping_elements)
+                        or len(array_state.tangping_elements) >= config.MAX_TANGPING_ELEMENTS
+                    ):
+                        defined_states.add(array_state_id)
+                        continue
                     new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, array_state_id, stmt, array_override=array_state.array)
                     new_array_state: State = self.frame.symbol_state_space[new_array_state_index]
 
                     self.make_state_tangping(new_array_state)
                     new_array_state.tangping_elements.update(source_states)
+                    new_array_state.tangping_elements = self._cap_tangping_elements(new_array_state.tangping_elements)
                     for source_state in source_states:
                         self.sfg.add_edge(
                             self.make_state_sfg_node(new_array_state_index),
@@ -3414,6 +3776,9 @@ class StmtStates:
                 for each_field in each_source_state.fields:
                     util.add_to_dict_with_default_set(new_receiver_state.fields, each_field,
                                                       each_source_state.fields[each_field])
+                    new_receiver_state.fields[each_field] = self.frame.symbol_state_space.cap_state_indexes(
+                        new_receiver_state.fields[each_field], config.MAX_FIELD_STATES
+                    )
                 defined_symbol.states.add(new_receiver_state_index)
 
         if self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
@@ -3559,7 +3924,13 @@ class StmtStates:
 
                 field_name = str(each_field_state.value)
                 if each_receiver_state.tangping_elements:
-                    each_defined_states.update(each_receiver_state.tangping_elements)
+                    each_defined_states.update(
+                        self._filter_tangping_elements_for_field(
+                            each_receiver_state.tangping_elements,
+                            field_name,
+                            each_field_state.state_type,
+                        )
+                    )
                     continue
 
                 elif len(field_name) == 0 or each_field_state.state_type == STATE_TYPE_KIND.ANYTHING:
@@ -3727,7 +4098,13 @@ class StmtStates:
 
                 field_name = str(each_field_state.value)
                 if each_receiver_state.tangping_elements:
-                    each_defined_states.update(each_receiver_state.tangping_elements)
+                    each_defined_states.update(
+                        self._filter_tangping_elements_for_field(
+                            each_receiver_state.tangping_elements,
+                            field_name,
+                            each_field_state.state_type,
+                        )
+                    )
                     continue
 
                 elif len(field_name) == 0 or each_field_state.state_type == STATE_TYPE_KIND.ANYTHING:
@@ -3874,6 +4251,7 @@ class StmtStates:
                     callee_method_ids.update(out_data.callee_method_ids)
                 else:
                     return out_data
+        this_state_set = self._dedup_state_indexes_by_state_id(this_state_set, stmt_id, stmt, status)
         return self.compute_target_method_states(
             stmt_id, stmt, status, in_states, callee_method_ids, defined_symbol, args, this_state_set
         )
@@ -3881,10 +4259,17 @@ class StmtStates:
     def field_write_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
 
         def tangping():
+            if receiver_state.tangping_flag and (
+                source_states.issubset(receiver_state.tangping_elements)
+                or len(receiver_state.tangping_elements) >= config.MAX_TANGPING_ELEMENTS
+            ):
+                defined_symbol_states.add(receiver_state_index)
+                return receiver_state
             new_receiver_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, receiver_state_index, stmt)
             new_receiver_state: State = self.frame.symbol_state_space[new_receiver_state_index]
             self.make_state_tangping(new_receiver_state)
             new_receiver_state.tangping_elements.update(source_states)
+            new_receiver_state.tangping_elements = self._cap_tangping_elements(new_receiver_state.tangping_elements)
             status.defined_states.discard(receiver_state_index)
             defined_symbol_states.discard(receiver_state_index)
             defined_symbol_states.add(new_receiver_state_index)
@@ -3938,6 +4323,9 @@ class StmtStates:
                     continue
 
                 field_key = each_field_state.value
+                if field_key not in receiver_state.fields and len(receiver_state.fields) >= config.MAX_STATE_FIELDS:
+                    tangping()
+                    continue
                 new_receiver_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, receiver_state_index, stmt)
                 new_receiver_state: State = self.frame.symbol_state_space[new_receiver_state_index]
 
@@ -3953,7 +4341,9 @@ class StmtStates:
                         self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=each_field_state.value)
                     )
 
-                new_receiver_state.fields[field_key] = source_states
+                new_receiver_state.fields[field_key] = self.frame.symbol_state_space.cap_state_indexes(
+                    source_states, config.MAX_FIELD_STATES
+                )
                 defined_symbol_states.add(new_receiver_state_index)
 
         defined_symbol.states = defined_symbol_states
@@ -4001,6 +4391,16 @@ class StmtStates:
         return P2ResultFlag()
 
     # TODO:
+    @staticmethod
+    def _parse_nonneg_int(value):
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value if value >= 0 else None
+        if isinstance(value, str) and value.isdigit():
+            return int(value)
+        return None
+
     def slice_write_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
         start_set = set()
         end_set = set()
@@ -4094,12 +4494,15 @@ class StmtStates:
                             else:
                                 step_value = step_state.value
 
-                            if start_value.isdigit() and end_value.isdigit() and step_value.isdigit():
-                                start_value = int(start_value)
-                                end_value = int(end_value)
-                                step_value = int(step_value)
-
-                                tmp_array[start_value:end_value:step_value] = source_states_set
+                            start_value = self._parse_nonneg_int(start_value)
+                            end_value = self._parse_nonneg_int(end_value)
+                            step_value = self._parse_nonneg_int(step_value)
+                            if start_value is not None and end_value is not None and step_value is not None and step_value != 0:
+                                try:
+                                    tmp_array[start_value:end_value:step_value] = [{idx} for idx in source_states_set]
+                                except ValueError:
+                                    tangping_flag = True
+                                    break
                             else:
                                 tangping_flag = True
                                 break
@@ -4111,10 +4514,11 @@ class StmtStates:
                         break
 
             if tangping_flag:
-                new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, each_array_state_index, stmt, array_override=each_array_state.array)
+                new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, each_array_state_index, stmt, array_override=array_state.array)
                 new_array_state: State = self.frame.symbol_state_space[new_array_state_index]
                 self.make_state_tangping(new_array_state)
                 new_array_state.tangping_elements.update(source_state_indexes)
+                new_array_state.tangping_elements = self._cap_tangping_elements(new_array_state.tangping_elements)
                 defined_symbol_states.add(new_array_state_index)
 
             elif len(tmp_array) > 0 and tmp_array != array_state.array:
@@ -4205,11 +4609,10 @@ class StmtStates:
                         else:
                             step_value = step_state.value
 
-                        if isinstance(start_value, int) or start_value.isdigit() and (isinstance(end_value, int) or end_value.isdigit()) and (isinstance(step_value, int) or step_value.isdigit()):
-                            start_value = int(start_value)
-                            end_value = int(end_value)
-                            step_value = int(step_value)
-
+                        start_value = self._parse_nonneg_int(start_value)
+                        end_value = self._parse_nonneg_int(end_value)
+                        step_value = self._parse_nonneg_int(step_value)
+                        if start_value is not None and end_value is not None and step_value is not None and step_value != 0:
                             if (
                                 start_value < end_value < array_length and
                                 array_state.array[start_value:end_value:step_value]

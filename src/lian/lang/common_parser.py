@@ -10,6 +10,30 @@ from lian.util import util
 from lian.config.constants import LIAN_INTERNAL
 
 class Parser:
+    PURE_LITERAL_INITIALIZER_NODE_TYPES = frozenset({
+        "number_literal",
+        "char_literal",
+        "string_literal",
+        "concatenated_string",
+        "decimal_integer_literal",
+        "hex_integer_literal",
+        "octal_integer_literal",
+        "binary_integer_literal",
+        "decimal_floating_point_literal",
+        "hex_floating_point_literal",
+        "character_literal",
+        "true",
+        "false",
+        "null",
+        "null_literal",
+    })
+    PURE_LITERAL_CONTAINER_NODE_TYPES = frozenset({
+        "unary_expression",
+        "parenthesized_expression",
+        "initializer_list",
+        "array_initializer",
+    })
+
     def __init__(self, options, unit_info):
         """
         初始化解析器上下文：
@@ -368,11 +392,16 @@ class Parser:
         pass
 
     def validate_ast_tree(self, node):
-        if node.type == 'ERROR':
-            self.syntax_error(node, f"Found an error AST node in code ({self.read_node_text(node)[:40]})")
-
-        for child in node.named_children:
-            self.validate_ast_tree(child)
+        if node is None:
+            return
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            if current.type == 'ERROR':
+                self.syntax_error(current, f"Found an error AST node in code ({self.read_node_text(current)[:40]})")
+            children = current.named_children
+            if children:
+                stack.extend(reversed(children))
 
     def parse_gir(self, node, statements):
         #self.print_tree(node)
@@ -384,3 +413,27 @@ class Parser:
         self.start_parse(node, statements)
         self.parse(node, statements, replacement)
         self.end_parse(node, statements)
+
+    def is_pure_literal_initializer_node(self, node):
+        """Return True when an initializer subtree contains only pure literals/casts."""
+        if node is None:
+            return False
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            ctype = cur.type
+            if ctype in self.PURE_LITERAL_INITIALIZER_NODE_TYPES:
+                continue
+            if ctype in self.PURE_LITERAL_CONTAINER_NODE_TYPES:
+                for child in cur.named_children:
+                    if not self.is_comment(child):
+                        stack.append(child)
+                continue
+            if ctype == "cast_expression":
+                val = self.find_child_by_field(cur, "value")
+                if val is None:
+                    return False
+                stack.append(val)
+                continue
+            return False
+        return True

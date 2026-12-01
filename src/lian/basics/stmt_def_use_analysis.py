@@ -214,7 +214,7 @@ class StmtDefUseAnalysis:
                 if util.is_available(source_info):
                     defined_symbol.source_unit_id = source_info.source_unit_id
                     symbol_id = source_info.source_symbol_id
-                    if symbol_id == stmt.stmt_id:
+                    if symbol_id == stmt.stmt_id or symbol_id < 0:
                         if defined_symbol.name in self.external_symbol_id_collection:
                             symbol_id = self.external_symbol_id_collection[defined_symbol.name]
                         else:
@@ -273,6 +273,8 @@ class StmtDefUseAnalysis:
     def create_symbol_and_add_space(self, stmt_id, name, default_data_type = ""):
         if util.is_empty(name):
             return -1
+        if isinstance(default_data_type, (tuple, list, set, dict)):
+            default_data_type = str(default_data_type)
 
         item = Symbol(stmt_id = stmt_id, name = name, default_data_type = default_data_type)
         index = self.symbol_state_space.add(item)
@@ -295,6 +297,8 @@ class StmtDefUseAnalysis:
         # Keep the constant scalar so later type checks and string ops stay valid.
         if isinstance(value, (tuple, list, set, dict)):
             value = str(value)
+        if isinstance(data_type, (tuple, list, set, dict)):
+            data_type = str(data_type)
 
         if not data_type:
             data_type = type_table.determine_constant_type(value)

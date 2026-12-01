@@ -734,9 +734,9 @@ class State(BasicElement):
             "data_type"             : self.data_type,
             "value"                 : str(self.value), 
             "tangping_flag"         : self.tangping_flag,
-            "tangping_elements"     : json.dumps(list(self.tangping_elements)),
-            "fields"                : json.dumps(self.fields, default=lambda x: list(x)),
-            "array"                 : json.dumps(self.array, default=lambda x: list(x)),
+            "tangping_elements"     : json.dumps([x.item() if hasattr(x, "item") else x for x in self.tangping_elements]),
+            "fields"                : json.dumps(self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
+            "array"                 : json.dumps(self.array, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
             "source_symbol_id"      : self.source_symbol_id,
             "source_state_id"       : self.source_state_id,
             "access_path"           : json.dumps(self.access_path, default=lambda x: x.to_dict()),
@@ -966,6 +966,89 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         copied.new_index_to_old_index = self.new_index_to_old_index.copy()
         return copied
 
+    def cap_state_indexes(self, indexes, limit: int, dedup_state_id: bool = False):
+        if not indexes:
+            return set()
+        if not dedup_state_id and len(indexes) <= limit:
+            if any(isinstance(x, numpy.integer) for x in indexes):
+                return {int(x) if isinstance(x, numpy.integer) else x for x in indexes}
+            return indexes
+
+        space = self.space
+        space_len = len(space)
+        best_by_sid = {}
+        int_elems = []
+        other_elems = []
+        for raw_idx in indexes:
+            if isinstance(raw_idx, (int, numpy.integer)):
+                idx = int(raw_idx)
+                state = space[idx] if 0 <= idx < space_len else None
+                if dedup_state_id and isinstance(state, State) and state.state_id != -1:
+                    prev = best_by_sid.get(state.state_id)
+                    if prev is None or idx > prev:
+                        best_by_sid[state.state_id] = idx
+                else:
+                    int_elems.append(idx)
+            else:
+                other_elems.append(raw_idx)
+
+        if dedup_state_id:
+            int_elems.extend(best_by_sid.values())
+            if len(int_elems) + len(other_elems) <= limit:
+                return set(int_elems) | set(other_elems)
+
+        decl_elems = []
+        regular_elems = []
+        for idx in sorted(int_elems, reverse=True):
+            state = space[idx] if 0 <= idx < space_len else None
+            if isinstance(state, State) and state.data_type in (LIAN_INTERNAL.METHOD_DECL, LIAN_INTERNAL.CLASS_DECL):
+                decl_elems.append(idx)
+            else:
+                regular_elems.append(idx)
+
+        kept = decl_elems[:limit]
+        for tail in (regular_elems, other_elems):
+            if len(kept) < limit and tail:
+                kept.extend(tail[: limit - len(kept)])
+        return set(kept)
+
+    def copy_shifted_into(self, target_space, baseline_index: int):
+        shift = baseline_index
+        def _shift_set(s):
+            if not s:
+                return set()
+            return {i if i == -1 else i + shift for i in s} if shift else set(s)
+
+        for item in self.space:
+            if isinstance(item, Symbol):
+                target_space.add(Symbol(
+                    stmt_id=item.stmt_id,
+                    name=item.name,
+                    default_data_type=item.default_data_type,
+                    states=_shift_set(item.states),
+                    symbol_or_state=item.symbol_or_state,
+                    symbol_id=item.symbol_id,
+                    source_unit_id=item.source_unit_id,
+                ))
+            elif isinstance(item, State):
+                target_space.add(State(
+                    stmt_id=item.stmt_id,
+                    state_id=item.state_id,
+                    symbol_or_state=item.symbol_or_state,
+                    state_type=item.state_type,
+                    data_type=item.data_type,
+                    value=item.value,
+                    fields={k: _shift_set(v) for k, v in item.fields.items()},
+                    array=[_shift_set(v) for v in item.array],
+                    tangping_elements=_shift_set(item.tangping_elements),
+                    tangping_flag=item.tangping_flag,
+                    source_symbol_id=item.source_symbol_id,
+                    source_state_id=item.source_state_id,
+                    access_path=item.access_path.copy(),
+                ))
+            elif not util.is_empty(item):
+                target_space.add(item.copy())
+
     def __repr__(self):
         return str(self.to_dict(0))
 
@@ -1079,6 +1162,117 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         space.new_index_to_old_index = new_index_to_old_index
         return space
 
+    def compact_duplicate_state_ids(self):
+        state_id_to_indexes = {}
+        has_duplicates = False
+        for idx, item in enumerate(self.space):
+            if isinstance(item, State) and item.state_id != -1:
+                group = state_id_to_indexes.get(item.state_id)
+                if group is None:
+                    state_id_to_indexes[item.state_id] = [idx]
+                else:
+                    group.append(idx)
+                    has_duplicates = True
+
+        if not has_duplicates:
+            return self
+
+        new_space = []
+        compact_to_dedup = {}
+        handled_state_ids = set()
+
+        for idx, item in enumerate(self.space):
+            if not isinstance(item, State) or item.state_id == -1:
+                new_idx = len(new_space)
+                new_space.append(item)
+                compact_to_dedup[idx] = new_idx
+                continue
+
+            state_id = item.state_id
+            if state_id in handled_state_ids:
+                continue
+            handled_state_ids.add(state_id)
+
+            group = state_id_to_indexes[state_id]
+            new_idx = len(new_space)
+            if len(group) == 1:
+                new_space.append(item)
+                compact_to_dedup[idx] = new_idx
+                continue
+
+            merged = item.copy()
+            merged_array = []
+            merged_fields = {}
+            merged_tangping_elements = set()
+            merged_tangping_flag = False
+            for g_idx in group:
+                g_state = self.space[g_idx]
+                for arr_pos, arr_set in enumerate(g_state.array):
+                    util.add_to_list_with_default_set(merged_array, arr_pos, arr_set)
+                for field_name, field_set in g_state.fields.items():
+                    util.add_to_dict_with_default_set(merged_fields, field_name, field_set)
+                merged_tangping_flag |= g_state.tangping_flag
+                merged_tangping_elements.update(g_state.tangping_elements)
+                compact_to_dedup[g_idx] = new_idx
+
+            if merged_tangping_flag:
+                for arr_set in merged_array:
+                    merged_tangping_elements.update(arr_set)
+                for field_set in merged_fields.values():
+                    merged_tangping_elements.update(field_set)
+                merged.array = []
+                merged.fields = {}
+            else:
+                merged.array = merged_array
+                merged.fields = merged_fields
+            merged.tangping_flag = merged_tangping_flag
+            merged.tangping_elements = merged_tangping_elements
+            new_space.append(merged)
+
+        def _remap(indexes):
+            if isinstance(indexes, set):
+                return {compact_to_dedup[i] for i in indexes if i in compact_to_dedup}
+            if isinstance(indexes, list):
+                return [compact_to_dedup[i] for i in indexes if i in compact_to_dedup]
+            if isinstance(indexes, (int, numpy.integer)):
+                return compact_to_dedup.get(indexes, indexes)
+            return indexes
+
+        self.space = new_space
+        for element in new_space:
+            if isinstance(element, State):
+                element.tangping_elements = self.cap_state_indexes(
+                    _remap(element.tangping_elements), config.MAX_TANGPING_ELEMENTS
+                )
+                for field_name in list(element.fields.keys()):
+                    element.fields[field_name] = self.cap_state_indexes(
+                        _remap(element.fields[field_name]), config.MAX_FIELD_STATES
+                    )
+                element.array = [
+                    self.cap_state_indexes(_remap(idx_group), config.MAX_FIELD_STATES)
+                    for idx_group in element.array
+                ]
+            elif isinstance(element, Symbol):
+                element.states = _remap(element.states)
+
+        if self.old_index_to_new_index:
+            self.old_index_to_new_index = {
+                old_i: compact_to_dedup[c_i]
+                for old_i, c_i in self.old_index_to_new_index.items()
+                if c_i in compact_to_dedup
+            }
+        else:
+            self.old_index_to_new_index = compact_to_dedup
+
+        new_index_to_old_index = {}
+        for old_i, new_i in self.old_index_to_new_index.items():
+            if new_i not in new_index_to_old_index:
+                new_index_to_old_index[new_i] = old_i
+        self.new_index_to_old_index = new_index_to_old_index
+
+        self.rescan()
+        return self
+
     def append_space_copy(self, another):
         baseline_index = len(self.space)
         old_index_to_new_index = {
@@ -1129,14 +1323,18 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         another.old_index_to_new_index = old_index_to_new_index
         another.new_index_to_old_index = new_index_to_old_index
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class StateDefNode:
     index: int = -1
     state_id: int = -1
     stmt_id: int = -1
+    _hash: int = dataclasses.field(init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        self._hash = hash((self.index, self.state_id, self.stmt_id))
 
     def __hash__(self) -> int:
-        return hash((self.index, self.state_id, self.stmt_id))
+        return self._hash
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, StateDefNode) and self.state_id == other.state_id and self.index == other.index and self.stmt_id == other.stmt_id
@@ -1157,14 +1355,18 @@ class StateDefNode:
             "stmt_id": int(self.stmt_id)
         }
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class SymbolDefNode:
     index: int = -1
     symbol_id: int = -1
     stmt_id: int = -1
+    _hash: int = dataclasses.field(init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        self._hash = hash((self.index, self.symbol_id, self.stmt_id))
 
     def __hash__(self) -> int:
-        return hash((self.index, self.symbol_id, self.stmt_id))
+        return self._hash
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, SymbolDefNode) and self.index == other.index and self.symbol_id == other.symbol_id and self.stmt_id == other.stmt_id
@@ -1286,17 +1488,15 @@ class StateFlowGraph(SymbolGraph):
     def add_edge(self, src_node, dst_node, weight = None):
         if util.is_empty(dst_node):
             return
-        
+
         if isinstance(src_node, list):
             for node in src_node:
                 if util.is_empty(node):
                     continue
                 self._add_one_edge(node, dst_node, weight)
-
         else:
             if util.is_empty(src_node):
                 return
-        
             self._add_one_edge(src_node, dst_node, weight)
 
 @dataclasses.dataclass
@@ -1347,8 +1547,10 @@ class SFGNode:
             # if config.COMPLETE_SFG_DUMP_FLAG:
             self.operation = readable_gir.get_gir_str(stmt)
 
+        self._hash = hash((self.node_type, self.def_stmt_id, self.index, self.node_id, self.context_id))
+
     def __hash__(self) -> int:
-        return hash((self.node_type, self.def_stmt_id, self.index, self.node_id, self.context_id))
+        return self._hash
 
     def __eq__(self, other) -> bool:
         return (
@@ -1550,13 +1752,19 @@ class BitVectorManager:
         return bit_vector
 
     def kill_bit_ids(self, bit_vector, id_list):
-
+        if not bit_vector or not id_list:
+            return bit_vector
+        if isinstance(bit_vector, set) and isinstance(id_list, (set, frozenset)):
+            if len(bit_vector) < len(id_list):
+                bit_vector.difference_update(bit_vector & id_list)
+            else:
+                bit_vector.difference_update(id_list)
+            return bit_vector
         for bit_id in id_list:
             if not isinstance(bit_id, (SymbolDefNode, StateDefNode)):
                 raise ValueError(f"bit_id {bit_id} is not a SymbolDefNode or StateDefNode")
-            
-            if bit_id in bit_vector:
-                bit_vector.discard(bit_id)
+
+            bit_vector.discard(bit_id)
         return bit_vector
 
     def gen_bit_ids(self, bit_vector, id_list):
@@ -2063,6 +2271,10 @@ class ComputeFrame(MetaComputeFrame):
         self.content_already_analyzed = {}
         self.key_dynamic_content = {}
         self.all_local_symbol_ids = set()
+        self.dead_temp_symbols_after_stmt = {}
+        self.dead_temp_state_owners_after_stmt = {}
+        self.tracked_dead_temp_owners = set()
+        self.temp_owner_to_state_ids = {}
         self.used_external_symbol_id_to_state_id_set = {}
         self.initial_state_to_external_symbol = {}
         self.external_symbol_id_to_initial_state_index = {}

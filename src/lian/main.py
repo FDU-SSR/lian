@@ -162,6 +162,7 @@ class Lian:
         analyzed_method_list = []
         if self.options.enable_p2:
             analyzed_method_list = P2PrelimSemanticAnalysis(self).run().analyzed_method_list
+            self.loader.release_p1_and_p2_write_only_caches()
         P3GlobalSemanticAnalysis(self, analyzed_method_list).run()
         self.loader.export()
         return self

@@ -1055,7 +1055,7 @@ class Parser(common_parser.Parser):
                     if self.is_comment(stmt):
                         continue
 
-                    shadow_expr = self.parse(body, new_body)
+                    shadow_expr = self.parse(stmt, new_body)
                     if stmt == body.named_children[-1]:
                         new_body.append({"return": {"target": shadow_expr}})
             else:

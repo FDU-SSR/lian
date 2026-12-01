@@ -779,7 +779,7 @@ class Parser(common_parser.Parser):
                 if self.is_comment(stmt):
                     continue
 
-                shadow_expr = self.parse(body, new_body)
+                shadow_expr = self.parse(stmt, new_body)
                 if stmt == body.named_children[-1]:
                     new_body.append({"return": {"target": shadow_expr}})
 
@@ -1062,6 +1062,9 @@ class Parser(common_parser.Parser):
             index = 0
             for item in node.named_children:
                 if self.is_comment(item):
+                    continue
+                if index >= config.MAX_ARRAY_LEN and self.is_pure_literal_initializer_node(item):
+                    index += 1
                     continue
 
                 source = self.parse(item, statements)

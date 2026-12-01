@@ -19,6 +19,7 @@ from lian.util.data_model import DataModel
 from lian.config import schema
 from lian.util import util
 from lian.util import readable_gir
+from lian.util.gir_block import GIRBlockViewer
 from lian.config import config
 from lian.taint.rule_manager import RuleManager, Rule
 from lian.config.constants import (
@@ -224,12 +225,22 @@ class GeneralLoader:
         save: save the item to the living bundle
         export: export the items in the living bundle to the storage
     """
-    def __init__(self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity):
+    def __init__(
+        self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity,
+        cache_on_export=True, max_rows=None, max_bytes=None,
+        decoded_cache_capacity=0, decoded_max_size=None, copy_on_hit=False,
+    ):
         # use this to find the path of the corresponding bundle
         self.options = options
         self.item_schema = item_schema
         self.bundle_path_summary = bundle_path_summary
         self.loader_indexing_path = f"{self.bundle_path_summary}.{config.LOADER_INDEXING_PATH}"
+        self.cache_on_export = cache_on_export
+        self.max_rows = max_rows if max_rows is not None else config.MAX_ROWS
+        self.max_bytes = max_bytes
+        self.decoded_cache = util.LRUCache(decoded_cache_capacity) if decoded_cache_capacity > 0 else None
+        self.decoded_max_size = decoded_max_size
+        self.copy_on_hit = copy_on_hit
 
         # caching cfg of method_a/symbol_graph of method_b/
         self.item_cache = util.LRUCache(item_cache_capacity)
@@ -238,8 +249,13 @@ class GeneralLoader:
         # active bundle of item1, item2 ...
         self.active_bundle = {}
         self.active_bundle_length = 0
+        self.active_bundle_bytes = 0
+        self.active_item_bytes = {}
         self.item_id_to_bundle_id = {}
         self.bundle_count = 0
+
+    def estimate_flattened_bytes(self, flattened_item) -> int:
+        return 0
 
     def query_flattened_item_when_loading(self, item_id, bundle_data):
         return None
@@ -306,16 +322,26 @@ class GeneralLoader:
         self.item_cache.put(_id, item_df)
         return item_df 
     
-    def get_item_by_id(self, _id):        
+    def get_item_by_id(self, _id):
+        if self.decoded_cache is not None and self.decoded_cache.contain(_id):
+            cached = self.decoded_cache.get(_id)
+            return cached.copy() if (self.copy_on_hit and cached is not None) else cached
+
         item_df = self.get_raw_item_by_id(_id)
         if item_df is None:
-            return None
-        if not isinstance(item_df, DataModel):
-            if util.is_empty(item_df):
-                item_df = DataModel([])
-            else:
-                return item_df
-        return self.unflatten_item_dataframe_when_loading(_id, item_df)
+            result = None
+        elif isinstance(item_df, DataModel):
+            result = self.unflatten_item_dataframe_when_loading(_id, item_df)
+        elif util.is_empty(item_df):
+            result = self.unflatten_item_dataframe_when_loading(_id, DataModel([]))
+        else:
+            result = item_df
+
+        if self.decoded_cache is not None and (
+            self.decoded_max_size is None or result is None or len(result) <= self.decoded_max_size
+        ):
+            self.decoded_cache.put(_id, result)
+        return result.copy() if (self.copy_on_hit and result is not None) else result
 
     def get_all(self):
         all_results = {}
@@ -325,12 +351,16 @@ class GeneralLoader:
 
     def remove_unit_id(self, _id):
         self.item_cache.remove(_id)
+        if self.decoded_cache is not None:
+            self.decoded_cache.remove(_id)
         if _id in self.item_id_to_bundle_id:
             bundle_id = self.item_id_to_bundle_id[_id]
             del self.item_id_to_bundle_id[_id]
 
             if bundle_id == -1:
                 # in active bundle
+                self.active_bundle_length -= len(self.active_bundle[_id].flattened_item)
+                self.active_bundle_bytes -= self.active_item_bytes.pop(_id, 0)
                 del self.active_bundle[_id]
             else:
                 # in storage
@@ -342,11 +372,23 @@ class GeneralLoader:
 
     def save(self, _id, item_content):
         flattened_item = self.flatten_item_when_saving(_id, item_content)
-        #self.item_cache.put(_id, flattened_item)
+        self.item_cache.remove(_id)
+        if self.decoded_cache is not None:
+            self.decoded_cache.remove(_id)
+        if _id in self.active_bundle:
+            self.active_bundle_length -= len(self.active_bundle[_id].flattened_item)
+            self.active_bundle_bytes -= self.active_item_bytes.pop(_id, 0)
         self.active_bundle[_id] = ActiveItem(flattened_item = flattened_item, data_model = None)
         self.item_id_to_bundle_id[_id] = -1
         self.active_bundle_length += len(flattened_item)
-        if self.active_bundle_length > config.MAX_ROWS:
+        if self.max_bytes is not None:
+            item_bytes = self.estimate_flattened_bytes(flattened_item)
+            self.active_item_bytes[_id] = item_bytes
+            self.active_bundle_bytes += item_bytes
+        if (
+            self.active_bundle_length > self.max_rows
+            or (self.max_bytes is not None and self.active_bundle_bytes >= self.max_bytes)
+        ):
             self.export()
         return item_content
 
@@ -359,13 +401,16 @@ class GeneralLoader:
             if saved is None or not os.path.exists(bundle_path):
                 return
 
-            self.bundle_cache.put(new_bundle_id, bundle_df)
+            if self.cache_on_export:
+                self.bundle_cache.put(new_bundle_id, bundle_df)
             for item_id, bundle_id in self.item_id_to_bundle_id.items():
                 if bundle_id == -1:
                     self.item_id_to_bundle_id[item_id] = new_bundle_id
 
             self.active_bundle = {}
             self.active_bundle_length = 0
+            self.active_bundle_bytes = 0
+            self.active_item_bytes = {}
 
         #self.item_cache.clean()
 
@@ -1088,37 +1133,40 @@ class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
         return bit_vector_manager.to_dict(method_id)
 
 class StmtStatusLoader(MethodLevelAnalysisResultLoader):
+    def estimate_flattened_bytes(self, flattened_item) -> int:
+        if not flattened_item:
+            return 0
+        total = 0
+        for row in flattened_item:
+            total += (
+                len(row["in_symbol_bits"])
+                + len(row["out_symbol_bits"])
+                + len(row["in_state_bits"])
+                + len(row["out_state_bits"])
+            )
+        return total
+
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
         stmt_to_status = {}
+        sym_node_cache, state_node_cache = {}, {}
+        sym_bits_str_cache, state_bits_str_cache = {}, {}
+
+        def _parse_def_bits(raw_str, cls, id_key, str_cache, node_cache):
+            cached = str_cache.get(raw_str)
+            if cached is None:
+                nodes = []
+                for item in json.loads(raw_str):
+                    key = (int(item["index"]), int(item[id_key]), int(item["stmt_id"]))
+                    node = node_cache.get(key)
+                    if node is None:
+                        node = cls(key[0], key[1], key[2])
+                        node_cache[key] = node
+                    nodes.append(node)
+                cached = tuple(nodes)
+                str_cache[raw_str] = cached
+            return set(cached)
+
         for row in flattened_item:
-            in_symbol_bits_list = json.loads(row.in_symbol_bits)
-            new_in_symbol_bits_list = []
-            for item in in_symbol_bits_list:
-                new_in_symbol_bits_list.append(
-                    SymbolDefNode(index = item["index"], symbol_id = item["symbol_id"], stmt_id = item["stmt_id"])
-                )
-
-            out_symbol_bits_list = json.loads(row.out_symbol_bits)
-            new_out_symbol_bits_list = []
-            for item in out_symbol_bits_list:
-                new_out_symbol_bits_list.append(
-                    SymbolDefNode(index = item["index"], symbol_id = item["symbol_id"], stmt_id = item["stmt_id"])
-                )
-
-            in_state_bits_list = json.loads(row.in_state_bits)
-            new_in_state_bits_list = []
-            for item in in_state_bits_list:
-                new_in_state_bits_list.append(
-                    StateDefNode(index = item["index"], state_id = item["state_id"], stmt_id = item["stmt_id"])
-                )
-
-            out_state_bits_list = json.loads(row.out_state_bits)
-            new_out_state_bits_list = []
-            for item in out_state_bits_list:
-                new_out_state_bits_list.append(
-                    StateDefNode(index = item["index"], state_id = item["state_id"], stmt_id = item["stmt_id"])
-                )
-
             stmt_to_status[row.stmt_id] = \
                 StmtStatus(
                     stmt_id = int(row.stmt_id),
@@ -1126,20 +1174,71 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
                     used_symbols = json.loads(row.used_symbols),
                     implicitly_defined_symbols = json.loads(row.implicitly_defined_symbols),
                     implicitly_used_symbols = json.loads(row.implicitly_used_symbols),
-                    in_symbol_bits = set(new_in_symbol_bits_list),
-                    out_symbol_bits = set(new_out_symbol_bits_list),
+                    in_symbol_bits = _parse_def_bits(row.in_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
+                    out_symbol_bits = _parse_def_bits(row.out_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
                     defined_states = set(json.loads(row.defined_states)),
-                    in_state_bits = set(new_in_state_bits_list),
-                    out_state_bits = set(new_out_state_bits_list),
+                    in_state_bits = _parse_def_bits(row.in_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
+                    out_state_bits = _parse_def_bits(row.out_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
                     field_name = row.field,
                 )
         return stmt_to_status
 
     def flatten_item_when_saving(self, method_id, stmt_to_status: dict[int, StmtStatus]):
+        sym_node_str, state_node_str = {}, {}
+        sym_bits_cache, state_bits_cache = {}, {}
+        # Hold references to cached bit sets for the duration of the loop so
+        # Python cannot recycle id(bit_set) while iterating.
+        kept_sets = []
+
+        def _dump_int_seq(seq):
+            if not seq:
+                return "[]"
+            parts = []
+            for x in seq:
+                if isinstance(x, (int, numpy.integer)):
+                    parts.append(str(int(x)))
+                else:
+                    return json.dumps(list(seq) if isinstance(seq, set) else seq)
+            return "[" + ", ".join(parts) + "]"
+
+        def _dump_def_bits(bit_set, cls, id_key, node_cache, bits_cache):
+            if not bit_set:
+                return "[]"
+            sid = id(bit_set)
+            cached = bits_cache.get(sid)
+            if cached is not None:
+                return cached
+            parts = []
+            for b in bit_set:
+                s = node_cache.get(b)
+                if s is None:
+                    if isinstance(b, cls):
+                        s = f'{{"index": {int(b.index)}, "{id_key}": {int(getattr(b, id_key))}, "stmt_id": {int(b.stmt_id)}}}'
+                    else:
+                        s = json.dumps(b.to_simple_dict())
+                    node_cache[b] = s
+                parts.append(s)
+            res = "[" + ", ".join(parts) + "]"
+            kept_sets.append(bit_set)
+            bits_cache[sid] = res
+            return res
+
         all_status = []
         for _, status in stmt_to_status.items():
-            record = status.to_dict(method_id)
-            all_status.append(record)
+            all_status.append({
+                "method_id"                 : method_id,
+                "stmt_id"                   : status.stmt_id,
+                "defined_symbol"            : status.defined_symbol,
+                "used_symbols"              : _dump_int_seq(status.used_symbols),
+                "implicitly_defined_symbols": _dump_int_seq(status.implicitly_defined_symbols),
+                "implicitly_used_symbols"   : _dump_int_seq(status.implicitly_used_symbols),
+                "in_symbol_bits"            : _dump_def_bits(status.in_symbol_bits, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache),
+                "out_symbol_bits"           : _dump_def_bits(status.out_symbol_bits, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache),
+                "defined_states"            : _dump_int_seq(status.defined_states),
+                "in_state_bits"             : _dump_def_bits(status.in_state_bits, StateDefNode, "state_id", state_node_str, state_bits_cache),
+                "out_state_bits"            : _dump_def_bits(status.out_state_bits, StateDefNode, "state_id", state_node_str, state_bits_cache),
+                "field"                     : status.field_name,
+            })
         return all_status
 
 class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
@@ -1153,7 +1252,7 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                     source_unit_id = row.source_unit_id,
                     name = row.name,
                     default_data_type = row.default_data_type,
-                    states = set(row.states),
+                    states = {int(s) for s in row.states},
                     symbol_or_state = row.symbol_or_state
                 )
             else:
@@ -1190,10 +1289,34 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
     def flatten_item_when_saving(self, _id, symbol_state_space: SymbolStateSpace):
         return symbol_state_space.to_dict(_id)
 
+    def estimate_flattened_bytes(self, flattened_item) -> int:
+        if not flattened_item:
+            return 0
+        total = 0
+        for row in flattened_item:
+            total += 256
+            if isinstance(row, dict):
+                for col in ("fields", "array", "tangping_elements", "access_path", "value"):
+                    val = row.get(col)
+                    if isinstance(val, str):
+                        total += len(val)
+                states = row.get("states")
+                if states:
+                    total += len(states) * 8
+        return total
+
 # TODO: convert to memory
 class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
-    def __init__(self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity):
-        super().__init__(options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity)
+    def __init__(self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity, cache_on_export=True, max_rows=None):
+        super().__init__(
+            options,
+            item_schema,
+            bundle_path_summary,
+            item_cache_capacity,
+            bundle_cache_capacity,
+            cache_on_export=cache_on_export,
+            max_rows=max_rows,
+        )
         self.decoded_item_cache = util.LRUCache(item_cache_capacity)
 
     @staticmethod
@@ -2130,13 +2253,25 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
 
     def flatten_item_when_saving(self, method_id, state_flow_graph: nx.DiGraph):
         edges = []
-        all_edges = state_flow_graph.edges(data='weight', default=None)
-        for src_node, dst_node, edge in all_edges:
+        node_cache, edge_cache = {}, {}
+
+        def _node_str(node):
+            nid = id(node)
+            s = node_cache.get(nid)
+            if s is None:
+                s = self._serialize_node(node)
+                node_cache[nid] = s
+            return s
+
+        for src_node, dst_node, edge in state_flow_graph.edges(data='weight', default=None):
+            edge_s = edge_cache.get(edge)
+            if edge_s is None:
+                edge_s = edge_cache[edge] = self._serialize_edge(edge)
             edges.append({
                 "method_id": method_id,
-                "source_node": self._serialize_node(src_node),
-                "edge": self._serialize_edge(edge),
-                "dest_node": self._serialize_node(dst_node),
+                "source_node": _node_str(src_node),
+                "edge": edge_s,
+                "dest_node": _node_str(dst_node),
             })
         return edges
 
@@ -2184,7 +2319,8 @@ class Loader:
             schema.control_flow_graph_schema,
             os.path.join(self.semantic_p1_path, config.CFG_BUNDLE_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P1_BUNDLE_CACHE_CAPACITY,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
         )
 
         self._scope_hierarchy_loader = ScopeHierarchyLoader(
@@ -2331,7 +2467,7 @@ class Loader:
             [],
             os.path.join(self.semantic_p1_path, config.SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P1),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P1_BUNDLE_CACHE_CAPACITY
         )
 
         self._symbol_bit_vector_manager_p2_loader = BitVectorManagerLoader(
@@ -2340,7 +2476,9 @@ class Loader:
             [],
             os.path.join(self.semantic_p2_path, config.SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P2),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY,
+            cache_on_export=False,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
         )
 
         self._class_id_to_members_loader = ClassIDToMembersLoader(
@@ -2348,7 +2486,7 @@ class Loader:
             [],
             os.path.join(self.semantic_p2_path, config.CLASS_ID_TO_MEMBERS_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY
         )
 
         self._stmt_id_to_scope_id_loader = StmtIDToScopeIDLoader(
@@ -2361,7 +2499,8 @@ class Loader:
             [],
             os.path.join(self.semantic_p3_path, config.SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P3),
             config.MIN_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.MIN_CACHE_CAPACITY,
+            cache_on_export=False
         )
 
         self._state_bit_vector_manager_p2_loader = BitVectorManagerLoader(
@@ -2370,7 +2509,9 @@ class Loader:
             [],
             os.path.join(self.semantic_p2_path, config.STATE_BIT_VECTOR_MANAGER_BUNDLE_PATH_P2),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY,
+            cache_on_export=False,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
         )
 
         self._state_bit_vector_manager_p3_loader = BitVectorManagerLoader(
@@ -2379,7 +2520,8 @@ class Loader:
             [],
             os.path.join(self.semantic_p3_path, config.STATE_BIT_VECTOR_MANAGER_BUNDLE_PATH_P3),
             config.MIN_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.MIN_CACHE_CAPACITY,
+            cache_on_export=False
         )
 
         self._stmt_status_p1_loader = StmtStatusLoader(
@@ -2388,7 +2530,10 @@ class Loader:
             [],
             os.path.join(self.semantic_p1_path, config.STMT_STATUS_BUNDLE_PATH_P1),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P1_BUNDLE_CACHE_CAPACITY,
+            cache_on_export=False,
+            max_rows=config.STMT_STATUS_MAX_ROWS,
+            max_bytes=config.STMT_STATUS_MAX_BYTES
         )
 
         self._stmt_status_p2_loader = StmtStatusLoader(
@@ -2397,7 +2542,12 @@ class Loader:
             [],
             os.path.join(self.semantic_p2_path, config.STMT_STATUS_BUNDLE_PATH_P2),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.STMT_STATUS_BUNDLE_CACHE_CAPACITY,
+            cache_on_export=False,
+            max_rows=config.STMT_STATUS_MAX_ROWS,
+            max_bytes=config.STMT_STATUS_MAX_BYTES,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            decoded_max_size=config.P2_DECODED_STMT_STATUS_MAX_STMTS,
         )
 
         self._stmt_status_p3_loader = StmtStatusLoader(
@@ -2406,7 +2556,10 @@ class Loader:
             [],
             os.path.join(self.semantic_p3_path, config.STMT_STATUS_BUNDLE_PATH_P3),
             config.MIN_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.MIN_CACHE_CAPACITY,
+            cache_on_export=False,
+            max_rows=config.STMT_STATUS_MAX_ROWS,
+            max_bytes=config.STMT_STATUS_MAX_BYTES
         )
 
         self._symbol_state_space_p1_loader = SymbolStateSpaceLoader(
@@ -2415,7 +2568,10 @@ class Loader:
             [],
             os.path.join(self.semantic_p1_path, config.SYMBOL_STATE_SPACE_BUNDLE_PATH_P1),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P1_BUNDLE_CACHE_CAPACITY,
+            cache_on_export=False,
+            max_rows=config.S2SPACE_MAX_ROWS,
+            max_bytes=config.S2SPACE_MAX_BYTES
         )
 
         self._symbol_state_space_p2_loader = SymbolStateSpaceLoader(
@@ -2424,7 +2580,12 @@ class Loader:
             [],
             os.path.join(self.semantic_p2_path, config.SYMBOL_STATE_SPACE_BUNDLE_PATH_P2),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY,
+            cache_on_export=False,
+            max_rows=config.S2SPACE_MAX_ROWS,
+            max_bytes=config.S2SPACE_MAX_BYTES,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            decoded_max_size=config.P2_DECODED_SPACE_MAX_ITEMS,
         )
 
         self._symbol_state_space_summary_p2_loader = SymbolStateSpaceLoader(
@@ -2433,7 +2594,11 @@ class Loader:
             [],
             os.path.join(self.semantic_p2_path, config.SYMBOL_STATE_SPACE_SUMMARY_BUNDLE_PATH_P2),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY,
+            max_rows=config.S2SPACE_MAX_ROWS,
+            max_bytes=config.S2SPACE_MAX_BYTES,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            copy_on_hit=True,
         )
 
         self._symbol_state_space_p3_loader = SymbolStateSpaceLoader(
@@ -2442,7 +2607,10 @@ class Loader:
             [],
             os.path.join(self.semantic_p3_path, config.SYMBOL_STATE_SPACE_BUNDLE_PATH_P3),
             config.MIN_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.MIN_CACHE_CAPACITY,
+            cache_on_export=False,
+            max_rows=config.S2SPACE_MAX_ROWS,
+            max_bytes=config.S2SPACE_MAX_BYTES
         )
 
         self._symbol_state_space_summary_p3_loader = SymbolStateSpaceLoader(
@@ -2451,7 +2619,10 @@ class Loader:
             [],
             os.path.join(self.semantic_p3_path, config.SYMBOL_STATE_SPACE_SUMMARY_BUNDLE_PATH_P3),
             config.MIN_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.MIN_CACHE_CAPACITY,
+            cache_on_export=False,
+            max_rows=config.S2SPACE_MAX_ROWS,
+            max_bytes=config.S2SPACE_MAX_BYTES
         )
 
         self._method_internal_callees_loader = MethodInternalCalleesLoader(
@@ -2487,7 +2658,7 @@ class Loader:
             [],
             os.path.join(self.semantic_p1_path, config.DEFINED_SYMBOLS_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P1_BUNDLE_CACHE_CAPACITY
         )
 
         self._defined_symbols_p2_loader = MethodSymbolToDefinedLoader(
@@ -2495,7 +2666,9 @@ class Loader:
             [],
             os.path.join(self.semantic_p2_path, config.DEFINED_SYMBOLS_PATH_P2),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY,
+            cache_on_export=False,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
         )
 
         self._defined_symbols_p3_loader = MethodSymbolToDefinedLoader(
@@ -2503,7 +2676,8 @@ class Loader:
             [],
             os.path.join(self.semantic_p3_path, config.DEFINED_SYMBOLS_PATH_P3),
             config.MIN_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.MIN_CACHE_CAPACITY,
+            cache_on_export=False
         )
 
         self._defined_states_p1_loader = MethodStateToDefinedLoader(
@@ -2511,7 +2685,7 @@ class Loader:
             [],
             os.path.join(self.semantic_p1_path, config.DEFINED_STATES_PATH_P1),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P1_BUNDLE_CACHE_CAPACITY
         )
 
         self._defined_states_p2_loader = MethodStateToDefinedLoader(
@@ -2519,7 +2693,9 @@ class Loader:
             [],
             os.path.join(self.semantic_p2_path, config.DEFINED_STATES_PATH_P2),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY,
+            cache_on_export=False,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
         )
 
         self._used_symbols_loader = MethodSymbolToUsedLoader(
@@ -2527,7 +2703,7 @@ class Loader:
             [],
             os.path.join(self.semantic_p1_path, config.USED_SYMBOLS_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P1_BUNDLE_CACHE_CAPACITY
         )
 
         self._grouped_methods_loader: GroupedMethodsLoader = GroupedMethodsLoader(
@@ -2539,15 +2715,19 @@ class Loader:
             schema.symbol_graph_schema_p2,
             os.path.join(self.semantic_p2_path, config.SYMBOL_GRAPH_BUNDLE_PATH_P2),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY,
+            cache_on_export=False,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            copy_on_hit=True,
         )
 
         self._symbol_graph_p3_loader: SymbolGraphLoader = SymbolGraphLoader(
             options,
             schema.symbol_graph_schema_p2,
             os.path.join(self.semantic_p3_path, config.SYMBOL_GRAPH_BUNDLE_PATH_P3),
-            config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.MIN_CACHE_CAPACITY,
+            config.MIN_CACHE_CAPACITY,
+            cache_on_export=False
         )
 
         self._state_flow_graph_p2_loader: StateFlowGraphLoader = StateFlowGraphLoader(
@@ -2555,7 +2735,9 @@ class Loader:
             schema.state_flow_graph_schema_p2,
             os.path.join(self.semantic_p2_path, config.SFG_BUNDLE_PATH_P2),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.MIN_CACHE_CAPACITY,
+            cache_on_export=False,
+            max_rows=config.SFG_MAX_ROWS
         )
 
         self._state_flow_graph_p3_loader: StateFlowGraphLoader = StateFlowGraphLoader(
@@ -2563,7 +2745,9 @@ class Loader:
             schema.state_flow_graph_schema_p2,
             os.path.join(self.semantic_p3_path, config.SFG_BUNDLE_PATH_P3),
             config.MIN_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.MIN_CACHE_CAPACITY,
+            cache_on_export=False,
+            max_rows=config.SFG_MAX_ROWS
         )
 
         self._callee_parameter_mapping_p2_loader: CalleeParameterMapping = CalleeParameterMapping(
@@ -2571,7 +2755,8 @@ class Loader:
             [],
             os.path.join(self.semantic_p2_path, config.CALLEE_PARAMETER_MAPPING_BUNDLE_PATH_P2),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY,
+            cache_on_export=False
         )
 
         self._callee_parameter_mapping_p3_loader: CalleeParameterMapping = CalleeParameterMapping(
@@ -2579,7 +2764,7 @@ class Loader:
             [],
             os.path.join(self.semantic_p2_path, config.CALLEE_PARAMETER_MAPPING_BUNDLE_PATH_P3),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY
         )
 
         self.method_header_cache = util.LRUCache(config.METHOD_HEADER_CACHE_CAPABILITY)
@@ -2587,6 +2772,7 @@ class Loader:
             config.METHOD_HEADER_CACHE_CAPABILITY
         )
         self.method_body_cache = util.LRUCache(config.METHOD_BODY_CACHE_CAPABILITY)
+        self._method_gir_viewer_cache = util.LRUCache(config.P2_DECODED_CACHE_CAPACITY)
         self.stmt_scope_cache = util.LRUCache(config.STMT_SCOPE_CACHE_CAPABILITY)
 
         self._all_loaders = self.init_loading()
@@ -2677,6 +2863,14 @@ class Loader:
         method_body = self._load_method_body_by_header(method_id, method_decl_stmt)
         return (method_decl_stmt, method_parameters, method_body)
 
+    def get_method_gir_viewer(self, method_id):
+        if self._method_gir_viewer_cache.contain(method_id):
+            return self._method_gir_viewer_cache.get(method_id)
+        _, parameter_decls, method_body = self.get_splitted_method_gir(method_id)
+        viewer = GIRBlockViewer.from_parts(parameter_decls, method_body)
+        self._method_gir_viewer_cache.put(method_id, viewer)
+        return viewer
+
     def _get_whole_method_gir(self, method_id):
         if method_id <= 0:
             return None
@@ -2713,6 +2907,7 @@ class Loader:
 
         self.save_max_gir_id(start_stmt_id + len(new_method_gir))
         self._gir_loader.save(unit_id, unit_gir_to_dict)
+        self._method_gir_viewer_cache.clean()
 
         return start_stmt_id
 
@@ -3137,6 +3332,32 @@ class Loader:
         return self._symbol_state_space_p2_loader.save(method_id, state_space)
     def get_symbol_state_space_p2(self, method_id):
         return self._symbol_state_space_p2_loader.get_item_by_id(method_id)
+
+    def release_p1_and_p2_write_only_caches(self):
+        """Flush P1/P2 active bundles to feather storage and drop raw/bundle caches before P3."""
+        for sub_loader in (
+            self._stmt_status_p1_loader,
+            self._symbol_state_space_p1_loader,
+            self._defined_states_p1_loader,
+            self._defined_symbols_p1_loader,
+            self._used_symbols_loader,
+            self._symbol_bit_vector_manager_p1_loader,
+            self._state_flow_graph_p2_loader,
+            self._stmt_status_p2_loader,
+            self._symbol_state_space_p2_loader,
+            self._symbol_state_space_summary_p2_loader,
+            self._defined_states_p2_loader,
+            self._defined_symbols_p2_loader,
+            self._symbol_bit_vector_manager_p2_loader,
+            self._state_bit_vector_manager_p2_loader,
+            self._symbol_graph_p2_loader,
+            self._callee_parameter_mapping_p2_loader,
+        ):
+            sub_loader.export()
+            sub_loader.bundle_cache.clean()
+            sub_loader.item_cache.clean()
+
+        self._symbol_state_space_p1_decoded_cache.clean()
 
     def save_symbol_state_space_summary_p2(self, method_id, summary):
         return self._symbol_state_space_summary_p2_loader.save(method_id, summary)

@@ -114,73 +114,138 @@ class GIRProcessing:
 
         return False
 
-    def flatten_stmt(self, stmt, last_node: dict, dataframe, parent_stmt_id = 0):
+    def _flatten_stmts_iterative(self, stmts, dataframe, parent_stmt_id=0, initial_last_node=None):
         """
-        扁平化处理单个语句：
-        1. 初始化扁平化节点结构
-        2. 处理变量声明的from属性继承
-        3. 递归处理子节点内容
-        4. 构建操作类型到内容 mapping
+        Iterative GIR flattener preserving exact stmt_id assignment order,
+        dataframe append order, block_start/block_end framing, and original_stmt links.
         """
-        if not isinstance(stmt, dict):
-            util.error("[Input format error] The input node should not be a dictionary: " + str(stmt))
-            return
+        last_node = {} if initial_last_node is None else initial_last_node
+        stack = [{
+            "kind": "block",
+            "stmts": stmts,
+            "index": 0,
+            "last_node": last_node,
+            "parent_stmt_id": parent_stmt_id,
+            "block_id": None,
+        }]
 
-        # pprint.pprint(stmt)
+        while stack:
+            frame = stack[-1]
+            if frame["kind"] == "block":
+                idx = frame["index"]
+                block_stmts = frame["stmts"]
+                if idx >= len(block_stmts):
+                    if frame["block_id"] is not None:
+                        dataframe.append({
+                            "operation": "block_end",
+                            "stmt_id": frame["block_id"],
+                            "parent_stmt_id": frame["outer_parent_stmt_id"],
+                        })
+                    stack.pop()
+                    continue
 
-        flattened_node = {}
-        dataframe.append(flattened_node)
+                stmt = block_stmts[idx]
+                frame["index"] = idx + 1
+                if not isinstance(stmt, dict):
+                    util.error("[Input format error] The input node should not be a dictionary: " + str(stmt))
+                    frame["last_node"] = None
+                    continue
 
-        # return flattened_node
+                flattened_node = {}
+                dataframe.append(flattened_node)
+                flattened_node["operation"] = list(stmt.keys())[0]
+                stmt_content = stmt[flattened_node["operation"]]
+                self.init_stmt_id(flattened_node, frame["parent_stmt_id"])
 
-        flattened_node["operation"] = list(stmt.keys())[0]
-        stmt_content = stmt[flattened_node["operation"]]
+                prev_node = frame["last_node"]
+                if (
+                    flattened_node["operation"] in ["assign_stmt", "call_stmt"]
+                    and isinstance(prev_node, dict)
+                    and prev_node.get("operation") == "variable_decl"
+                ):
+                    prev_node["original_stmt"] = flattened_node["stmt_id"]
 
-        self.init_stmt_id(flattened_node, parent_stmt_id)
+                if not isinstance(stmt_content, dict):
+                    frame["last_node"] = None
+                    continue
 
-        if flattened_node["operation"] in ["assign_stmt", "call_stmt"] and "operation" in last_node and last_node["operation"] == "variable_decl":
-            last_node["original_stmt"] = flattened_node["stmt_id"]
+                frame["last_node"] = flattened_node
+                items = list(stmt_content.items())
+                if items:
+                    stack.append({
+                        "kind": "stmt",
+                        "flattened_node": flattened_node,
+                        "items": items,
+                        "index": 0,
+                    })
+                continue
 
-        if not isinstance(stmt_content, dict):
-            return
+            # frame["kind"] == "stmt"
+            items = frame["items"]
+            idx = frame["index"]
+            if idx >= len(items):
+                stack.pop()
+                continue
 
-        for mykey, myvalue in stmt_content.items():
+            mykey, myvalue = items[idx]
+            frame["index"] = idx + 1
+            flattened_node = frame["flattened_node"]
+
             if isinstance(myvalue, list):
-                if not self.is_gir_format(myvalue):
-                    if "body" in mykey and mykey not in OPTIONAL_CLAUSE_BODY_KEYS:
-                        block_id = self.flatten_block(myvalue, flattened_node["stmt_id"], dataframe)
-                        flattened_node[mykey] = block_id
-                        continue
-                    if len(myvalue) == 0:
-                        flattened_node[mykey] = None
-                    else:
-                        flattened_node[mykey] = str(myvalue)
-                else:
-                    block_id = self.flatten_block(myvalue, flattened_node["stmt_id"], dataframe)
+                if self.is_gir_format(myvalue) or ("body" in mykey and mykey not in OPTIONAL_CLAUSE_BODY_KEYS):
+                    block_id = self.assign_id()
+                    dataframe.append({
+                        "operation": "block_start",
+                        "stmt_id": block_id,
+                        "parent_stmt_id": flattened_node["stmt_id"],
+                    })
                     flattened_node[mykey] = block_id
-
+                    stack.append({
+                        "kind": "block",
+                        "stmts": myvalue,
+                        "index": 0,
+                        "last_node": {},
+                        "parent_stmt_id": block_id,
+                        "block_id": block_id,
+                        "outer_parent_stmt_id": flattened_node["stmt_id"],
+                    })
+                elif len(myvalue) == 0:
+                    flattened_node[mykey] = None
+                else:
+                    flattened_node[mykey] = str(myvalue)
             elif isinstance(myvalue, dict):
                 util.error_and_quit("[Input format error] Dictionary is not allowed: " + str(myvalue))
                 continue
             else:
                 flattened_node[mykey] = myvalue
 
-        return flattened_node
+    def flatten_stmt(self, stmt, last_node: dict, dataframe, parent_stmt_id = 0):
+        """
+        扁平化处理单个语句：
+        1. 初始化扁平化节点结构
+        2. 处理变量声明的from属性继承
+        3. 迭代处理子节点内容
+        4. 构建操作类型到内容 mapping
+        """
+        before_len = len(dataframe)
+        self._flatten_stmts_iterative([stmt], dataframe, parent_stmt_id=parent_stmt_id, initial_last_node=last_node)
+        if len(dataframe) > before_len and isinstance(stmt, dict):
+            first = dataframe[before_len]
+            if isinstance(stmt.get(first.get("operation")), dict):
+                return first
+        return None
 
     def flatten_block(self, block, parent_stmt_id, dataframe: list):
         """
         扁平化处理代码块：
         1. 创建块开始节点
-        2. 递归处理所有子节点
+        2. 迭代处理所有子节点
         3. 创建块结束节点
         4. 返回块ID标识
         """
         block_id = self.assign_id()
         dataframe.append({"operation": "block_start", "stmt_id": block_id, "parent_stmt_id": parent_stmt_id})
-        last_node = {}
-        for child in block:
-            last_node = self.flatten_stmt(child, last_node, dataframe, block_id)
-
+        self._flatten_stmts_iterative(block, dataframe, parent_stmt_id=block_id, initial_last_node={})
         dataframe.append({"operation": "block_end", "stmt_id": block_id, "parent_stmt_id": parent_stmt_id})
         return block_id
 
@@ -192,10 +257,7 @@ class GIRProcessing:
         3. 返回扁平化节点列表
         """
         flattened_nodes = []
-        last_node = {}
-        for stmt in stmts:
-            last_node = self.flatten_stmt(stmt, last_node, flattened_nodes)
-
+        self._flatten_stmts_iterative(stmts, flattened_nodes, parent_stmt_id=0, initial_last_node={})
         return flattened_nodes
 
     def flatten(self, stmts):
