@@ -18,8 +18,8 @@ class Parser(common_parser.Parser):
             "identifier": self.regular_literal,
             "number": self.regular_number_literal,
             "string": self.string_literal,
-            "summary_string": self.string_literal,
-            "summary_substitution": self.string_substitution,
+            "template_string": self.string_literal,
+            "template_substitution": self.string_substitution,
             "this": self.this_literal,
             "super": self.super_literal,
             "private_property_identifier": self.regular_literal,
@@ -812,7 +812,7 @@ class Parser(common_parser.Parser):
         gir_node["init"] = []
         gir_node["static_init"] = []
         gir_node["fields"] = []
-        gir_node["member_methods"] = []
+        gir_node["methods"] = []
         gir_node["nested"] = []
 
         if node.type in self.CLASS_TYPE_MAP:
@@ -860,7 +860,7 @@ class Parser(common_parser.Parser):
                 continue
 
             for child in children:
-                self.parse(child, gir_node["member_methods"])
+                self.parse(child, gir_node["methods"])
 
         children = self.find_children_by_type(node, "public_field_definition")
         if children:
@@ -892,7 +892,7 @@ class Parser(common_parser.Parser):
                         extra.append({"field_write": {"receiver_object": self.global_this(),
                                                             "field": field["target"], "source": field["operand"]}})
                     elif 'method_decl' in stmt:
-                        gir_node["member_methods"].append(stmt)
+                        gir_node["methods"].append(stmt)
                     else:
                         gir_node["nested"].append(stmt)
 
@@ -943,7 +943,7 @@ class Parser(common_parser.Parser):
         gir_node["init"] = []
         gir_node["static_init"] = []
         gir_node["fields"] = []
-        gir_node["member_methods"] = []
+        gir_node["methods"] = []
         gir_node["nested"] = []
 
         if node.type in self.CLASS_TYPE_MAP:
@@ -979,12 +979,12 @@ class Parser(common_parser.Parser):
                 continue
 
             for child in children:
-                self.method_declaration(child, gir_node["member_methods"])
+                self.method_declaration(child, gir_node["methods"])
 
         children = self.find_children_by_type(node, "call_signature")
         if children:
             for child in children:
-                self.arrow_function(child, gir_node["member_methods"])
+                self.arrow_function(child, gir_node["methods"])
 
         children = self.find_children_by_type(node, "property_signature")
         if children:

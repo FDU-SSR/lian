@@ -22,8 +22,8 @@ class Parser(common_parser.Parser):
             "string"                            : self.string_literal,
             "string_fragment"                   : self.string_literal,
             "escape_sequence"                   : self.string_literal,
-            "summary_string"                    : self.string_literal,
-            "summary_substitution"              : self.summary_substitution,
+            "template_string"                    : self.string_literal,
+            "template_substitution"              : self.template_substitution,
             "this"                              : self.this_literal,
             "super"                             : self.super_literal,
         }
@@ -221,7 +221,7 @@ class Parser(common_parser.Parser):
                 self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_oprand}})
                 return tmp_var
 
-    def summary_substitution(self, node: Node, statements: list, replacement: list):
+    def template_substitution(self, node: Node, statements: list, replacement: list):
         expr = node.named_children[0]
         shadow_expr = self.parse(expr, statements)
         replacement.append((expr, shadow_expr))
@@ -674,10 +674,9 @@ class Parser(common_parser.Parser):
             elif child.type == "spread_element":
                 shadow_key = shadow_value = self.parse(child.named_children[0], statements)
                 self.append_stmts(statements, node, {"record_extend": {"record": tmp_var, "source": shadow_key}})
+                continue
             elif child.type == "shorthand_property_identifier":
                 shadow_key = shadow_value = self.read_node_text(child)
-
-                self.append_stmts(statements, node, {"field_read": {"target": shadow_key, "receiver_object": tmp_var, "field": shadow_key}})
 
             self.append_stmts(statements, node, {"field_write": {"receiver_object": tmp_var, "field": shadow_key, "source": shadow_value}})
 

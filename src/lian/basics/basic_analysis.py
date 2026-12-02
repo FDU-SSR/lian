@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from collections import deque
 import pprint
 import sys
 import traceback
@@ -144,15 +145,15 @@ class P1BasicSemanticAnalysis:
             return set()
 
         results = set()
-        worklist = SimpleWorkList(node)
-        while len(worklist) != 0:
-            node = worklist.pop()
-            if node in results:
+        worklist = deque([node])
+        while worklist:
+            cur_node = worklist.popleft()
+            if cur_node in results:
                 continue
-            results.add(node)
-            for tmp_node in util.graph_predecessors(graph, node):
+            results.add(cur_node)
+            for tmp_node in util.graph_predecessors(graph, cur_node):
                 if tmp_node not in results:
-                    worklist.add(tmp_node)
+                    worklist.append(tmp_node)
         return results
 
     def group_methods_by_callee_types(self):

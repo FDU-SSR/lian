@@ -436,7 +436,7 @@ class StmtDefUseAnalysis:
             "method_id": self.method_id,
             "stmt_id": stmt_id,
             "target_name": stmt.target,
-            "target_symbol_id": defined_symbol.symbol_id,
+            "target_symbol_id": defined_symbol.symbol_id if isinstance(defined_symbol, Symbol) else -1,
             "callee_name": stmt.name,
             "callee_symbol_id": callee_symbol_id,
             "positional_args": str(positional_args_info),
@@ -742,7 +742,7 @@ class StmtDefUseAnalysis:
             stmt_id, 
             stmt,
             StmtStatus(
-                stmt,
+                stmt_id,
                 defined_symbol = defined_symbol,
                 used_symbols = used_symbol_list
             )

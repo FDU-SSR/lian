@@ -237,7 +237,7 @@ class prepare_code:
             if scope["longname"] == 1:
                 scope["name"] = scope["name"].replace('^', '')
                 dec_index = int(scope["name"], 16)
-                if not scope_name_array or dec_index > len(scope_name_array):
+                if not scope_name_array or dec_index >= len(scope_name_array):
                     break
                 scope["name"] = scope_name_array[dec_index]
 
@@ -389,8 +389,6 @@ class prepare_code:
             elif stmt["type"] == 'stlexvar':
                 stmt.pop("type")
                 stmt["operand"] = "acc"
-                if lex_env[index] == AnalyzerInternal.THIS:
-                    lex_env[index] = "esfdsfvdf"
                 stmt["target"] = lex_env[index]
         return flatten_stmt
 

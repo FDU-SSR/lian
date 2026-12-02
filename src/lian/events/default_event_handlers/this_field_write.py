@@ -49,7 +49,7 @@ def write_to_this_class(data: EventData):
     class_members = loader.convert_class_id_to_members(class_id)
     for each_field_state_index in field_states:
         each_field_state = frame.symbol_state_space[each_field_state_index]
-        if not isinstance(each_field_state, State):
+        if not isinstance(each_field_state, State) or each_field_state.value is None:
             continue
         field_name = str(each_field_state.value)
         if len(field_name) == 0:
@@ -87,13 +87,13 @@ def appstorage_read_and_write(data: EventData):
         if access_path == "AppStorage.SetOrCreate(key, value)":
             class_members[arg0_access_path] = positional_args[1]
             loader.save_class_id_to_members(1000086, class_members)
-            app_return = er.config_block_event_requester
+            app_return = er.config_block_event_requester(app_return)
             break
         elif access_path == "AppStorage.Get":
             read_members = loader.convert_class_id_to_members(1000086)
             if read_members and read_members != set():
                 defined_symbol.states = read_members
-                app_return = er.config_block_event_requester()
+                app_return = er.config_block_event_requester(app_return)
             break
     return app_return
 

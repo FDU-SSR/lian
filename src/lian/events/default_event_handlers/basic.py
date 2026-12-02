@@ -215,7 +215,7 @@ def replace_this(obj, this_name):
 
     elif isinstance(obj, dict):
         for key, value in obj.items():
-            if "key" == "attrs":
+            if key == "attrs":
                 continue
 
             if isinstance(value, (list, dict)):

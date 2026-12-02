@@ -325,7 +325,9 @@ class ImportHierarchy:
             new_node.symbol_name = alias
         return new_node
 
-    def analyze_import_stmt(self, unit_id, unit_info, stmt, external_symbols = []):
+    def analyze_import_stmt(self, unit_id, unit_info, stmt, external_symbols = None):
+        if external_symbols is None:
+            external_symbols = []
         # if unit_id == 13:
         # pdb.set_trace()
         if self.validate_import_stmt(unit_info, stmt) == INVALID:

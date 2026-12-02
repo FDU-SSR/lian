@@ -989,7 +989,7 @@ class Parser(common_parser.Parser):
         body = self.find_child_by_field(node, "body")
         if self.is_expression(body):
             shadow_expr = self.parse(body, new_body)
-            new_body.append({"return": {"target": shadow_expr}})
+            new_body.append({"return_stmt": {"name": shadow_expr}})
         else:
             for stmt in body.named_children:
                 if self.is_comment(stmt):
@@ -997,7 +997,7 @@ class Parser(common_parser.Parser):
 
                 shadow_expr = self.parse(stmt, new_body)
                 if stmt == body.named_children[-1]:
-                    new_body.append({"return": {"target": shadow_expr}})
+                    new_body.append({"return_stmt": {"name": shadow_expr}})
 
         self.append_stmts(statements, node, {"method_decl": {"name": tmp_func, "parameters": parameters, "body": new_body}})
 

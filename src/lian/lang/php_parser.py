@@ -1615,7 +1615,7 @@ class Parser(common_parser.Parser):
         if class_init:
             methods_body.insert(0, {"method_decl":{"name": LIAN_INTERNAL.CLASS_INIT, "body": class_init}})
         if class_static_init:
-            methods_body.insert(0, {"method_decl":{"name": LIAN_INTERNAL.CLASS_STATIC_INIT, "body": class_init}})
+            methods_body.insert(0, {"method_decl":{"name": LIAN_INTERNAL.CLASS_STATIC_INIT, "body": class_static_init}})
 
     CLASS_TYPE_MAP = {
         "class_declaration": "class",
@@ -1693,7 +1693,7 @@ class Parser(common_parser.Parser):
         if class_init:
             methods_body.insert(0, {"method_decl":{"name": LIAN_INTERNAL.CLASS_INIT, "body": class_init}})
         if class_static_init:
-            methods_body.insert(0, {"method_decl":{"name": LIAN_INTERNAL.CLASS_STATIC_INIT, "body": class_init}})
+            methods_body.insert(0, {"method_decl":{"name": LIAN_INTERNAL.CLASS_STATIC_INIT, "body": class_static_init}})
 
     def member_property_decl(self, each_decl, gir_node, statements, class_init, class_static_init):
         attrs = []

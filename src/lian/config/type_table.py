@@ -37,7 +37,7 @@ common_type_table0 = {
     "uint8_t"                       : LIAN_INTERNAL.U8,
     "uint16_t"                      : LIAN_INTERNAL.U16,
     "uint32_t"                      : LIAN_INTERNAL.U32,
-    "uint64_t"                      : LIAN_INTERNAL.U16,
+    "uint64_t"                      : LIAN_INTERNAL.U64,
     "size_t"                        : LIAN_INTERNAL.I64,
     "ssize_t"                       : LIAN_INTERNAL.I64,
     "isize"                         : LIAN_INTERNAL.POINTER,

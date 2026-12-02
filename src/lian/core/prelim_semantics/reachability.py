@@ -572,7 +572,7 @@ class ReachabilityMixin:
                 reachable_defs = self.check_reachable_symbol_defs(stmt_id, frame, status, used_symbol_index, used_content, available_defs)
                 edge_type = SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND.IMPLICITLY_USED
                 if not only_implicitly_used_symbols:
-                    if used_symbol_index < len(status.used_symbols):
+                    if pos < len(status.used_symbols):
                         edge_type = SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND.EXPLICITLY_USED
 
                 for tmp_key in reachable_defs:

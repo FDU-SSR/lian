@@ -167,19 +167,18 @@ class Parser:
         - 输入为字符串类型
         - 首尾包含引号（单/双）
         """
-        if input_string is None:
+        if not isinstance(input_string, str) or len(input_string) == 0:
             return False
 
-        if not isinstance(input_string, str):
-            return False
-
-        return input_string[0] in ['"', "'"]
+        return input_string[0] in ('"', "'")
 
     def common_eval(self, input_string):
         """
         安全求值字符串：
         尝试将字符串转换为Python对象，失败返回原字符串
         """
+        if isinstance(input_string, str) and input_string.isdigit():
+            return input_string
         try:
             return str(util.strict_eval(input_string))
         except:
@@ -331,7 +330,11 @@ class Parser:
         content["end_col"] = end_col
         return gir_dict
 
-    def parse(self, node, statements=[], replacement=[]):
+    def parse(self, node, statements=None, replacement=None):
+        if statements is None:
+            statements = []
+        if replacement is None:
+            replacement = []
         """
         主解析入口：
         处理流程：

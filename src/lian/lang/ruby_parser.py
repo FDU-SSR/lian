@@ -205,7 +205,7 @@ class Parser(common_parser.Parser):
             if child.type == 'method':
                 method = []
                 self.method_declaration(child, method)
-                gir_node['member_methods'].append(method.pop())
+                gir_node['methods'].append(method.pop())
             if child.type == 'assignment':
                 left = self.find_child_by_field(child, 'left')
 

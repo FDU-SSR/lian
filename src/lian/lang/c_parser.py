@@ -1018,8 +1018,8 @@ class Parser(common_parser.Parser):
                 tmp_struct = self.tmp_variable()
                 child_count = child_list.named_child_count
                 self.append_stmts(statements,  node, {"new_struct":{"data_type" :struct_name, "target":tmp_struct}})
-                for index in range(child_count):
-                    value = self.parse(child_list.named_child(index), statements)
+                for field_idx in range(child_count):
+                    value = self.parse(child_list.named_child(field_idx), statements)
                     self.append_stmts(statements,  node, {"field_write" :
                                        {"receiver_object" : tmp_struct,
                                         "field" : "not found yet",

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from collections import deque
 from lian.config import config
 from lian.lang import common_parser
 from lian.config.constants import LIAN_INTERNAL
@@ -338,8 +339,8 @@ class Parser(common_parser.Parser):
                                 "field": parameter_name
                             }
                             },
-                            {"return": {
-                                "target": variable
+                            {"return_stmt": {
+                                "name": variable
                             }
                             }
                         ]
@@ -506,7 +507,7 @@ class Parser(common_parser.Parser):
 
     def evaluate_literal_binary_expression(self, root, statements):
         node_list = [root]
-        nodes_to_be_computed = []
+        nodes_to_be_computed = deque()
         binary_expr_value_map = {}
 
         if not root:
@@ -539,10 +540,12 @@ class Parser(common_parser.Parser):
             node_list.append(right)
 
             if self.is_constant_literal(left) and self.is_constant_literal(right):
+                if not operator:
+                    return
                 shadow_operator = self.read_node_text(operator)
                 shadow_left = self.parse(left, statements)
                 shadow_right = self.parse(right, statements)
-                content = shadow_left + shadow_operator + shadow_right
+                content = str(shadow_left) + str(shadow_operator) + str(shadow_right)
                 value = self.common_eval(content)
                 if value is None:
                     binary_expr_value_map[node.id] = None
@@ -557,7 +560,7 @@ class Parser(common_parser.Parser):
 
         # conduct evaluation from bottom to top
         while len(nodes_to_be_computed) > 0:
-            node = nodes_to_be_computed.pop(0)
+            node = nodes_to_be_computed.popleft()
             if node == root:
                 return binary_expr_value_map[root.id]
 
@@ -570,11 +573,13 @@ class Parser(common_parser.Parser):
             if parent.id in binary_expr_value_map:
                 continue
 
+            operator = self.find_child_by_field(parent, "operator")
             left = self.find_child_by_field(parent, "left")
             right = self.find_child_by_field(parent, "right")
 
-            if not left or not right:
+            if not operator or not left or not right:
                 return
+            shadow_operator = self.read_node_text(operator)
 
             shadow_left = None
             shadow_right = None
@@ -607,7 +612,7 @@ class Parser(common_parser.Parser):
 
             if isinstance(value, str):
                 if len(value) > config.STRING_MAX_LEN:
-                    return value[:-1] + '..."'
+                    return value[:config.STRING_MAX_LEN] + '..."'
 
             binary_expr_value_map[parent.id] = value
 
@@ -773,7 +778,7 @@ class Parser(common_parser.Parser):
         body = self.find_child_by_field(node, "body")
         if self.is_expression(body):
             shadow_expr = self.parse(body, new_body)
-            new_body.append({"return": {"target": shadow_expr}})
+            new_body.append({"return_stmt": {"name": shadow_expr}})
         else:
             for stmt in body.named_children:
                 if self.is_comment(stmt):
@@ -781,7 +786,7 @@ class Parser(common_parser.Parser):
 
                 shadow_expr = self.parse(stmt, new_body)
                 if stmt == body.named_children[-1]:
-                    new_body.append({"return": {"target": shadow_expr}})
+                    new_body.append({"return_stmt": {"name": shadow_expr}})
 
         self.append_stmts(statements, node, {"method_decl": {"name": tmp_func, "parameters": parameters, "body": new_body}})
 

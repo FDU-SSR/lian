@@ -178,7 +178,6 @@ def apply_constructor_summary(data: EventData):
     state_analysis:StmtStates = in_data.state_analysis
     type_state_to_new_index = in_data.type_state_to_new_index
     type_state_to_callee_methods = in_data.type_state_to_callee_methods
-    callee_method_list = []
     app_return = er.config_event_unprocessed()
     args = in_data.args
 
@@ -186,9 +185,7 @@ def apply_constructor_summary(data: EventData):
         # Retrieve the previously created new_instance_state
         new_object_state_index = type_state_to_new_index[each_type_state_index]
 
-        if each_type_state_index in type_state_to_callee_methods:
-            # call Initialization method called upon creating an instance of this type
-            callee_method_list = type_state_to_callee_methods[each_type_state_index]
+        callee_method_list = type_state_to_callee_methods.get(each_type_state_index)
         if callee_method_list:
             p2result_flag = state_analysis.compute_target_method_states(
                 stmt_id, stmt, status, in_states,

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import re
+from collections import deque
 from tree_sitter import Node
 
 from lian.config import config
@@ -1073,7 +1074,7 @@ class Parser(common_parser.Parser):
 
     def evaluate_literal_binary_expression(self, root, statements):
         node_list = [root]
-        nodes_to_be_computed = []
+        nodes_to_be_computed = deque()
         binary_expr_value_map = {}
 
         if not root:
@@ -1091,14 +1092,17 @@ class Parser(common_parser.Parser):
                     return
                 continue
 
-            if not self.is_constant_literal(node) and node.type != "binary_expression":
+            if not self.is_constant_literal(node) and node.type not in ("binary_operator", "comparison_operator"):
                 return
 
             # literal
             if self.is_constant_literal(node):
                 continue
 
-            operator = self.find_child_by_field(node, "operator")
+            if node.type == "binary_operator":
+                operator = self.find_child_by_field(node, "operator")
+            else:
+                operator = self.find_child_by_field(node, "operators")
             left = self.find_child_by_field(node, "left")
             right = self.find_child_by_field(node, "right")
 
@@ -1106,10 +1110,12 @@ class Parser(common_parser.Parser):
             node_list.append(right)
 
             if self.is_constant_literal(left) and self.is_constant_literal(right):
+                if not operator:
+                    return
                 shadow_operator = self.read_node_text(operator)
                 shadow_left = self.parse(left, statements)
                 shadow_right = self.parse(right, statements)
-                content = shadow_left + shadow_operator + shadow_right
+                content = str(shadow_left) + str(shadow_operator) + str(shadow_right)
                 value = self.common_eval(content)
                 if value is None:
                     binary_expr_value_map[node.id] = None
@@ -1124,7 +1130,7 @@ class Parser(common_parser.Parser):
 
         # conduct evaluation from bottom to top
         while len(nodes_to_be_computed) > 0:
-            node = nodes_to_be_computed.pop(0)
+            node = nodes_to_be_computed.popleft()
             if node == root:
                 return binary_expr_value_map[root.id]
 
@@ -1137,11 +1143,16 @@ class Parser(common_parser.Parser):
             if parent.id in binary_expr_value_map:
                 continue
 
+            if parent.type == "binary_operator":
+                operator = self.find_child_by_field(parent, "operator")
+            else:
+                operator = self.find_child_by_field(parent, "operators")
             left = self.find_child_by_field(parent, "left")
             right = self.find_child_by_field(parent, "right")
 
-            if not left or not right:
+            if not operator or not left or not right:
                 return
+            shadow_operator = self.read_node_text(operator)
 
             shadow_left = None
             shadow_right = None
@@ -1174,7 +1185,7 @@ class Parser(common_parser.Parser):
 
             if isinstance(value, str):
                 if len(value) > config.STRING_MAX_LEN:
-                    return value[:-1] + '..."'
+                    return value[:config.STRING_MAX_LEN] + '..."'
 
             binary_expr_value_map[parent.id] = value
 

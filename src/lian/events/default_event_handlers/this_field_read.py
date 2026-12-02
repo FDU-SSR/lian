@@ -63,14 +63,14 @@ def resolve_this_field_method(data: EventData):
                     methods_by_name.setdefault(method.name, []).append(method.stmt_id)
         return methods_by_name
 
-    for each_receiver_state_index in receiver_states:
+    for each_receiver_state_index in tuple(receiver_states):
         each_receiver_state : State = frame.symbol_state_space[each_receiver_state_index]
         if not isinstance(each_receiver_state, State):
             continue
 
         for each_field_state_index in field_states:
             each_field_state = frame.symbol_state_space[each_field_state_index]
-            if not isinstance(each_field_state, State):
+            if not isinstance(each_field_state, State) or each_field_state.value is None:
                 continue
             field_name = str(each_field_state.value)
             if len(field_name) == 0:

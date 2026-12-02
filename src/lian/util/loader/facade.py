@@ -430,7 +430,7 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p2_path, config.METHOD_SUMMARY_TEMPLATE_PATH),
         )
 
-        self._method_summary_template_instance = MethodSummaryLoader(
+        self._method_summary_instance_loader = MethodSummaryLoader(
             os.path.join(self.semantic_p3_path, config.METHOD_SUMMARY_INSTANCE_PATH),
         )
 
@@ -555,7 +555,7 @@ class Loader(LoaderQueryMixin):
         self._callee_parameter_mapping_p3_loader: CalleeParameterMapping = CalleeParameterMapping(
             options,
             [],
-            os.path.join(self.semantic_p2_path, config.CALLEE_PARAMETER_MAPPING_BUNDLE_PATH_P3),
+            os.path.join(self.semantic_p3_path, config.CALLEE_PARAMETER_MAPPING_BUNDLE_PATH_P3),
             config.LRU_CACHE_CAPACITY,
             config.P2_BUNDLE_CACHE_CAPACITY
         )
@@ -1390,10 +1390,10 @@ class Loader(LoaderQueryMixin):
         return self._method_summary_template_loader.save(method_id, template)
 
     def get_method_summary_instance(self, context_id):
-        return self._method_summary_template_instance.get(context_id)
+        return self._method_summary_instance_loader.get(context_id)
 
     def save_method_summary_instance(self, context_id, instance):
-        return self._method_summary_template_instance.save(context_id, instance)
+        return self._method_summary_instance_loader.save(context_id, instance)
 
     def get_parameter_mapping_p2(self, call_site):
         return self._callee_parameter_mapping_p2_loader.get_item_by_id(call_site)

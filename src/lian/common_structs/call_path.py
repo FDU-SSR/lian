@@ -119,7 +119,7 @@ class Argument:
     call_stmt_id: int = -1
     position: int = -1
     name: str = ""
-    source_symbol_id: int = -1,
+    source_symbol_id: int = -1
     access_path: list[AccessPoint] = dataclasses.field(default_factory=list)
     states: set[int] = dataclasses.field(default_factory=set)
     index_in_space: int = -1
