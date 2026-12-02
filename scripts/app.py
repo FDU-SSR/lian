@@ -182,19 +182,64 @@ class Render:
                 }
 
                 [data-testid="stSidebarHeader"] {
-                    height: 2.35rem;
-                    min-height: 2.35rem;
-                    padding: 0.45rem 1rem 0 1rem;
+                    height: 1.9rem;
+                    min-height: 1.9rem;
+                    padding: 0.35rem 0.9rem 0 0.9rem;
                 }
 
                 [data-testid="stSidebarUserContent"] {
-                    padding-top: 0.35rem;
-                    padding-bottom: 1rem;
+                    padding-top: 0.25rem;
+                    padding-bottom: 0.75rem;
+                }
+
+                section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+                    gap: 0.62rem;
                 }
 
                 section[data-testid="stSidebar"] hr {
-                    margin: 0.65rem 0;
+                    margin: 0.45rem 0;
                     border-color: var(--lian-border);
+                }
+
+                section[data-testid="stMain"] [data-baseweb="input"],
+                section[data-testid="stMain"] [data-baseweb="select"] > div {
+                    background-color: var(--lian-surface);
+                    border-color: #CBD5E1;
+                    border-radius: 8px;
+                }
+
+                section[data-testid="stSidebar"] [data-baseweb="input"],
+                section[data-testid="stSidebar"] [data-baseweb="select"] > div,
+                section[data-testid="stSidebar"] [data-testid="stNumberInput"] [data-baseweb="base-input"] {
+                    background-color: var(--lian-bg-subtle);
+                    border: 1px solid #CBD5E1;
+                    border-radius: 8px;
+                }
+
+                [data-baseweb="input"]:focus-within,
+                [data-baseweb="select"] > div:focus-within,
+                [data-testid="stNumberInput"] [data-baseweb="base-input"]:focus-within {
+                    border-color: var(--lian-accent) !important;
+                    box-shadow: 0 0 0 1px var(--lian-accent) !important;
+                }
+
+                [data-testid="stExpander"] {
+                    background: var(--lian-surface);
+                    border: 1px solid var(--lian-border);
+                    border-radius: 10px;
+                }
+
+                section[data-testid="stMain"] div[data-testid="stVerticalBlockBorderWrapper"] {
+                    background: var(--lian-surface);
+                    border-color: var(--lian-border);
+                    border-radius: 12px;
+                    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+                }
+
+                .lian-subtle-hr {
+                    border: none;
+                    border-top: 1px solid var(--lian-border);
+                    margin: 0.35rem 0 0.7rem 0;
                 }
 
                 section[data-testid="stSidebar"] .stButton button[kind="primary"] {
@@ -382,6 +427,7 @@ class Render:
                     border-radius: 10px;
                     padding: 0.72rem 0.95rem;
                     margin-bottom: 0.75rem;
+                    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
                 }
 
                 .lian-metric-label {
@@ -398,6 +444,15 @@ class Render:
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
+                }
+
+                .lian-metric-value-muted {
+                    color: #94A3B8;
+                    font-weight: 600;
+                }
+
+                .lian-metric-value-accent {
+                    color: var(--lian-accent);
                 }
 
                 .lian-path-hint {
@@ -423,13 +478,21 @@ class Render:
                     justify-content: space-between;
                     flex-wrap: wrap;
                     gap: 0.5rem;
-                    background: var(--lian-surface);
+                    background: var(--lian-bg-subtle);
                     border: 1px solid var(--lian-border);
                     border-radius: 8px;
                     padding: 0.48rem 0.85rem;
                     margin: 0.35rem 0 0.65rem 0;
                     font-size: 0.82rem;
                     color: var(--lian-ink);
+                }
+
+                .lian-path-bar code {
+                    background: #E2E8F0;
+                    color: var(--lian-ink);
+                    padding: 0.14rem 0.45rem;
+                    border-radius: 5px;
+                    font-size: 0.8rem;
                 }
 
                 .lian-empty-card {
@@ -1071,25 +1134,31 @@ class Render:
         file_detail: str,
     ):
         cols = st.columns(4)
-        cards = (
-            ("分析阶段数", str(dir_count)),
-            ("产物总数", str(total_files)),
-            ("当前阶段文件", str(current_dir_files)),
-            ("当前预览详情", file_detail),
+        detail_cls = (
+            "lian-metric-value-muted"
+            if file_detail in ("未选择", "—")
+            else "lian-metric-value-accent"
         )
-        for col, (label, value) in zip(cols, cards):
+        cards = (
+            ("分析阶段数", str(dir_count), ""),
+            ("产物总数", str(total_files), ""),
+            ("当前阶段文件", str(current_dir_files), ""),
+            ("当前预览详情", file_detail, detail_cls),
+        )
+        for col, (label, value, extra_cls) in zip(cols, cards):
             with col:
+                val_cls = f"lian-metric-value {extra_cls}".strip()
                 st.markdown(
                     f"""
                     <div class="lian-metric-card">
                         <div class="lian-metric-label">{html.escape(label)}</div>
-                        <div class="lian-metric-value" title="{html.escape(value)}">{html.escape(value)}</div>
+                        <div class="{val_cls}" title="{html.escape(value)}">{html.escape(value)}</div>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
 
-    def _render_directory_overview(self, file_paths: list[Path], stage_label: str):
+    def _render_directory_overview(self, file_paths: list[Path], stage_label: str, stage_key: str):
         rows = []
         for path in sorted(file_paths, key=lambda p: p.name):
             stat = path.stat()
@@ -1102,11 +1171,31 @@ class Render:
                 }
             )
         st.markdown(
-            f'<div class="lian-list-caption">当前阶段 <strong>{html.escape(stage_label)}</strong> 共 {len(rows)} 个产物文件，可在上方「产物文件」下拉框中选择预览：</div>',
+            f'<div class="lian-list-caption">当前阶段 <strong>{html.escape(stage_label)}</strong> 共 {len(rows)} 个产物文件 — 点击任意行或使用上方下拉框即可预览：</div>',
             unsafe_allow_html=True,
         )
-        table_height = min(DATAFRAME_HEIGHT, max(160, 42 + 35 * len(rows)))
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", height=table_height)
+        table_height = min(DATAFRAME_HEIGHT, 38 + 35 * len(rows))
+        event = st.dataframe(
+            pd.DataFrame(rows),
+            hide_index=True,
+            width="stretch",
+            height=table_height,
+            on_select="rerun",
+            selection_mode="single-row",
+            column_config={
+                "产物文件": st.column_config.TextColumn("产物文件", width="large"),
+                "类型": st.column_config.TextColumn("类型", width="small"),
+                "大小": st.column_config.TextColumn("大小", width="small"),
+                "修改时间": st.column_config.TextColumn("修改时间", width="medium"),
+            },
+            key=f"overview_{stage_key}",
+        )
+        selected_rows = event.selection.rows if event and getattr(event, "selection", None) else []
+        if selected_rows:
+            idx = selected_rows[0]
+            if 0 <= idx < len(rows):
+                st.session_state["_pending_file_select"] = rows[idx]["产物文件"]
+                st.rerun()
 
     def render_results(self):
         workspace_path = self._resolve_active_workspace()
@@ -1167,26 +1256,30 @@ class Render:
             ),
         )
 
+        kpi_container = st.container()
+
         if not sorted_dirs:
-            self._render_kpi_strip(0, 0, 0, "—")
-            col_search, col_reset = st.columns([4.5, 1], vertical_alignment="bottom")
-            with col_search:
-                st.text_input(
-                    "过滤文件或目录",
-                    placeholder="输入文件名或目录关键词...",
-                    key="results_search_box",
-                )
-            with col_reset:
-                st.button(
-                    "重置",
-                    icon=":material/refresh:",
-                    on_click=self._reset_result_selection,
-                    width="stretch",
-                )
-            if search_query:
-                st.warning(f"未找到包含 `{search_query}` 的产物文件。")
-            else:
-                st.info(f"工作空间 `{workspace_path}` 中暂无可展示的结果文件。")
+            with kpi_container:
+                self._render_kpi_strip(0, 0, 0, "—")
+            with st.container(border=True):
+                col_search, col_reset = st.columns([4.5, 1], vertical_alignment="bottom")
+                with col_search:
+                    st.text_input(
+                        "过滤文件或目录",
+                        placeholder="输入文件名或目录关键词...",
+                        key="results_search_box",
+                    )
+                with col_reset:
+                    st.button(
+                        "重置",
+                        icon=":material/refresh:",
+                        on_click=self._reset_result_selection,
+                        width="stretch",
+                    )
+                if search_query:
+                    st.warning(f"未找到包含 `{search_query}` 的产物文件。")
+                else:
+                    st.info(f"工作空间 `{workspace_path}` 中暂无可展示的结果文件。")
             return
 
         tabs_map = {}
@@ -1206,94 +1299,101 @@ class Render:
         if st.session_state.get("tab_selection") not in tab_keys:
             st.session_state["tab_selection"] = tab_keys[0]
 
-        if hasattr(st, "pills"):
-            selected_tab = st.pills(
-                "分析阶段",
-                options=tab_keys,
-                format_func=lambda k: tab_display[k],
-                selection_mode="single",
-                key="tab_selection",
-            )
-            if selected_tab not in tabs_map:
-                selected_tab = tab_keys[0]
-        else:
-            selected_tab = st.radio(
-                "分析阶段",
-                options=tab_keys,
-                format_func=lambda k: tab_display[k],
-                horizontal=True,
-                key="tab_selection",
-            )
-
-        dir_path = tabs_map[selected_tab]
-        dir_files = result_dirs_map[dir_path]
-        files_with_names = {f.name: f for f in dir_files}
-        file_names = sorted(files_with_names.keys())
-        options_list = ["选择要预览的产物文件..."] + file_names
-        if st.session_state.get("file_select") not in options_list:
-            st.session_state["file_select"] = (
-                options_list[1] if len(file_names) == 1 else options_list[0]
-            )
-
-        col_file, col_filter, col_reset = st.columns(
-            [3.2, 2.2, 0.9], vertical_alignment="bottom"
-        )
-        with col_file:
-            selected_file = st.selectbox(
-                f"产物文件（{len(file_names)} 个）",
-                options=options_list,
-                key="file_select",
-            )
-        with col_filter:
-            st.text_input(
-                "过滤文件或目录",
-                placeholder="输入文件名或目录关键词...",
-                key="results_search_box",
-            )
-        with col_reset:
-            st.button(
-                "重置",
-                icon=":material/refresh:",
-                on_click=self._reset_result_selection,
-                width="stretch",
-            )
-
-        selected_path = files_with_names.get(selected_file)
-        if not selected_path:
-            self._render_kpi_strip(len(tab_keys), total_files, len(file_names), "未选择")
-            self._render_directory_overview(dir_files, tab_display[selected_tab])
-            return
-
-        file_size_str = format_file_size(selected_path.stat().st_size)
-        suffix = selected_path.suffix.lower()
-
-        if suffix == ".dot":
-            self._render_kpi_strip(len(tab_keys), total_files, len(file_names), f"DOT · {file_size_str}")
-        elif suffix in TXT_EXTENSIONS:
-            self._render_kpi_strip(len(tab_keys), total_files, len(file_names), f"文本 · {file_size_str}")
-        else:
-            try:
-                df = self.read_dataframe(selected_path)
-                self._render_kpi_strip(
-                    len(tab_keys),
-                    total_files,
-                    len(file_names),
-                    f"{len(df):,} 行 × {len(df.columns)} 列",
+        with st.container(border=True):
+            if hasattr(st, "pills"):
+                selected_tab = st.pills(
+                    "分析阶段",
+                    options=tab_keys,
+                    format_func=lambda k: tab_display[k],
+                    selection_mode="single",
+                    key="tab_selection",
                 )
-                self._render_file_path_bar(selected_path, file_size_str)
-                self.render_dataframe_with_search(df, selected_path, f"{selected_tab}_{selected_path.name}")
+                if selected_tab not in tabs_map:
+                    selected_tab = tab_keys[0]
+            else:
+                selected_tab = st.radio(
+                    "分析阶段",
+                    options=tab_keys,
+                    format_func=lambda k: tab_display[k],
+                    horizontal=True,
+                    key="tab_selection",
+                )
+
+            dir_path = tabs_map[selected_tab]
+            dir_files = result_dirs_map[dir_path]
+            files_with_names = {f.name: f for f in dir_files}
+            file_names = sorted(files_with_names.keys())
+            options_list = ["选择要预览的产物文件..."] + file_names
+            pending_file = st.session_state.pop("_pending_file_select", None)
+            if pending_file in options_list:
+                st.session_state["file_select"] = pending_file
+            elif st.session_state.get("file_select") not in options_list:
+                st.session_state["file_select"] = (
+                    options_list[1] if len(file_names) == 1 else options_list[0]
+                )
+
+            col_file, col_filter, col_reset = st.columns(
+                [3.2, 2.2, 0.9], vertical_alignment="bottom"
+            )
+            with col_file:
+                selected_file = st.selectbox(
+                    f"产物文件（{len(file_names)} 个）",
+                    options=options_list,
+                    key="file_select",
+                )
+            with col_filter:
+                st.text_input(
+                    "过滤文件或目录",
+                    placeholder="输入文件名或目录关键词...",
+                    key="results_search_box",
+                )
+            with col_reset:
+                st.button(
+                    "重置",
+                    icon=":material/refresh:",
+                    on_click=self._reset_result_selection,
+                    width="stretch",
+                )
+
+            st.markdown('<hr class="lian-subtle-hr" />', unsafe_allow_html=True)
+
+            selected_path = files_with_names.get(selected_file)
+            if not selected_path:
+                with kpi_container:
+                    self._render_kpi_strip(len(tab_keys), total_files, len(file_names), "未选择")
+                self._render_directory_overview(dir_files, tab_display[selected_tab], selected_tab)
                 return
-            except Exception:
-                self._render_kpi_strip(len(tab_keys), total_files, len(file_names), f"文本 · {file_size_str}")
+
+            file_size_str = format_file_size(selected_path.stat().st_size)
+            suffix = selected_path.suffix.lower()
+
+            if suffix == ".dot":
+                with kpi_container:
+                    self._render_kpi_strip(len(tab_keys), total_files, len(file_names), f"DOT · {file_size_str}")
+                self._render_file_path_bar(selected_path, file_size_str)
+                self.display_dot_file(selected_path, f"{selected_tab}_{selected_path.name}")
+            elif suffix in TXT_EXTENSIONS:
+                with kpi_container:
+                    self._render_kpi_strip(len(tab_keys), total_files, len(file_names), f"文本 · {file_size_str}")
                 self._render_file_path_bar(selected_path, file_size_str)
                 self.display_as_text(selected_path, f"{selected_tab}_{selected_path.name}")
-                return
-
-        self._render_file_path_bar(selected_path, file_size_str)
-        if suffix == ".dot":
-            self.display_dot_file(selected_path, f"{selected_tab}_{selected_path.name}")
-        else:
-            self.display_as_text(selected_path, f"{selected_tab}_{selected_path.name}")
+            else:
+                try:
+                    df = self.read_dataframe(selected_path)
+                    with kpi_container:
+                        self._render_kpi_strip(
+                            len(tab_keys),
+                            total_files,
+                            len(file_names),
+                            f"{len(df):,} 行 × {len(df.columns)} 列",
+                        )
+                    self._render_file_path_bar(selected_path, file_size_str)
+                    self.render_dataframe_with_search(df, selected_path, f"{selected_tab}_{selected_path.name}")
+                except Exception:
+                    with kpi_container:
+                        self._render_kpi_strip(len(tab_keys), total_files, len(file_names), f"文本 · {file_size_str}")
+                    self._render_file_path_bar(selected_path, file_size_str)
+                    self.display_as_text(selected_path, f"{selected_tab}_{selected_path.name}")
 
     @staticmethod
     def _render_file_path_bar(file_path: Path, size_str: str):
