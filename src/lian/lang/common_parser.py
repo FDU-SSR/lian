@@ -187,6 +187,12 @@ class Parser:
             pass
         return input_string
 
+    def try_eval(self, input_string):
+        try:
+            return str(util.strict_eval(input_string))
+        except Exception:
+            return None
+
     def escape_string(self, input_string):
         """
         字符串转义处理：

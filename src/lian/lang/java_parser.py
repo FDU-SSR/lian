@@ -153,7 +153,7 @@ class Parser(common_parser.Parser):
         return self.global_super()
 
     def is_constant_literal(self, node):
-        return node.type in [
+        return node is not None and node.type in [
             "decimal_integer_literal",
             "hex_integer_literal",
             "octal_integer_literal",
@@ -535,18 +535,18 @@ class Parser(common_parser.Parser):
             operator = self.find_child_by_field(node, "operator")
             left = self.find_child_by_field(node, "left")
             right = self.find_child_by_field(node, "right")
+            if not operator or not left or not right:
+                return
 
             node_list.append(left)
             node_list.append(right)
 
             if self.is_constant_literal(left) and self.is_constant_literal(right):
-                if not operator:
-                    return
                 shadow_operator = self.read_node_text(operator)
                 shadow_left = self.parse(left, statements)
                 shadow_right = self.parse(right, statements)
                 content = str(shadow_left) + str(shadow_operator) + str(shadow_right)
-                value = self.common_eval(content)
+                value = self.try_eval(content)
                 if value is None:
                     binary_expr_value_map[node.id] = None
                     binary_expr_value_map[root.id] = None
@@ -603,7 +603,7 @@ class Parser(common_parser.Parser):
                 eval_content = str(shadow_left) + str(shadow_operator) + str(shadow_right)
             except:
                 return
-            value = self.common_eval(eval_content)
+            value = self.try_eval(eval_content)
             if value is None:
                 return
 

@@ -165,7 +165,7 @@ class Parser(common_parser.Parser):
         return self.escape_string(ret)
 
     def is_constant_literal(self, node):
-        return node.type in [
+        return node is not None and node.type in [
             "string",
             "concatenated_string",
             "integer",
@@ -1092,31 +1092,28 @@ class Parser(common_parser.Parser):
                     return
                 continue
 
-            if not self.is_constant_literal(node) and node.type not in ("binary_operator", "comparison_operator"):
+            if not self.is_constant_literal(node) and node.type != "binary_operator":
                 return
 
             # literal
             if self.is_constant_literal(node):
                 continue
 
-            if node.type == "binary_operator":
-                operator = self.find_child_by_field(node, "operator")
-            else:
-                operator = self.find_child_by_field(node, "operators")
+            operator = self.find_child_by_field(node, "operator")
             left = self.find_child_by_field(node, "left")
             right = self.find_child_by_field(node, "right")
+            if not operator or not left or not right:
+                return
 
             node_list.append(left)
             node_list.append(right)
 
             if self.is_constant_literal(left) and self.is_constant_literal(right):
-                if not operator:
-                    return
                 shadow_operator = self.read_node_text(operator)
                 shadow_left = self.parse(left, statements)
                 shadow_right = self.parse(right, statements)
                 content = str(shadow_left) + str(shadow_operator) + str(shadow_right)
-                value = self.common_eval(content)
+                value = self.try_eval(content)
                 if value is None:
                     binary_expr_value_map[node.id] = None
                     binary_expr_value_map[root.id] = None
@@ -1135,7 +1132,7 @@ class Parser(common_parser.Parser):
                 return binary_expr_value_map[root.id]
 
             parent = node.parent
-            if not parent or parent.type not in ["binary_operator", "comparison_operator"]:
+            if not parent or parent.type != "binary_operator":
                 return
 
             nodes_to_be_computed.append(parent)
@@ -1143,13 +1140,9 @@ class Parser(common_parser.Parser):
             if parent.id in binary_expr_value_map:
                 continue
 
-            if parent.type == "binary_operator":
-                operator = self.find_child_by_field(parent, "operator")
-            else:
-                operator = self.find_child_by_field(parent, "operators")
+            operator = self.find_child_by_field(parent, "operator")
             left = self.find_child_by_field(parent, "left")
             right = self.find_child_by_field(parent, "right")
-
             if not operator or not left or not right:
                 return
             shadow_operator = self.read_node_text(operator)
@@ -1176,7 +1169,7 @@ class Parser(common_parser.Parser):
                 eval_content = str(shadow_left) + str(shadow_operator) + str(shadow_right)
             except:
                 return
-            value = self.common_eval(eval_content)
+            value = self.try_eval(eval_content)
             if value is None:
                 return
 
