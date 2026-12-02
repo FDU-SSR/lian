@@ -7,7 +7,7 @@ from lian.util.decorators import static_vars
 from lian.common_structs import (
     CallSite,
     ComputeFrame,
-    DeferedIndexUpdate,
+    DeferredIndexUpdate,
     State,
     SymbolStateSpace,
 )
@@ -53,7 +53,7 @@ class SummaryResolutionMixin:
             for each_mapping in parameter_mapping_list:
                 if each_mapping.parameter_symbol_id == state_symbol_id:
                     arg_state_indexes.add(each_mapping.arg_index_in_space)
-            deferred_index_update = DeferedIndexUpdate(
+            deferred_index_update = DeferredIndexUpdate(
                 state_index = state_index, state_symbol_id = state_symbol_id, stmt_id = stmt_id,
                 arg_state_indexes = arg_state_indexes, access_path = access_path, set_to_update = set_to_update
                 )
@@ -108,7 +108,7 @@ class SummaryResolutionMixin:
             set_to_update.discard(state_index)
 
             if util.is_available(set_to_update):
-                deferred_index_update = DeferedIndexUpdate(
+                deferred_index_update = DeferredIndexUpdate(
                     state_index = state_index, state_symbol_id = parameter_symbol_id, stmt_id = stmt_id,
                     arg_state_indexes = arg_state_indexes, access_path = access_path, set_to_update = set_to_update
                     )
@@ -158,7 +158,7 @@ class SummaryResolutionMixin:
 
     def update_deferred_index(self, old_to_new_index, deferred_index_updates, current_space):
         for deferred_index_update in deferred_index_updates:
-            deferred_index_update:DeferedIndexUpdate
+            deferred_index_update: DeferredIndexUpdate
             old_arg_indexes = deferred_index_update.arg_state_indexes
             access_path = deferred_index_update.access_path
             set_to_update = deferred_index_update.set_to_update

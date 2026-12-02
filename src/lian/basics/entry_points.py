@@ -24,11 +24,11 @@ class EntryPointRule:
     return_type: str = ""
 
     def __post_init__(self):
-        self.check_availablility()
+        self.check_availability()
         if self.is_method_list_available and not isinstance(self.method_list, frozenset):
             self.method_list = frozenset(self.method_list)
-    
-    def check_availablility(self):
+
+    def check_availability(self):
         self.is_lang_available = util.is_available(self.lang)
         self.is_unit_name_available = util.is_available(self.unit_name)
         self.is_unit_path_available = util.is_available(self.unit_path)

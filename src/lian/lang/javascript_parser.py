@@ -200,19 +200,19 @@ class Parser(common_parser.Parser):
         if node.named_child_count >= 2:
             for index in range(len(node.named_children)):
                 tmp_var = self.tmp_variable()
-                shadow_oprand = self.parse(node.named_children[index], statements)
+                shadow_operand = self.parse(node.named_children[index], statements)
                 if index == 0:
-                    last_assign_result = shadow_oprand
+                    last_assign_result = shadow_operand
                     continue
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": last_assign_result, "operand2": shadow_oprand}})
+                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": last_assign_result, "operand2": shadow_operand}})
                 last_assign_result = tmp_var
             return tmp_var
 
         else:
             for child in node.named_children:
                 tmp_var = self.tmp_variable()
-                shadow_oprand = self.parse(child, statements)
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_oprand}})
+                shadow_operand = self.parse(child, statements)
+                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_operand}})
                 return tmp_var
 
     def template_substitution(self, node: Node, statements: list, replacement: list):

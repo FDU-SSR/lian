@@ -7,7 +7,6 @@ from collections import deque
 import lian.config.config as config
 import networkx as nx
 
-from lian.events.default_event_handlers.this_field_write import access_path_formatter
 from lian.util import util
 from lian.util.readable_gir import get_gir_str
 from lian.taint.rule_manager import RuleManager, Rule
@@ -376,7 +375,7 @@ class TaintRuleApplier:
 
             for state_node in state_nodes:
                 # 格式化访问路径
-                access_path = access_path_formatter(state_node.access_path)
+                access_path = util.access_path_formatter(state_node.access_path)
                 if access_path in [rule.name, rule.target]:
                     return True
 
@@ -410,7 +409,7 @@ class TaintRuleApplier:
                 state_access_path = state_node.access_path
                 if isinstance(state_access_path, str):
                     continue
-                access_path = access_path_formatter(state_access_path)
+                access_path = util.access_path_formatter(state_access_path)
 
                 if len(access_path) == 0:
                     access_path = method_symbol_node.name
@@ -630,7 +629,7 @@ class TaintRuleApplier:
                 symbol_node, state_nodes = self.taint_analysis.get_stmt_define_symbol_and_states_node(node)
                 if state_nodes:
                     for state_node in state_nodes:
-                        access_path = access_path_formatter(state_node.access_path)
+                        access_path = util.access_path_formatter(state_node.access_path)
                         if access_path == rule.target:
                             return True
                 # 3. 简单的 src/dst 规则 (如 src: receiver)
@@ -859,18 +858,6 @@ class TaintAnalysis:
                         node_list.append(defined_symbol_node)
 
         return node_list
-
-    def access_path_formatter(self, state_access_path):
-        key_list = []
-        for item in state_access_path:
-            key = item.key
-            key = key if isinstance(key, str) else str(key)
-            if key != "":
-                key_list.append(key)
-
-        # Concatenate all key values using dot notation
-        access_path = '.'.join(key_list)
-        return access_path
 
     def find_sinks(self):
         # 找到所有的sink函数或者语句

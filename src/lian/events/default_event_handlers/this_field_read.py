@@ -12,9 +12,8 @@ from lian.config.constants import (
 import lian.events.event_return as er
 from lian.util import util
 from lian.util.loader import Loader
-from lian.config.constants import LIAN_INTERNAL
 
-def check_this_read(receiver_symbol, receiver_states, frame):
+def is_this_receiver(receiver_symbol, receiver_states, frame):
     this_flag = False
     if len(receiver_states) != 0:
         for each_receiver_state_index in receiver_states:
@@ -25,6 +24,8 @@ def check_this_read(receiver_symbol, receiver_states, frame):
     if receiver_symbol.name != LIAN_INTERNAL.THIS and this_flag == False:
         return False
     return True
+
+check_this_read = is_this_receiver
 
 def resolve_this_field_method(data: EventData):
     in_data = data.in_data

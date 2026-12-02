@@ -548,7 +548,7 @@ class UnitIDToMethodIDLoader(OneToManyMapLoader):
         self._dirty = True
 
 
-class ClassIdToNameLoader(OneToManyMapLoader):
+class ClassIDToNameLoader(OneToManyMapLoader):
     def __init__(self, path):
         super().__init__(path, schema.class_id_to_class_name_schema)
 
@@ -558,6 +558,9 @@ class ClassIdToNameLoader(OneToManyMapLoader):
         self.one_to_many[class_name].add(class_id)
         self.many_to_one[class_id] = class_name
         self._dirty = True
+
+
+ClassIdToNameLoader = ClassIDToNameLoader
 
 
 class MethodIDToMethodNameLoader(OneToManyMapLoader):

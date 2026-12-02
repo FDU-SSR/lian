@@ -1,16 +1,15 @@
 import ast
 import copy
-import pdb
 import pprint
 from lian.config.constants import ABC_INTERNAL as AnalyzerInternal
 from lian.util import util
 class prepare_code:
-    def __init__(self, ananymous_func_to_scope = {}):
+    def __init__(self, anonymous_func_to_scope = None):
         self.module_literal = []
         self.module_record = []
         self.class_to_parent = {}
-        self.ananymous_func = []
-        self.ananymous_func_to_scope = ananymous_func_to_scope
+        self.anonymous_funcs = []
+        self.anonymous_func_to_scope = {} if anonymous_func_to_scope is None else anonymous_func_to_scope
     def integrate(self, code):
 
         integrated_code = []
@@ -109,12 +108,12 @@ class prepare_code:
                         "methods": [func]
                     }
                 })
-        new_integrated_code = self.intergrate_method_in_module(integrated_code)
+        new_integrated_code = self.integrate_method_in_module(integrated_code)
 
             
         return new_integrated_code
 
-    def intergrate_method_in_module(self, integrated_code):
+    def integrate_method_in_module(self, integrated_code):
         new_intergrated_code = []
         for module in integrated_code:
             method_to_lexenv = {}
@@ -147,7 +146,7 @@ class prepare_code:
                                 has_class = True
 
                                 if not self.find_function_target_scope(scope_list[1:], nested_class, method):
-                                    self.find_ananymous_function_target_scope(scope_list[1:], nested_class, method) 
+                                    self.find_anonymous_function_target_scope(scope_list[1:], nested_class, method)
 
                         if not has_class:
                             self.add_nest_class(new_module, scope_name, method, parent_name)
@@ -166,11 +165,11 @@ class prepare_code:
         if len(scope_list) == 0:
             if "method_decl" in methods_or_body:
                 methods_or_body["method_decl"]["body"].insert(0, method)
-                self.ananymous_func.append(method)
+                self.anonymous_funcs.append(method)
                 return True
             elif "class_decl" in methods_or_body:
                 methods_or_body["class_decl"]["methods"].append(method)
-                self.ananymous_func.append(method)
+                self.anonymous_funcs.append(method)
                 return True
             return False
         result = False
@@ -191,19 +190,16 @@ class prepare_code:
         return result
 
     # 根据scope放置函数失败，则根据definefunc来放置函数
-    def find_ananymous_function_target_scope(self, scope_list, methods_or_body, method):
+    def find_anonymous_function_target_scope(self, scope_list, methods_or_body, method):
         func_name = method["method_decl"]["name"]
-        # print(func_name)
-        # print(method["method_decl"]["scope_name"])
-        # print(self.ananymous_func_to_scope)
-        if func_name not in self.ananymous_func_to_scope:
+        if func_name not in self.anonymous_func_to_scope:
             return
-        parent_func = self.ananymous_func_to_scope[func_name]
+        parent_func = self.anonymous_func_to_scope[func_name]
 
-        for func in self.ananymous_func:
+        for func in self.anonymous_funcs:
             if func["method_decl"]["name"] == parent_func:
                 func["method_decl"]["body"].insert(0, method)
-                self.ananymous_func.append(method)
+                self.anonymous_funcs.append(method)
                 break
 
 

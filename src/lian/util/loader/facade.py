@@ -20,7 +20,7 @@ from lian.util.loader.basic_loaders import (
     ClassIDToMethodIDLoader,
     ClassIDToMethodsLoader,
     ClassIDToStmtIDLoader,
-    ClassIdToNameLoader,
+    ClassIDToNameLoader,
     EntryPointsLoader,
     ExternalSymbolIDCollectionLoader,
     GroupedMethodsLoader,
@@ -188,7 +188,7 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_FIELD_ID_PATH)
         )
 
-        self._class_id_to_class_name_loader = ClassIdToNameLoader(
+        self._class_id_to_class_name_loader = ClassIDToNameLoader(
             os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_CLASS_NAME_PATH)
         )
 
@@ -560,13 +560,13 @@ class Loader(LoaderQueryMixin):
             config.P2_BUNDLE_CACHE_CAPACITY
         )
 
-        self.method_header_cache = util.LRUCache(config.METHOD_HEADER_CACHE_CAPABILITY)
+        self.method_header_cache = util.LRUCache(config.METHOD_HEADER_CACHE_CAPACITY)
         self._method_decl_parameters_cache = util.LRUCache(
-            config.METHOD_HEADER_CACHE_CAPABILITY
+            config.METHOD_HEADER_CACHE_CAPACITY
         )
-        self.method_body_cache = util.LRUCache(config.METHOD_BODY_CACHE_CAPABILITY)
+        self.method_body_cache = util.LRUCache(config.METHOD_BODY_CACHE_CAPACITY)
         self._method_gir_viewer_cache = util.LRUCache(config.P2_DECODED_CACHE_CAPACITY)
-        self.stmt_scope_cache = util.LRUCache(config.STMT_SCOPE_CACHE_CAPABILITY)
+        self.stmt_scope_cache = util.LRUCache(config.STMT_SCOPE_CACHE_CAPACITY)
 
         self._all_loaders = self.init_loading()
 

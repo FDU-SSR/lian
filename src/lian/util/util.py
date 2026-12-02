@@ -545,7 +545,6 @@ def add_to_dict_with_default_list(d, key, value):
     if isinstance(value, (set, list)):
         d[key].extend(value)
     else:
-        print(d, key, d[key])
         d[key].append(value)
 
 def add_to_list_with_default_set(l: list, index, value, max_len=None):
@@ -678,12 +677,21 @@ def replace_weight_to_label_in_dot(file_name):
     with open(file_name, 'w') as file:
         file.writelines(lines)
 
-def access_path_formatter(access_path):
+def access_path_formatter(access_path, skip_temp_call=False):
+    if not access_path:
+        return ""
     if isinstance(access_path, str):
         return access_path
 
     parts = []
     for p in access_path:
         key_value = getattr(p, 'key', p)
-        parts.append(str(key_value))
+        key_str = key_value if isinstance(key_value, str) else str(key_value)
+        if not key_str:
+            continue
+        if skip_temp_call and key_str.startswith("%vv"):
+            if getattr(p, "kind", None) == 13 and parts:
+                parts[-1] += "()"
+            continue
+        parts.append(key_str)
     return ".".join(parts)

@@ -115,12 +115,12 @@ class Parser(common_parser.Parser):
                 if cur_node.type in start_end_tag:
                     continue
                 tmp_var = self.tmp_variable()
-                shadow_oprand = self.parse(cur_node, statements)
+                shadow_operand = self.parse(cur_node, statements)
                 if index == 1:
-                    last_assign_result = shadow_oprand
+                    last_assign_result = shadow_operand
                     continue
-                if shadow_oprand:
-                    self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": last_assign_result, "operand2": shadow_oprand}})
+                if shadow_operand:
+                    self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": last_assign_result, "operand2": shadow_operand}})
                     last_assign_result = tmp_var
             return tmp_var
 
@@ -128,9 +128,9 @@ class Parser(common_parser.Parser):
             if child.type in start_end_tag:
                 continue
             tmp_var = self.tmp_variable()
-            shadow_oprand = self.parse(child, statements)
-            # self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_oprand}}
-            return shadow_oprand
+            shadow_operand = self.parse(child, statements)
+            # self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_operand}}
+            return shadow_operand
 
     def concatenated_string(self, node: Node, statements: list, replacement):
         pass

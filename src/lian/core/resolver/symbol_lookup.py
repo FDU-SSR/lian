@@ -310,21 +310,6 @@ class SymbolLookupMixin:
                 return stmt.receiver_object + '.' + stmt.field
             else:
                 return stmt.field
-        def access_path_formatter(state_access_path):
-            key_list = []
-
-            for item in state_access_path:
-                key = item.key
-                key = key if isinstance(key, str) else str(key)
-                # 处理非空且不以%vv开头的key
-                if key and not key.startswith("%vv"):
-                    key_list.append(key)
-                # 处理以%vv开头且kind为13(call)的情况，添加()后缀
-                elif key.startswith("%vv") and item.kind == 13 and key_list:
-                    key_list[-1] = key_list[-1] + "()"
-
-            return '.'.join(key_list)
-
         if not status.used_symbols:
             return "None"
 
@@ -338,7 +323,7 @@ class SymbolLookupMixin:
                 name_state = s2space[index]
 
                 if isinstance(name_state, State) and len(name_state.access_path) > 0:
-                    access_path = access_path_formatter(name_state.access_path)
+                    access_path = util.access_path_formatter(name_state.access_path, skip_temp_call=True)
                     break
 
             return access_path

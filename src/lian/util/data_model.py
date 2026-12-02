@@ -322,7 +322,7 @@ class DataModel:
             if not util.isna(value)
         }
 
-    def search_block_start_end_indics(self, block_id):
+    def search_block_start_end_indices(self, block_id):
         if util.isna(block_id):
             return None
 
@@ -331,8 +331,10 @@ class DataModel:
 
         return list(self._get_index_column_positions("stmt_id", block_id))
 
+    search_block_start_end_indics = search_block_start_end_indices
+
     def read_block(self, block_id, reset_index = False):
-        block_start_end = self.search_block_start_end_indics(block_id)
+        block_start_end = self.search_block_start_end_indices(block_id)
         if block_start_end is None:
             return []
         if len(block_start_end) != 2:
@@ -345,7 +347,7 @@ class DataModel:
         return block
 
     def read_block_with_block_stmts(self, block_id, reset_index = False):
-        block_start_end = self.search_block_start_end_indics(block_id)
+        block_start_end = self.search_block_start_end_indices(block_id)
         if block_start_end is None:
             return []
         if len(block_start_end) < 2:
@@ -360,7 +362,7 @@ class DataModel:
         ids = [-1]
         for block_id in multi_block_ids:
             if not util.isna(block_id):
-                block_start_end = self.search_block_start_end_indics(block_id)
+                block_start_end = self.search_block_start_end_indices(block_id)
                 if block_start_end is not None:
                     ids.extend(block_start_end)
         return max(ids)

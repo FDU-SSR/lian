@@ -292,7 +292,7 @@ class GIRParser:
         self.output_path = output_path
         self.max_rows = config.MAX_ROWS
         self.count = 0
-        self.ananymous_func_to_scope = {}
+        self.anonymous_func_to_scope = {}
         self._ast_parser_cache = {}
 
     def obtain_ast_parser(self, lang: lang_config.LangConfig):
@@ -377,7 +377,7 @@ class GIRParser:
         parser = lang.parser(self.options, unit_info)
         parser.ast_parser = ast_parser
         parser.parse_gir(tree.root_node, gir_statements)
-        self.ananymous_func_to_scope = getattr(parser, "ananymous_func_to_scope", {})
+        self.anonymous_func_to_scope = getattr(parser, "anonymous_func_to_scope", {})
         return gir_statements
 
     def parse_unit_to_unflattened_gir(self, unit_info, file_unit, lang_option, lang_table):
@@ -390,7 +390,7 @@ class GIRParser:
         event = EventData(lang_option, EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED, gir_statements)
         self.event_manager.notify(event)
         if lang_option == "abc":
-            event.out_data = prepare_code(self.ananymous_func_to_scope).run(event.out_data)
+            event.out_data = prepare_code(self.anonymous_func_to_scope).run(event.out_data)
         return event.out_data
 
     def flatten_unit_gir(self, current_node_id, lang_option, unflattened_gir):

@@ -1119,9 +1119,9 @@ class StmtDefUseAnalysis:
         defined_symbol = self.symbol_state_space[status.defined_symbol]
         default_value_symbol_id = -1
         if status.used_symbols:
-            defalut_value_symbol = self.symbol_state_space[status.used_symbols[0]]
-            if isinstance(defalut_value_symbol, Symbol):
-                default_value_symbol_id = defalut_value_symbol.symbol_id
+            default_value_symbol = self.symbol_state_space[status.used_symbols[0]]
+            if isinstance(default_value_symbol, Symbol):
+                default_value_symbol_id = default_value_symbol.symbol_id
         if isinstance(defined_symbol, Symbol):
             self.frame.method_def_use_summary.parameter_symbol_ids.add((defined_symbol.symbol_id, default_value_symbol_id))
             self.frame.method_def_use_summary.local_symbol_ids.add(defined_symbol.symbol_id)
