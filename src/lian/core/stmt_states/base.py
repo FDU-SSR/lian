@@ -1,0 +1,735 @@
+#!/usr/bin/env python3
+
+import numpy as np
+
+from lian.config import config
+from lian.config.constants import (
+    ANALYSIS_PHASE_ID,
+    LIAN_INTERNAL,
+    SFG_EDGE_KIND,
+    SFG_NODE_KIND,
+    STATE_TYPE_KIND,
+    SYMBOL_OR_STATE,
+)
+from lian.util import util
+from lian.util.loader import Loader
+from lian.core.resolver import Resolver
+from lian.common_structs import (
+    AccessPoint,
+    CallGraph,
+    ComputeFrame,
+    ComputeFrameStack,
+    MethodSummaryTemplate,
+    SFGEdge,
+    SFGNode,
+    State,
+    StateDefNode,
+    StateFlowGraph,
+    StmtStatus,
+    Symbol,
+    SymbolDefNode,
+    SymbolStateSpace,
+)
+
+
+class StmtStatesBase:
+    def __init__(
+        self, analysis_phase_id, event_manager, loader: Loader, resolver: Resolver,
+        compute_frame: ComputeFrame, call_graph: CallGraph, analyzed_method_list=[], complete_graph=False
+    ):
+        self.event_manager = event_manager
+        self.loader:Loader = loader
+        self.resolver: Resolver = resolver
+        self.frame: ComputeFrame = compute_frame
+        self.frame_stack: ComputeFrameStack = compute_frame.frame_stack
+        self.call_graph = call_graph
+        self.analyzed_method_list = analyzed_method_list
+        self.unit_id = self.frame.unit_id
+        self.lang = self.frame.lang
+        self.analysis_phase_id = analysis_phase_id
+        self.sfg: StateFlowGraph = self.frame.state_flow_graph
+        self.used_symbol_id_to_indexes = {}
+        self.complete_graph = complete_graph
+
+        # if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
+        #     self.complete_graph = False
+
+        self.context = None
+        if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
+            self.context = self.frame.get_context()
+
+        self.state_analysis_handlers = {
+            "comment_stmt": self.regular_stmt_state,
+            "package_stmt": self.regular_stmt_state,
+            "echo_stmt": self.regular_stmt_state,
+            "exit_stmt": self.regular_stmt_state,
+            "return_stmt": self.regular_stmt_state,
+            "yield_stmt": self.regular_stmt_state,
+            "sync_stmt": self.regular_stmt_state,
+            "label_stmt": self.regular_stmt_state,
+            "throw_stmt": self.regular_stmt_state,
+            "try_stmt": self.regular_stmt_state,
+            "catch_stmt": self.regular_stmt_state,
+            "asm_stmt": self.regular_stmt_state,
+            "assert_stmt": self.regular_stmt_state,
+            "pass_stmt": self.regular_stmt_state,
+            "with_stmt": self.regular_stmt_state,
+            "await_stmt": self.regular_stmt_state,
+            "catch_clause": self.regular_stmt_state,
+            "unsafe_block": self.regular_stmt_state,
+
+            "if_stmt": self.control_flow_stmt_state,
+            "dowhile_stmt": self.control_flow_stmt_state,
+            "while_stmt": self.control_flow_stmt_state,
+            "for_stmt": self.control_flow_stmt_state,
+            "switch_stmt": self.control_flow_stmt_state,
+            "case_stmt": self.control_flow_stmt_state,
+            "default_stmt": self.control_flow_stmt_state,
+            "switch_type_stmt": self.control_flow_stmt_state,
+            "break_stmt": self.regular_stmt_state,
+            "continue_stmt": self.regular_stmt_state,
+            "goto_stmt": self.control_flow_stmt_state,
+            "block": self.control_flow_stmt_state,
+            "block_start": self.regular_stmt_state,
+
+            "forin_stmt": self.forin_stmt_state,
+            "for_value_stmt": self.forin_stmt_state,
+
+            "import_stmt": self.import_stmt_state,
+            "from_import_stmt": self.from_import_stmt_state,
+            "export_stmt": self.export_stmt_state,
+            "export_from_stmt": self.export_from_stmt_state,
+            "require_stmt": self.require_stmt_state,
+
+            "assign_stmt": self.assign_stmt_state,
+            "call_stmt": self.call_stmt_state,
+            "object_call_stmt":self.object_call_state,
+            "global_stmt": self.global_stmt_state,
+            "nonlocal_stmt": self.nonlocal_stmt_state,
+            "type_cast_stmt": self.type_cast_stmt_state,
+            "type_alias_decl": self.type_alias_decl_state,
+            "phi_stmt": self.phi_stmt_state,
+
+            "namespace_decl": self.namespace_decl_stmt_state,
+            "class_decl": self.class_decl_stmt_state,
+            "record_decl": self.class_decl_stmt_state,
+            "interface_decl": self.class_decl_stmt_state,
+            "enum_decl": self.class_decl_stmt_state,
+            "struct_decl": self.class_decl_stmt_state,
+            "enum_constants": self.regular_stmt_state,
+            "annotation_type_decl": self.regular_stmt_state,
+            "annotation_type_elements_decl": self.regular_stmt_state,
+
+            "parameter_decl": self.parameter_decl_stmt_state,
+            "variable_decl": self.variable_decl_stmt_state,
+            "method_decl": self.method_decl_stmt_state,
+
+            "new_array": self.new_array_stmt_state,
+            "new_object": self.new_object_stmt_state,
+            "new_record": self.new_record_stmt_state,
+            "new_set": self.new_set_stmt_state,
+            "new_struct": self.new_object_stmt_state,
+
+            "addr_of": self.addr_of_stmt_state,
+            "mem_read": self.mem_read_stmt_state,
+            "mem_write": self.mem_write_stmt_state,
+            "array_write": self.common_element_write_stmt_state,
+            "array_read": self.common_element_read_stmt_state,
+            "array_insert": self.array_insert_stmt_state,
+            "array_append": self.array_append_stmt_state,
+            "array_extend": self.array_extend_stmt_state,
+            "record_extend": self.record_extend_stmt_state,
+            "record_write": self.field_write_stmt_state,
+            "field_write": self.field_write_stmt_state,
+            "field_read": self.field_read_stmt_state,
+            "field_addr": self.field_addr_stmt_state,
+            "slice_write": self.slice_write_stmt_state,
+            "slice_read": self.slice_read_stmt_state,
+            "del_stmt": self.del_stmt_state,
+            "unset_stmt": self.unset_stmt_state,
+        }
+
+    def run(self, stmt_id, stmt, status: StmtStatus, in_states, used_symbol_id_to_indexes):
+        self.used_symbol_id_to_indexes = used_symbol_id_to_indexes
+        handler = self.state_analysis_handlers.get(stmt.operation, None)
+        result = None
+        if handler is None:
+            result = self.regular_stmt_state(stmt_id, stmt, status, in_states)
+        else:
+            result = handler(stmt_id, stmt, status, in_states)
+        self.used_symbol_id_to_indexes = {}
+        return result
+
+    def _copy_access_path(self, access_path):
+        if not access_path:
+            return []
+        return [
+            AccessPoint(kind=p.kind, key=p.key, state_id=p.state_id)
+            for p in access_path
+        ]
+
+    def copy_and_extend_access_path(self, original_access_path, access_point):
+        new_path: list = original_access_path.copy()
+        if len(new_path) < config.MAX_ACCESS_PATH_LEN:
+            new_path.append(access_point)
+        return new_path
+
+    def _cap_tangping_elements(self, elements):
+        return self.frame.symbol_state_space.cap_state_indexes(
+            elements, config.MAX_TANGPING_ELEMENTS, dedup_state_id=True
+        )
+
+    def _find_subsuming_state_index(self, grp):
+        space = self.frame.symbol_state_space
+        best_idx = max(
+            grp,
+            key=lambda i: (
+                int(space[i].tangping_flag),
+                len(space[i].fields),
+                len(space[i].array),
+                len(space[i].tangping_elements),
+                i,
+            ),
+        )
+        best = space[best_idx]
+        for idx in grp:
+            if idx == best_idx:
+                continue
+            other = space[idx]
+            if (
+                (other.tangping_flag and not best.tangping_flag)
+                or (other.tangping_elements and not other.tangping_elements.issubset(best.tangping_elements))
+                or len(other.array) > len(best.array)
+                or any(arr_set and not arr_set.issubset(best.array[i]) for i, arr_set in enumerate(other.array))
+                or any(fset and (k not in best.fields or not fset.issubset(best.fields[k])) for k, fset in other.fields.items())
+            ):
+                return -1
+        return best_idx
+
+    def _dedup_state_indexes_by_state_id(self, state_indexes, stmt_id, stmt, status: StmtStatus, memo=None):
+        if not state_indexes:
+            return set()
+        space = self.frame.symbol_state_space
+        if len(state_indexes) == 1:
+            return space.cap_state_indexes(state_indexes, config.MAX_FIELD_STATES)
+
+        space_len = len(space)
+        groups = {}
+        result = set()
+        has_dup = False
+        for raw_idx in state_indexes:
+            if isinstance(raw_idx, (int, np.integer)):
+                idx = int(raw_idx)
+                state = space[idx] if 0 <= idx < space_len else None
+            else:
+                idx = raw_idx
+                state = None
+            if isinstance(state, State) and state.state_id != -1:
+                grp = groups.setdefault(state.state_id, [])
+                grp.append(idx)
+                if len(grp) > 1:
+                    has_dup = True
+            else:
+                result.add(idx)
+
+        if not has_dup:
+            return space.cap_state_indexes(state_indexes, config.MAX_FIELD_STATES)
+
+        if memo is None:
+            memo = {}
+        for sid, grp in groups.items():
+            if len(grp) == 1:
+                result.add(grp[0])
+            elif sid not in memo and (subsuming := self._find_subsuming_state_index(grp)) != -1:
+                result.add(subsuming)
+            else:
+                result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo))
+
+        return space.cap_state_indexes(result, config.MAX_FIELD_STATES)
+
+    def make_state_tangping(self, new_state):
+        new_state.tangping_flag = True
+        for each_array in new_state.array:
+            new_state.tangping_elements.update(each_array)
+        for each_field in new_state.fields.values():
+            new_state.tangping_elements.update(each_field)
+        new_state.array = []
+        new_state.fields = {}
+        new_state.tangping_elements = self._cap_tangping_elements(new_state.tangping_elements)
+
+    def make_state_index_tangping_and_ensure_not_empty(self, new_state_index, status, stmt_id, stmt):
+        new_state = self.frame.symbol_state_space[new_state_index]
+        if not isinstance(new_state, State):
+            return
+
+        self.make_state_tangping(new_state)
+        if new_state.tangping_elements:
+            return
+        tmp_state_index = self.create_state_and_add_space(
+            status=status,
+            stmt_id=stmt_id,
+            source_symbol_id=new_state.source_symbol_id,
+            data_type=new_state.data_type,
+            source_state_id=new_state.source_state_id,
+        )
+        new_state.tangping_elements.add(tmp_state_index)
+        self.sfg.add_edge(
+            self.make_state_sfg_node(new_state_index),
+            self.make_state_sfg_node(tmp_state_index),
+            self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=stmt.operation)
+        )
+
+    def make_symbol_or_state_sfg_node(self, node_index):
+        node = self.frame.symbol_state_space[node_index]
+        if isinstance(node, Symbol):
+            return SFGNode(
+                node_type=SFG_NODE_KIND.SYMBOL,
+                def_stmt_id=node.stmt_id,
+                index=node_index,
+                node_id=node.symbol_id,
+                context=self.context,
+                name=node.name,
+            )
+        elif isinstance(node, State):
+            return SFGNode(
+                node_type=SFG_NODE_KIND.STATE,
+                def_stmt_id=node.stmt_id,
+                index=node_index,
+                node_id=node.state_id,
+                context=self.context,
+                access_path=node.access_path,
+            )
+        return None
+
+    def make_symbol_sfg_node(self, node_index):
+        node = self.frame.symbol_state_space[node_index]
+        if isinstance(node, Symbol):
+            return SFGNode(
+                node_type=SFG_NODE_KIND.SYMBOL,
+                def_stmt_id=node.stmt_id,
+                index=node_index,
+                node_id=node.symbol_id,
+                context=self.context,
+                name=node.name,
+            )
+        return None
+
+    def make_used_symbol_sfg_node(self, node_index):
+        node = self.frame.symbol_state_space[node_index]
+        if isinstance(node, Symbol):
+            symbol_id = node.symbol_id
+            if node.symbol_id not in self.used_symbol_id_to_indexes:
+                return SFGNode(
+                    node_type=SFG_NODE_KIND.SYMBOL,
+                    def_stmt_id=node.stmt_id,
+                    index=node_index,
+                    node_id=node.symbol_id,
+                    context=self.context,
+                    name=node.name,
+                )
+            result = []
+            for real_index in self.used_symbol_id_to_indexes[symbol_id]:
+                result.append(self.make_symbol_sfg_node(real_index))
+            return result
+        return None
+
+    def make_state_sfg_node(self, node_index):
+        node = self.frame.symbol_state_space[node_index]
+        if isinstance(node, State):
+            return SFGNode(
+                node_type=SFG_NODE_KIND.STATE,
+                def_stmt_id=node.stmt_id,
+                index=node_index,
+                node_id=node.state_id,
+                context=self.context,
+                access_path=node.access_path,
+            )
+        return None
+
+    def make_state_sfg_node_with_no_context(self, node_index):
+        node = self.frame.symbol_state_space[node_index]
+        if isinstance(node, State):
+            return SFGNode(
+                node_type=SFG_NODE_KIND.STATE,
+                def_stmt_id=node.stmt_id,
+                index=node_index,
+                node_id=node.state_id,
+                access_path=node.access_path,
+            )
+        return None
+
+    def make_stmt_sfg_edge(self, stmt_id, edge_type=SFG_EDGE_KIND.SYMBOL_FLOW, round=-1, name=""):
+        return SFGEdge(edge_type=edge_type, stmt_id=stmt_id, round=round, name=name)
+
+    def is_state_a_class_decl(self, state):
+        if state.data_type == LIAN_INTERNAL.CLASS_DECL:
+            return True
+        if self.loader.is_class_decl(state.value):
+            return True
+        return False
+
+    def is_state_a_unit(self, state):
+        if state.data_type == LIAN_INTERNAL.UNIT:
+            return True
+
+    def is_state_a_method_decl(self, state):
+        if state.data_type == LIAN_INTERNAL.METHOD_DECL:
+            return True
+        if self.loader is not None and self.loader.is_method_decl(state.value):
+            return True
+        return False
+
+    def _filter_tangping_elements_for_field(self, tangping_elements, field_name, field_state_type):
+        if len(field_name) > 0 and field_state_type != STATE_TYPE_KIND.ANYTHING:
+            filtered = set()
+            for elem_idx in tangping_elements:
+                elem_state = self.frame.symbol_state_space[elem_idx]
+                if isinstance(elem_state, State) and self.is_state_a_method_decl(elem_state):
+                    m_id = util.str_to_int(elem_state.value)
+                    m_name = (
+                        self.loader.convert_method_id_to_method_name(m_id)
+                        if (m_id and self.loader is not None)
+                        else ""
+                    )
+                    if m_name:
+                        if m_name == field_name:
+                            filtered.add(elem_idx)
+                    else:
+                        filtered.add(elem_idx)
+                else:
+                    filtered.add(elem_idx)
+            return filtered
+        return tangping_elements
+
+    def node_is_state(self, node):
+        if isinstance(node, SFGNode) and node.node_type == SFG_NODE_KIND.STATE:
+            return True
+        return False
+
+    def is_first_round(self, stmt_id):
+        return self.frame.stmt_counters[stmt_id] == 0
+
+    def create_state_and_add_space(
+        self, status: StmtStatus, stmt_id, source_symbol_id=-1, source_state_id=-1, value="", data_type="",
+        state_type=STATE_TYPE_KIND.REGULAR, access_path=[], overwritten_flag=False, parent_state=None, parent_state_index = -1,args = None, edge_name = None
+    ):
+        item = State(
+            stmt_id=stmt_id,
+            value=value,
+            source_symbol_id=source_symbol_id,
+            source_state_id=source_state_id,
+            data_type=str(data_type),
+            state_type=state_type,
+            access_path=access_path,
+            fields={},
+            array=[]
+        )
+
+        index = self.frame.symbol_state_space.add(item)
+        state_def_node = StateDefNode(index=index, state_id=item.state_id, stmt_id=stmt_id)
+        util.add_to_dict_with_default_set(
+            self.frame.defined_states,
+            item.state_id,
+            state_def_node
+        )
+        if parent_state:
+            self.frame.state_flow_graph.add_edge(
+                SFGNode(
+                    node_type=SFG_NODE_KIND.STATE,
+                    def_stmt_id=parent_state.stmt_id,
+                    index=parent_state_index,
+                    node_id=parent_state.state_id,
+                    # context=self.context,
+                    access_path=parent_state.access_path,
+                ),
+                SFGNode(
+                    node_type=SFG_NODE_KIND.STATE,
+                    def_stmt_id=item.stmt_id,
+                    index=index,
+                    node_id=item.state_id,
+                    # context=self.context,
+                    access_path=item.access_path,
+                ),
+                SFGEdge(
+                    edge_type=SFG_EDGE_KIND.STATE_INCLUSION,
+                    stmt_id=stmt_id
+                )
+            )
+        if args:
+            positional_args = args.positional_args
+            for pos_arg in positional_args:
+                for arg in pos_arg:
+                    arg_state = self.frame.symbol_state_space[arg.index_in_space]
+                    self.frame.state_flow_graph.add_edge(
+                        SFGNode(
+                            node_type=SFG_NODE_KIND.STATE,
+                            def_stmt_id=arg_state.stmt_id,
+                            index=arg.index_in_space,
+                            node_id=arg.state_id,
+                            # context=self.context,
+                            access_path=arg_state.access_path,
+                        ),
+                        SFGNode(
+                            node_type=SFG_NODE_KIND.STATE,
+                            def_stmt_id=item.stmt_id,
+                            index=index,
+                            node_id=item.state_id,
+                            # context=self.context,
+                            access_path=item.access_path,
+                        ),
+                        SFGEdge(
+                            edge_type=SFG_EDGE_KIND.STATE_INCLUSION,
+                            stmt_id=stmt_id,
+                            name=edge_name,
+                        )
+                    )
+        # if state_def_node not in self.frame.all_state_defs:
+        #     self.frame.state_bit_vector_manager.add_bit_id(state_def_node)
+        #     self.frame.all_state_defs.add(state_def_node)
+        # status.defined_states.add(index)
+
+        # 如果新建的state是基于我们在generate_external_state里手动给的state，说明该symbol也被我们define了，需添加到define集合中
+        # if overwritten_flag and source_state_id in self.frame.initial_state_to_external_symbol:
+        #     symbol_id = self.frame.initial_state_to_external_symbol[source_state_id]
+        #     if symbol_id != self.frame.method_def_use_summary.this_symbol_id:
+        #         self.frame.method_def_use_summary.defined_external_symbol_ids.add(symbol_id)
+        return index
+
+    def create_copy_of_state_and_add_space(self, status: StmtStatus, stmt_id, state_index, stmt, array_override=None):
+        state = self.frame.symbol_state_space[state_index]
+        if not isinstance(state, State):
+            return -1
+        new_state = state.copy(stmt_id, array_override=array_override)
+        index = self.frame.symbol_state_space.add(new_state)
+        state_id = state.state_id
+        if state_id != -1:
+            state_def_node = StateDefNode(index=index, state_id=state_id, stmt_id=stmt_id)
+            util.add_to_dict_with_default_set(
+                self.frame.defined_states,
+                state_id,
+                state_def_node
+            )
+            if state_def_node not in self.frame.all_state_defs:
+                self.frame.state_bit_vector_manager.add_bit_id(state_def_node)
+                self.frame.all_state_defs.add(state_def_node)
+
+        self.sfg.add_edge(
+            self.make_state_sfg_node(state_index),
+            self.make_state_sfg_node(index),
+            self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_COPY, name=stmt.operation)
+        )
+
+        status.defined_states.discard(state_index)
+        status.defined_states.add(index)
+        return index
+
+    def create_copy_of_symbol_and_add_space(self, status: StmtStatus, stmt_id, symbol: Symbol):
+        new_symbol = symbol.copy(stmt_id)
+        new_symbol_index = self.frame.symbol_state_space.add(new_symbol)
+
+        util.add_to_dict_with_default_set(
+            self.frame.defined_symbols,
+            new_symbol.symbol_id,
+            SymbolDefNode(
+                index=new_symbol_index, symbol_id=new_symbol.symbol_id, stmt_id=stmt_id
+            )
+        )
+        status.implicitly_defined_symbols.append(new_symbol_index)
+
+        return new_symbol_index
+
+    def create_unsolved_state_and_update_symbol(
+        self, status, stmt_id, receiver_symbol, data_type="", state_type=STATE_TYPE_KIND.UNSOLVED
+    ):
+        if isinstance(receiver_symbol, Symbol):
+            index = self.create_state_and_add_space(
+                status, stmt_id, receiver_symbol.symbol_id, data_type=data_type, state_type=state_type
+            )
+            receiver_symbol.states.add(index)
+        else:
+            index = self.create_state_and_add_space(
+                status, stmt_id, stmt_id, data_type=data_type, state_type=state_type
+            )
+
+        return index
+
+    def read_used_states(self, index, in_states):
+        target = self.frame.symbol_state_space[index]
+        if isinstance(target, Symbol):
+            return in_states.get(target.symbol_id, set())
+        if isinstance(target, State):
+            return {index}
+        return set()
+
+    def find_defined_symbol_index_in_status(self, status: StmtStatus, symbol_id: int):
+        candidate_indexes = [status.defined_symbol, *status.implicitly_defined_symbols]
+        for symbol_index in candidate_indexes:
+            symbol = self.frame.symbol_state_space[symbol_index]
+            if isinstance(symbol, Symbol) and symbol.symbol_id == symbol_id:
+                return symbol_index
+        return -1
+
+    def obtain_states(self, index):
+        s = self.frame.symbol_state_space[index]
+        if isinstance(s, State):
+            return {index}
+        elif isinstance(s, Symbol):
+            return s.states
+        return set()
+
+    def copy_on_write_arg_state(
+        self,
+        stmt_id,
+        stmt,
+        status: StmtStatus,
+        old_arg_state_index,
+        old_to_new_arg_state,
+        old_to_latest_old_arg_state,
+        available_state_indexes_cache=None,
+    ):
+        if old_arg_state_index in old_to_new_arg_state:
+            return old_to_new_arg_state[old_arg_state_index]
+
+        available_state_indexes = None
+        available_defined_states = None
+        if available_state_indexes_cache is not None:
+            available_state_indexes = available_state_indexes_cache.get(
+                "available_state_indexes"
+            )
+            if available_state_indexes is None:
+                available_defined_states = self.frame.state_bit_vector_manager.explain(
+                    status.in_state_bits
+                )
+                available_state_indexes = (
+                    self.resolver._index_available_state_definitions(
+                        self.frame, available_defined_states
+                    )
+                )
+                available_state_indexes_cache["available_state_indexes"] = (
+                    available_state_indexes
+                )
+        else:
+            available_defined_states = self.frame.state_bit_vector_manager.explain(
+                status.in_state_bits
+            )
+
+        latest_old_arg_indexes = self.resolver.retrieve_latest_states(
+            self.frame,
+            stmt_id,
+            self.frame.symbol_state_space,
+            {old_arg_state_index},
+            available_defined_states,
+            old_to_latest_old_arg_state,
+            available_state_indexes=available_state_indexes,
+        )
+        if not latest_old_arg_indexes:
+            return -1
+        latest_old_arg_index = next(iter(latest_old_arg_indexes))
+        new_arg_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, latest_old_arg_index, stmt)
+        old_to_new_arg_state[old_arg_state_index] = new_arg_state_index
+        status.defined_states.add(new_arg_state_index)
+        return new_arg_state_index
+
+    def adjust_indexes(self, callee_space: SymbolStateSpace, callee_summary: MethodSummaryTemplate, index_set: set[int]):
+        result_indexes = set()
+        for index in index_set:
+            new_index = callee_summary.raw_to_new_index.get(index, index)
+            if new_index == -1:
+                continue
+            if self.analysis_phase_id != ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
+                result_indexes.add(new_index)
+                continue
+            if new_index not in callee_space.old_index_to_new_index:
+                continue
+            index_in_appended_space = callee_space.old_index_to_new_index[new_index]
+            result_indexes.add(index_in_appended_space)
+        return result_indexes
+
+    def extract_callee_param_last_states(self, mapping, callee_summary: MethodSummaryTemplate, callee_space: SymbolStateSpace):
+        last_state_indexes = set()
+        parameter_symbol_id = mapping.parameter_symbol_id
+        parameter_symbols = callee_summary.parameter_symbols
+        parameter_last_states = parameter_symbols.get(parameter_symbol_id, set())
+
+        adjusted_indexes = self.adjust_indexes(callee_space, callee_summary, parameter_last_states)
+        for index_in_appended_space in adjusted_indexes:
+            each_parameter_last_state = self.frame.symbol_state_space[index_in_appended_space]
+            if not (each_parameter_last_state and isinstance(each_parameter_last_state, State)):
+                continue
+
+            if mapping.parameter_type == LIAN_INTERNAL.PARAMETER_DECL:
+                last_state_indexes.add(index_in_appended_space)
+
+            elif mapping.parameter_type == LIAN_INTERNAL.PACKED_POSITIONAL_PARAMETER:
+                parameter_access_path = mapping.parameter_access_path
+                parameter_index_in_array = parameter_access_path.key
+                if hasattr(each_parameter_last_state, "array") and \
+                   len(each_parameter_last_state.array) > int(parameter_index_in_array):
+                    states_at_pos = each_parameter_last_state.array[int(parameter_index_in_array)]
+                    for idx in states_at_pos:
+                        last_state_indexes.add(idx)
+
+            elif mapping.parameter_type == LIAN_INTERNAL.PACKED_NAMED_PARAMETER:
+                parameter_access_path = mapping.parameter_access_path
+                parameter_field_name = parameter_access_path.key
+                if hasattr(each_parameter_last_state, "fields"):
+                    states_in_field = each_parameter_last_state.fields.get(parameter_field_name, set())
+                    for idx in states_in_field:
+                        last_state_indexes.add(idx)
+
+        return last_state_indexes
+
+    def read_defined_symbol_states(self, status: StmtStatus):
+        defined_symbol = self.frame.symbol_state_space[status.defined_symbol]
+        if not isinstance(defined_symbol, Symbol):
+            return set()
+
+        return defined_symbol.states
+
+    def unset_key_state_flag(self, symbol_id, state_index, stmt_id=-1):
+        key_state = self.frame.symbol_state_space[state_index]
+        if not (key_state and isinstance(key_state, State)):
+            return
+
+        if key_state.symbol_or_state == SYMBOL_OR_STATE.EXTERNAL_KEY_STATE:
+            key_state.symbol_or_state = SYMBOL_OR_STATE.STATE
+            key_dynamic_content = self.frame.method_summary_template.key_dynamic_content
+            if symbol_id in key_dynamic_content:
+                values = key_dynamic_content[symbol_id]
+                values.discard(state_index)
+
+        if stmt_id > 0:
+            self.frame.method_summary_template.dynamic_call_stmts.discard(stmt_id)
+
+    def tag_key_state_flag(self, stmt_id, symbol_id, state_index):
+        key_state = self.frame.symbol_state_space[state_index]
+        if not (key_state and isinstance(key_state, State)):
+            return
+
+        key_state.symbol_or_state = SYMBOL_OR_STATE.EXTERNAL_KEY_STATE
+        key_dynamic_content = self.frame.method_summary_template.key_dynamic_content
+        util.add_to_dict_with_default_set(
+            key_dynamic_content, symbol_id, state_index
+        )
+        self.frame.method_summary_template.dynamic_call_stmts.add(stmt_id)
+
+    def update_access_path_state_id(self, state_index):
+        state = self.frame.symbol_state_space[state_index]
+        if not isinstance(state, State):
+            return
+        if len(state.access_path) == 0:
+            return
+        last_point = state.access_path[-1]
+        state.access_path[-1] = AccessPoint(
+            kind=last_point.kind,
+            key=last_point.key,
+            state_id=state.state_id,
+        )
+
+    def is_abstract_method(self, callee_method_ids):
+        for stmt_id in callee_method_ids:
+            stmt = self.loader.get_stmt_gir(stmt_id)
+            # why stmt.attrs is nan
+            if isinstance(stmt.attrs, str) and 'abstract' in stmt.attrs:
+                return True
+        return False

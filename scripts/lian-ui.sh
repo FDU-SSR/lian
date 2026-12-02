@@ -1,5 +1,9 @@
-#! /bin/sh
+#!/bin/sh
 
-DIR=$(dirname $(realpath $0))
+DIR=$(dirname "$(realpath "$0")")
+STREAMLIT_BIN="streamlit"
+if [ -x "$DIR/../.venv/bin/streamlit" ]; then
+    STREAMLIT_BIN="$DIR/../.venv/bin/streamlit"
+fi
 
-streamlit run $DIR/app.py --server.showEmailPrompt false --theme.base light
+exec "$STREAMLIT_BIN" run "$DIR/app.py" --server.showEmailPrompt false --theme.base light "$@"

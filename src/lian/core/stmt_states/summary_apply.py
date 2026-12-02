@@ -1,0 +1,765 @@
+#!/usr/bin/env python3
+
+from lian.config import config
+from lian.config.constants import (
+    ACCESS_POINT_KIND,
+    ANALYSIS_PHASE_ID,
+    LIAN_INTERNAL,
+    STATE_TYPE_KIND,
+)
+from lian.util import util
+from lian.common_structs import (
+    AccessPoint,
+    CallSite,
+    MethodCallArguments,
+    MethodSummaryTemplate,
+    P2ResultFlag,
+    ParameterMapping,
+    SimpleWorkList,
+    State,
+    StmtStatus,
+    Symbol,
+    SymbolStateSpace,
+)
+
+
+class SummaryApplyMixin:
+    def apply_parameter_summary_to_args_states(
+        self,
+        stmt_id,
+        stmt,
+        status: StmtStatus,
+        last_state_indexes: set[int],
+        old_arg_state_index,
+        old_to_new_arg_state,
+        parameter_symbol_id=-1,
+        callee_id=-1,
+        deferred_index_updates=None,
+        old_to_latest_old_arg_state=None,
+        available_state_indexes_cache=None,
+        callee_effects=None,
+        skip_if_no_effects=True,
+    ):
+        if old_to_latest_old_arg_state is None:
+            old_to_latest_old_arg_state = {}
+
+        if callee_effects is not None:
+            callee_state_arrays = [s.copy() for s in callee_effects[0]]
+            callee_state_fields = {k: v.copy() for k, v in callee_effects[1].items()}
+            tangping_flag = callee_effects[2]
+            tangping_elements = callee_effects[3].copy()
+        else:
+            (
+                callee_state_arrays,
+                callee_state_fields,
+                tangping_flag,
+                tangping_elements,
+            ) = self.collect_callee_state_effects(last_state_indexes, stmt_id, callee_id, stmt, status)
+
+        if (
+            skip_if_no_effects
+            and not callee_state_arrays
+            and not callee_state_fields
+            and not tangping_flag
+            and not tangping_elements
+        ):
+            return
+
+        new_arg_state_index = self.copy_on_write_arg_state(
+            stmt_id,
+            stmt,
+            status,
+            old_arg_state_index,
+            old_to_new_arg_state,
+            old_to_latest_old_arg_state,
+            available_state_indexes_cache,
+        )
+        if new_arg_state_index == -1:
+            return
+        new_arg_state: State = self.frame.symbol_state_space[new_arg_state_index]
+
+        # 更新caller实参的array/fields/tangping
+        if new_arg_state.tangping_flag or tangping_flag:
+            for arr_set in callee_state_arrays:
+                tangping_elements.update(arr_set)
+            for fset in callee_state_fields.values():
+                tangping_elements.update(fset)
+            self.merge_callee_tangping_into_arg_state(
+                new_arg_state, True, tangping_elements, stmt_id, callee_id
+            )
+            return
+
+        self.merge_callee_arrays_into_arg_state(new_arg_state, callee_state_arrays)
+        self.merge_callee_tangping_into_arg_state(new_arg_state, tangping_flag, tangping_elements, stmt_id, callee_id)
+        touched_fields = self.merge_callee_fields_into_arg_state(
+            stmt_id, stmt, status, new_arg_state, callee_state_fields, parameter_symbol_id
+        )
+        if touched_fields:
+            self.resolve_anything_in_arg_fields(
+                new_arg_state.fields,
+                stmt_id,
+                parameter_symbol_id,
+                callee_id,
+                deferred_index_updates,
+                target_fields=touched_fields,
+            )
+
+    def collect_callee_state_effects(self, last_state_indexes, stmt_id, callee_id, stmt=None, status=None):
+        callee_state_arrays: list[set] = []
+        callee_state_fields = {}
+        tangping_flag = False
+        tangping_elements = set()
+
+        for each_state_index in last_state_indexes:
+            each_last_state = self.frame.symbol_state_space[each_state_index]
+            if not (each_last_state and isinstance(each_last_state, State)):
+                continue
+
+            if each_last_state.tangping_flag:
+                tangping_flag = True
+                tangping_elements.update(each_last_state.tangping_elements)
+
+            for index in range(len(each_last_state.array)):
+                util.add_to_list_with_default_set(callee_state_arrays, index, each_last_state.array[index])
+
+            each_state_fields = each_last_state.fields.copy()
+            for field_name in each_state_fields:
+                util.add_to_dict_with_default_set(callee_state_fields, field_name, each_state_fields[field_name])
+
+        if len(last_state_indexes) > 1 and stmt is not None and status is not None:
+            fuse_memo = {}
+            for field_name, field_set in callee_state_fields.items():
+                if len(field_set) > 1:
+                    callee_state_fields[field_name] = self._dedup_state_indexes_by_state_id(
+                        field_set, stmt_id, stmt, status, memo=fuse_memo
+                    )
+            for idx, arr_set in enumerate(callee_state_arrays):
+                if len(arr_set) > 1:
+                    callee_state_arrays[idx] = self._dedup_state_indexes_by_state_id(
+                        arr_set, stmt_id, stmt, status, memo=fuse_memo
+                    )
+
+        self.resolve_anything_in_arrays(callee_state_arrays, stmt_id, callee_id)
+
+        return callee_state_arrays, callee_state_fields, tangping_flag, tangping_elements
+
+    def resolve_anything_in_arrays(self, callee_state_arrays, stmt_id, callee_id):
+        for index, states in enumerate(callee_state_arrays):
+            for each_array_state_index in list(states):
+                each_array_state = self.frame.symbol_state_space[each_array_state_index]
+                if not isinstance(each_array_state, State):
+                    continue
+                if each_array_state.state_type == STATE_TYPE_KIND.ANYTHING:
+                    self.resolver.resolve_anything_in_summary_generation(
+                        each_array_state_index,
+                        self.frame,
+                        stmt_id,
+                        callee_id,
+                        set_to_update=callee_state_arrays[index],
+                    )
+
+    def merge_callee_arrays_into_arg_state(self, arg_state: State, callee_state_arrays: list[set]):
+        new_array = arg_state.array.copy()
+        for index in range(len(callee_state_arrays)):
+            slot_vals = callee_state_arrays[index]
+            if not util.add_to_list_with_default_set(
+                new_array, index, slot_vals, max_len=config.MAX_ARRAY_LEN
+            ):
+                self.make_state_tangping(arg_state)
+                arg_state.tangping_elements.update(slot_vals)
+                for rem_idx in range(index + 1, len(callee_state_arrays)):
+                    arg_state.tangping_elements.update(callee_state_arrays[rem_idx])
+                arg_state.tangping_elements = self._cap_tangping_elements(arg_state.tangping_elements)
+                return
+            if len(new_array[index]) > config.MAX_FIELD_STATES:
+                new_array[index] = self.frame.symbol_state_space.cap_state_indexes(
+                    new_array[index], config.MAX_FIELD_STATES
+                )
+        arg_state.array = new_array
+
+    def merge_callee_tangping_into_arg_state(
+        self, arg_state: State, tangping_flag: bool, tangping_elements: set, stmt_id, callee_id
+    ):
+        if not (tangping_flag or tangping_elements):
+            return
+
+        arg_state.tangping_flag |= tangping_flag
+        for each_tangping_element_index in tangping_elements.copy():
+            each_tangping_element = self.frame.symbol_state_space[each_tangping_element_index]
+            if not isinstance(each_tangping_element, State):
+                tangping_elements.discard(each_tangping_element_index)
+                continue
+            if each_tangping_element.state_type == STATE_TYPE_KIND.ANYTHING:
+                self.resolver.resolve_anything_in_summary_generation(
+                    each_tangping_element_index,
+                    self.frame,
+                    stmt_id,
+                    callee_id,
+                    set_to_update=tangping_elements,
+                )
+        if arg_state.tangping_flag:
+            self.make_state_tangping(arg_state)
+        arg_state.tangping_elements.update(tangping_elements)
+        arg_state.tangping_elements = self._cap_tangping_elements(arg_state.tangping_elements)
+
+    def merge_callee_fields_into_arg_state(
+        self, stmt_id, stmt, status, arg_state: State, callee_state_fields: dict, parameter_symbol_id
+    ):
+        arg_fields = arg_state.fields
+        arg_base_access_path = arg_state.access_path
+        shared_cache = {}
+        shared_fuse_memo = {}
+        touched_fields = set()
+        is_p3 = self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
+
+        for field_name, callee_fields in callee_state_fields.items():
+            if field_name not in arg_fields:
+                if len(arg_fields) >= config.MAX_STATE_FIELDS:
+                    self.make_state_tangping(arg_state)
+                    for rem_set in callee_state_fields.values():
+                        arg_state.tangping_elements.update(rem_set)
+                    arg_state.tangping_elements = self._cap_tangping_elements(arg_state.tangping_elements)
+                    return set()
+                arg_fields[field_name] = self.frame.symbol_state_space.cap_state_indexes(
+                    callee_fields, config.MAX_FIELD_STATES
+                )
+                touched_fields.add(field_name)
+                continue
+
+            existing_arg_fields = arg_fields[field_name]
+            if is_p3 and callee_fields == existing_arg_fields:
+                continue
+
+            access_path = self.copy_and_extend_access_path(
+                original_access_path=arg_base_access_path,
+                access_point=AccessPoint(
+                    kind=ACCESS_POINT_KIND.FIELD_ELEMENT,
+                    key=field_name,
+                ),
+            )
+            arg_fields[field_name] = self.recursively_collect_children_fields(
+                stmt_id,
+                stmt,
+                status,
+                callee_fields,
+                existing_arg_fields,
+                parameter_symbol_id,
+                access_path,
+                cache=shared_cache,
+                fuse_memo=shared_fuse_memo,
+            )
+            touched_fields.add(field_name)
+
+        return touched_fields
+
+    def resolve_anything_in_arg_fields(
+        self, arg_fields, stmt_id, parameter_symbol_id, callee_id, deferred_index_updates,
+        target_fields=None
+    ):
+        # Resolution updates the live field sets. Snapshot only the iteration
+        # inputs instead of cloning the whole (potentially wide) field graph.
+        if target_fields is not None:
+            items = []
+            for field_name in target_fields:
+                field_states = arg_fields.get(field_name)
+                if field_states:
+                    items.append((field_name, field_states))
+        else:
+            items = tuple(arg_fields.items())
+
+        for field_name, field_states in items:
+            for each_field_state_index in tuple(field_states):
+                if each_field_state_index < 0:
+                    continue
+                each_field_state = self.frame.symbol_state_space[each_field_state_index]
+                if not isinstance(each_field_state, State):
+                    continue
+                if each_field_state.state_type != STATE_TYPE_KIND.ANYTHING:
+                    continue
+
+                self.resolver.resolve_anything_in_summary_generation(
+                    each_field_state_index,
+                    self.frame,
+                    stmt_id,
+                    callee_id,
+                    deferred_index_updates,
+                    set_to_update=arg_fields[field_name],
+                    parameter_symbol_id=parameter_symbol_id,
+                )
+
+    def apply_this_symbol_semantic_summary(
+        self, stmt_id, stmt, callee_id, callee_summary: MethodSummaryTemplate,
+        callee_space: SymbolStateSpace, instance_state_indexes: set[int],
+        new_object_flag: bool
+    ):
+        deferred_index_updates = set()
+        self.resolver.reset_ras_result_cache()
+        if util.is_empty(instance_state_indexes):
+            return
+        status = self.frame.stmt_id_to_status[stmt_id]
+        instance_state_indexes = self._dedup_state_indexes_by_state_id(
+            instance_state_indexes, stmt_id, stmt, status
+        )
+        old_to_new_arg_state = {}
+        this_symbols = callee_summary.this_symbols
+        # 收集callee_summary中this_symbols的last_states，并应用到实际传入的instance_state中。
+        for this_symbol_id in this_symbols:
+            this_symbol_last_states = this_symbols.get(this_symbol_id, [])
+            last_state_indexes = self.adjust_indexes(callee_space, callee_summary, this_symbol_last_states)
+            callee_effects = self.collect_callee_state_effects(
+                last_state_indexes, stmt_id, callee_id, stmt, status
+            )
+            if not (callee_effects[0] or callee_effects[1] or callee_effects[2] or callee_effects[3]):
+                continue
+            for instance_state_index_in_space in instance_state_indexes.copy():
+                # 将summary中的this_symbol_last_state应用到实际的instance_state上
+                self.apply_parameter_summary_to_args_states(
+                    stmt_id, stmt, status, last_state_indexes, instance_state_index_in_space,
+                    old_to_new_arg_state, callee_id = callee_id, deferred_index_updates = deferred_index_updates,
+                    callee_effects = callee_effects
+                )
+
+        self.resolver.update_deferred_index(
+            old_to_new_arg_state, deferred_index_updates, self.frame.symbol_state_space
+        )
+
+        # 如果caller是通过new_object_stmt调用到callee的，就不应该将以上对this的修改添加到caller的summary中
+        if new_object_flag:
+            return
+
+        new_this_states = set()
+        for old_state in old_to_new_arg_state:
+            new_this_states.add(old_to_new_arg_state[old_state])
+        if not new_this_states:
+            return
+
+        this_symbol_id = self.frame.method_def_use_summary.this_symbol_id
+        index_to_add = self.frame.symbol_state_space.add(
+            Symbol(
+                stmt_id=stmt_id,
+                name=LIAN_INTERNAL.THIS,
+                symbol_id=this_symbol_id,
+                states=new_this_states
+            )
+        )
+        util.add_to_dict_with_default_set(self.frame.method_summary_template.this_symbols, this_symbol_id,
+                                          new_this_states)
+        util.add_to_dict_with_default_set(self.frame.method_summary_instance.this_symbols, this_symbol_id,
+                                          new_this_states)
+        status.implicitly_defined_symbols.append(index_to_add)
+
+    def state_graphs_are_semantically_equivalent(
+        self, first_state_indexes, second_state_indexes
+    ):
+        if first_state_indexes == second_state_indexes:
+            return True
+
+        state_space = self.frame.symbol_state_space
+        first_to_second = {}
+        second_to_first = {}
+        compared_pairs = set()
+
+        def get_state(index):
+            if index < 0 or index >= len(state_space):
+                return None
+            state = state_space[index]
+            return state if isinstance(state, State) else None
+
+        def pair_state_sets(first_indexes, second_indexes):
+            if len(first_indexes) != len(second_indexes):
+                return None
+
+            pairs = []
+            shared_indexes = first_indexes & second_indexes
+            for index in shared_indexes:
+                if get_state(index) is None:
+                    if index >= 0:
+                        return None
+                    continue
+                pairs.append((index, index))
+
+            first_by_state_id = {}
+            for index in first_indexes - shared_indexes:
+                state = get_state(index)
+                if state is None:
+                    return None
+                util.add_to_dict_with_default_set(
+                    first_by_state_id, state.state_id, index
+                )
+
+            second_by_state_id = {}
+            for index in second_indexes - shared_indexes:
+                state = get_state(index)
+                if state is None:
+                    return None
+                util.add_to_dict_with_default_set(
+                    second_by_state_id, state.state_id, index
+                )
+
+            if first_by_state_id.keys() != second_by_state_id.keys():
+                return None
+            for state_id, first_indexes_with_id in first_by_state_id.items():
+                second_indexes_with_id = second_by_state_id[state_id]
+                if len(first_indexes_with_id) != len(second_indexes_with_id):
+                    return None
+                # The complete traversal below proves that this tentative
+                # one-to-one pairing preserves every state and reference edge.
+                pairs.extend(
+                    zip(
+                        sorted(first_indexes_with_id),
+                        sorted(second_indexes_with_id),
+                    )
+                )
+            return pairs
+
+        pending_pairs = pair_state_sets(
+            set(first_state_indexes), set(second_state_indexes)
+        )
+        if pending_pairs is None:
+            return False
+
+        while pending_pairs:
+            first_index, second_index = pending_pairs.pop()
+            if (
+                first_index in first_to_second
+                and first_to_second[first_index] != second_index
+            ):
+                return False
+            if (
+                second_index in second_to_first
+                and second_to_first[second_index] != first_index
+            ):
+                return False
+            first_to_second[first_index] = second_index
+            second_to_first[second_index] = first_index
+
+            pair = (first_index, second_index)
+            if pair in compared_pairs:
+                continue
+            compared_pairs.add(pair)
+
+            first_state = get_state(first_index)
+            second_state = get_state(second_index)
+            # Definition sites and access paths are caller-specific provenance,
+            # not effects transferred by a callee parameter summary.
+            if (
+                first_state.state_id != second_state.state_id
+                or first_state.symbol_or_state != second_state.symbol_or_state
+                or first_state.state_type != second_state.state_type
+                or first_state.data_type != second_state.data_type
+                or first_state.data_type_ids != second_state.data_type_ids
+                or first_state.value != second_state.value
+                or first_state.tangping_flag != second_state.tangping_flag
+                or first_state.fields.keys() != second_state.fields.keys()
+                or len(first_state.array) != len(second_state.array)
+            ):
+                return False
+
+            referenced_state_sets = [
+                (
+                    first_state.fields[field_name],
+                    second_state.fields[field_name],
+                )
+                for field_name in first_state.fields
+            ]
+            referenced_state_sets.extend(zip(first_state.array, second_state.array))
+            referenced_state_sets.append(
+                (first_state.tangping_elements, second_state.tangping_elements)
+            )
+            for first_references, second_references in referenced_state_sets:
+                pairs = pair_state_sets(
+                    set(first_references), set(second_references)
+                )
+                if pairs is None:
+                    return False
+                pending_pairs.extend(pairs)
+
+        return True
+
+    def apply_parameter_semantic_summary(
+        self,
+        stmt_id,
+        stmt,
+        callee_id,
+        callee_summary: MethodSummaryTemplate,
+        callee_space: SymbolStateSpace,
+        parameter_mapping_list: list[ParameterMapping],
+    ):
+        status = self.frame.stmt_id_to_status[stmt_id]
+        old_to_new_arg_state = {}
+        old_to_latest_old_arg_state = {}
+        available_state_indexes_cache = {}
+        deferred_index_updates = set()
+        self.resolver.reset_ras_result_cache()
+
+        parameter_arg_indexes = {}
+        parameters_ineligible_for_identity_check = set()
+        equivalent_parameter_graphs = {}
+        for mapping in parameter_mapping_list:
+            parameter_symbol_id = mapping.parameter_symbol_id
+            if (
+                mapping.is_default_value
+                or mapping.arg_source_symbol_id == -1
+                or mapping.arg_index_in_space < 0
+                or mapping.parameter_type != LIAN_INTERNAL.PARAMETER_DECL
+            ):
+                parameters_ineligible_for_identity_check.add(parameter_symbol_id)
+                continue
+            util.add_to_dict_with_default_set(
+                parameter_arg_indexes,
+                parameter_symbol_id,
+                mapping.arg_index_in_space,
+            )
+
+        callee_effects_cache = {}
+        for each_mapping in parameter_mapping_list:
+            if each_mapping.is_default_value:
+                self.apply_default_parameter_mapping(
+                    stmt_id,
+                    stmt,
+                    status,
+                    each_mapping,
+                    callee_summary,
+                    callee_space,
+                    old_to_new_arg_state,
+                    old_to_latest_old_arg_state,
+                    available_state_indexes_cache,
+                )
+                continue
+
+            if each_mapping.arg_source_symbol_id == -1:
+                continue
+
+            last_state_indexes = self.extract_callee_param_last_states(
+                each_mapping, callee_summary, callee_space
+            )
+            parameter_symbol_id = each_mapping.parameter_symbol_id
+            if (
+                parameter_symbol_id not in parameters_ineligible_for_identity_check
+                and parameter_symbol_id not in equivalent_parameter_graphs
+            ):
+                argument_indexes = parameter_arg_indexes.get(
+                    parameter_symbol_id, set()
+                )
+                equivalent_parameter_graphs[parameter_symbol_id] = (
+                    last_state_indexes == argument_indexes
+                    or (
+                        self.analysis_phase_id
+                        == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
+                        and self.state_graphs_are_semantically_equivalent(
+                            last_state_indexes, argument_indexes
+                        )
+                    )
+                )
+            if equivalent_parameter_graphs.get(parameter_symbol_id, False):
+                continue
+            effects_key = (parameter_symbol_id, frozenset(last_state_indexes))
+            cached_effects = callee_effects_cache.get(effects_key)
+            if cached_effects is None:
+                cached_effects = self.collect_callee_state_effects(
+                    last_state_indexes, stmt_id, callee_id, stmt, status
+                )
+                callee_effects_cache[effects_key] = cached_effects
+            self.apply_parameter_summary_to_args_states(
+                stmt_id,
+                stmt,
+                status,
+                last_state_indexes,
+                each_mapping.arg_index_in_space,
+                old_to_new_arg_state,
+                each_mapping.parameter_symbol_id,
+                callee_id,
+                deferred_index_updates,
+                old_to_latest_old_arg_state,
+                available_state_indexes_cache,
+                callee_effects=cached_effects,
+            )
+
+        self.resolver.update_deferred_index(
+            old_to_new_arg_state, deferred_index_updates, self.frame.symbol_state_space
+        )
+
+    def apply_default_parameter_mapping(
+        self,
+        stmt_id,
+        stmt,
+        status: StmtStatus,
+        mapping: ParameterMapping,
+        callee_summary: MethodSummaryTemplate,
+        callee_space: SymbolStateSpace,
+        old_to_new_arg_state,
+        old_to_latest_old_arg_state,
+        available_state_indexes_cache=None,
+    ):
+        parameter_symbol_id = mapping.parameter_symbol_id
+        default_value_symbol_id = mapping.arg_state_id
+        last_state_indexes = set()
+        default_value_state_type = STATE_TYPE_KIND.REGULAR
+
+        parameter_last_states = callee_summary.parameter_symbols.get(parameter_symbol_id, set())
+        adjusted_indexes = self.adjust_indexes(callee_space, callee_summary, parameter_last_states)
+        for index_in_appended_space in adjusted_indexes:
+            each_default_value_last_state = self.frame.symbol_state_space[index_in_appended_space]
+            if not (each_default_value_last_state and isinstance(each_default_value_last_state, State)):
+                continue
+
+            if default_value_state_type != STATE_TYPE_KIND.ANYTHING:
+                if each_default_value_last_state.state_type == STATE_TYPE_KIND.ANYTHING:
+                    default_value_state_type = STATE_TYPE_KIND.ANYTHING
+
+            last_state_indexes.add(index_in_appended_space)
+
+        if util.is_empty(last_state_indexes):
+            return
+
+        tmp_default_value_state_index = self.create_state_and_add_space(
+            status, stmt_id, state_type=default_value_state_type
+        )
+        self.apply_parameter_summary_to_args_states(
+            stmt_id,
+            stmt,
+            status,
+            last_state_indexes,
+            tmp_default_value_state_index,
+            old_to_new_arg_state,
+            mapping.parameter_symbol_id,
+            callee_id=-1,
+            deferred_index_updates=None,
+            old_to_latest_old_arg_state=old_to_latest_old_arg_state,
+            available_state_indexes_cache=available_state_indexes_cache,
+            skip_if_no_effects=False,
+        )
+        new_default_value_state_index = old_to_new_arg_state[tmp_default_value_state_index]
+
+        if default_value_symbol_id not in self.frame.all_local_symbol_ids:
+            util.add_to_dict_with_default_set(
+                self.frame.method_summary_template.defined_external_symbols,
+                default_value_symbol_id,
+                {new_default_value_state_index},
+            )
+            self.frame.method_summary_template.index_to_default_value[new_default_value_state_index] = default_value_symbol_id
+
+        index_to_add = self.frame.symbol_state_space.add(
+            Symbol(
+                stmt_id=stmt_id,
+                symbol_id=default_value_symbol_id,
+                states={new_default_value_state_index},
+            )
+        )
+        status.defined_states.discard(tmp_default_value_state_index)
+        status.implicitly_defined_symbols.append(index_to_add)
+
+    def apply_other_semantic_summary(
+        self, stmt_id, callee_id, status: StmtStatus, callee_summary: MethodSummaryTemplate,
+        callee_compact_space: SymbolStateSpace
+    ):
+        target_index = status.defined_symbol
+        target_symbol = self.frame.symbol_state_space[target_index]
+        if not isinstance(target_symbol, Symbol):
+            return P2ResultFlag()
+
+        return_state_index_set = set()
+        for _, return_states in callee_summary.return_symbols.items():
+            adjusted_indexes = self.adjust_indexes(callee_compact_space, callee_summary, return_states)
+            return_state_index_set.update(adjusted_indexes)
+
+        target_symbol.states.update(return_state_index_set)
+        status.defined_states.update(return_state_index_set)
+
+        for callee_defined_external_symbol_id, defined_external_states in callee_summary.defined_external_symbols.items():
+            new_defined_external_states = self.adjust_indexes(callee_compact_space, callee_summary, defined_external_states)
+            if callee_defined_external_symbol_id not in self.frame.all_local_symbol_ids:
+                util.add_to_dict_with_default_set(
+                    self.frame.method_summary_template.defined_external_symbols,
+                    callee_defined_external_symbol_id,
+                    new_defined_external_states
+                )
+
+            index_to_add = self.frame.symbol_state_space.add(
+                Symbol(
+                    stmt_id=stmt_id,
+                    symbol_id=callee_defined_external_symbol_id,
+                    states=new_defined_external_states
+                )
+            )
+
+            status.implicitly_defined_symbols.append(index_to_add)
+
+    def apply_callee_semantic_summary(
+        self, stmt_id, stmt, callee_id, args: MethodCallArguments,
+        callee_summary, callee_compact_space: SymbolStateSpace,
+        this_state_set: set = set(), new_object_flag=False
+    ):
+        status = self.frame.stmt_id_to_status[stmt_id]
+        # append callee space to caller space
+        if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
+            self.frame.symbol_state_space.append_space_copy(callee_compact_space)
+
+        # add necessary state in defined_states
+        top_state_index_set = set()
+        for each_summary in [
+            callee_summary.parameter_symbols,
+            callee_summary.defined_external_symbols,
+            callee_summary.return_symbols
+        ]:
+            if util.is_empty(each_summary):
+                continue
+            for symbol_id in each_summary:
+                index_set = each_summary[symbol_id]
+                adjusted_indexes = self.adjust_indexes(callee_compact_space, callee_summary, index_set)
+                top_state_index_set.update(adjusted_indexes)
+
+        work_list = SimpleWorkList(top_state_index_set)
+        state_visited = set()
+        defined_states = set()
+        defined_state_id_set = set()
+        # 将summary中涉及到的所有states(包括children states)加入到defined_states中
+        while len(work_list) != 0:
+            current_state_index = work_list.pop()
+            if current_state_index in state_visited or current_state_index < 0:
+                continue
+            state_visited.add(current_state_index)
+
+            current_state: State = self.frame.symbol_state_space[current_state_index]
+            if not current_state or isinstance(current_state, Symbol):
+                continue
+            defined_states.add(current_state_index)
+            defined_state_id_set.add(current_state.state_id)
+            for each_array_item in current_state.array:
+                work_list.add(each_array_item)
+            for each_field_item in current_state.fields.values():
+                work_list.add(each_field_item)
+            if current_state.tangping_flag:
+                work_list.add(current_state.tangping_elements)
+        old_defined_states = status.defined_states.copy()
+        # 移除旧status.defined_states中和新defined_states同state_id的states
+        for each_state_index in old_defined_states:
+            if self.frame.symbol_state_space.convert_state_index_to_state_id(each_state_index) in defined_state_id_set:
+                status.defined_states.discard(each_state_index)
+        status.defined_states.update(defined_states)
+
+        # mapping parameter and argument
+        caller_id = self.frame.method_id
+        call_stmt_id = stmt_id
+        call_site = CallSite(caller_id, call_stmt_id, callee_id)
+        if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
+            parameter_mapping_list = self.loader.get_parameter_mapping_p2(call_site)
+        else:
+            parameter_mapping_list = self.loader.get_parameter_mapping_p3(call_site)
+        # apply parameter's state in callee_summary to args
+        self.apply_parameter_semantic_summary(
+            stmt_id, stmt, callee_id, callee_summary, callee_compact_space, parameter_mapping_list
+        )
+
+        # apply this_symbol's state in callee_summary to this_state_set
+        self.apply_this_symbol_semantic_summary(
+            stmt_id, stmt, callee_id, callee_summary, callee_compact_space, this_state_set, new_object_flag
+        )
+
+        # apply other callee_summary to args
+        self.apply_other_semantic_summary(
+            stmt_id, callee_id, status, callee_summary, callee_compact_space
+        )
+
+        if callee_summary.dynamic_call_stmts:
+            self.frame.method_summary_template.dynamic_call_stmts.add(stmt_id)

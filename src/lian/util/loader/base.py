@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+
+import operator
+import os
+from dataclasses import dataclass
+
+from lian.config import config, schema
+from lian.util import util
+from lian.util.data_model import DataModel
+from lian.common_structs import CallSite
+
+
+def json_dict_value_list_to_set_hook(d):
+    # 遍历字典的每个 value
+    for key, value in d.items():
+        if isinstance(value, list):
+            d[key] = set(value)
+    return d
+
+
+def _iter_loader_columns(flattened_item, col_names):
+    if isinstance(flattened_item, DataModel):
+        df = flattened_item._data
+        if df is None or len(df) == 0:
+            return ()
+        schema = flattened_item._schema
+        indices = [schema.get(name, -1) for name in col_names]
+        arr = df.to_numpy(dtype=object)
+        if -1 not in indices:
+            return map(operator.itemgetter(*indices), arr)
+        return (
+            tuple(raw[i] if i != -1 else None for i in indices)
+            for raw in arr
+        )
+    if isinstance(flattened_item, list):
+        if not flattened_item:
+            return ()
+        if isinstance(flattened_item[0], dict):
+            return (
+                tuple(row.get(name) for name in col_names)
+                for row in flattened_item
+            )
+    return (
+        tuple(getattr(row, name, None) for name in col_names)
+        for row in flattened_item
+    )
+
+
+@dataclass
+class ActiveItem:
+    flattened_item: DataModel
+    data_model: dict
+
+
+class GeneralLoader:
+    """
+    This loader is a general loader template. For child classes, they should implement the following methods:
+    1. query_flattened_item_when_loading: when loading data from storage to memory, query the item from the bundle data
+    2. unflatten_item_dataframe_when_loading: when loading data from storage to memory, unflatten the item dataframe to restore its original structure
+    3. flatten_item_when_saving: when saving data from memory to storage, flatten the item content
+
+    Arguments:
+        options: the options of Lian
+        item_schema: the schema of the item
+        bundle_path_summary: the summary of the bundle path
+        item_cache_capacity: the capacity of the item cache
+        bundle_cache_capacity: the capacity of the bundle cache
+
+    Methods:
+        get: load the item from the storage
+        save: save the item to the living bundle
+        export: export the items in the living bundle to the storage
+    """
+    def __init__(
+        self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity,
+        cache_on_export=True, max_rows=None, max_bytes=None,
+        decoded_cache_capacity=0, decoded_max_size=None, copy_on_hit=False,
+    ):
+        # use this to find the path of the corresponding bundle
+        self.options = options
+        self.item_schema = item_schema
+        self.bundle_path_summary = bundle_path_summary
+        self.loader_indexing_path = f"{self.bundle_path_summary}.{config.LOADER_INDEXING_PATH}"
+        self.cache_on_export = cache_on_export
+        self.max_rows = max_rows if max_rows is not None else config.MAX_ROWS
+        self.max_bytes = max_bytes
+        self.decoded_cache = util.LRUCache(decoded_cache_capacity) if decoded_cache_capacity > 0 else None
+        self.decoded_max_size = decoded_max_size
+        self.copy_on_hit = copy_on_hit
+
+        # caching cfg of method_a/symbol_graph of method_b/
+        self.item_cache = util.LRUCache(item_cache_capacity)
+        # caching dead cfg_bundle/symbol_graph_bundle...
+        self.bundle_cache = util.LRUCache(bundle_cache_capacity)
+        # active bundle of item1, item2 ...
+        self.active_bundle = {}
+        self.active_bundle_length = 0
+        self.active_bundle_bytes = 0
+        self.active_item_bytes = {}
+        self.item_id_to_bundle_id = {}
+        self.bundle_count = 0
+        self._indexing_dirty = True
+
+    def estimate_flattened_bytes(self, flattened_item) -> int:
+        return 0
+
+    def query_flattened_item_when_loading(self, item_id, bundle_data):
+        return None
+
+    def unflatten_item_dataframe_when_loading(self, _id, item_df):
+        return item_df
+
+    def flatten_item_when_saving(self, _id, item_content):
+        return None
+
+    def convert_active_bundle_to_dataframe(self):
+        accumulated_rows = []
+        for key in sorted(self.active_bundle.keys()):
+            value = self.active_bundle[key]
+            accumulated_rows.extend(value.flattened_item)
+
+        return DataModel(accumulated_rows, columns=self.item_schema)
+
+    def get_bundle_path(self, bundle_id):
+        return f"{self.bundle_path_summary}.bundle{bundle_id}"
+
+    def new_bundle_id(self):
+        result = self.bundle_count
+        self.bundle_count += 1
+        return result
+    
+    def contain(self, _id):
+        return _id in self.item_id_to_bundle_id
+
+    def get_raw_item_by_id(self, _id):
+        if self.item_cache.contain(_id):
+            return self.item_cache.get(_id)
+
+        bundle_id = self.item_id_to_bundle_id.get(_id, None)
+        if bundle_id is None:
+            return None
+
+        if bundle_id == -1:
+            # the item should be in the active bundle at this moment
+            result = self.active_bundle.get(_id, None)
+            if util.is_available(result):
+                if result.data_model is None:
+                    result.data_model = DataModel(result.flattened_item, columns=self.item_schema)
+                dm = result.data_model
+                self.item_cache.put(_id, dm)
+                return dm
+            return None
+
+        # read this item from existing bundles
+        bundle_data = None
+        if self.bundle_cache.contain(bundle_id):
+            bundle_data = self.bundle_cache.get(bundle_id)
+        else:
+            bundle_path = self.get_bundle_path(bundle_id)
+            if not os.path.exists(bundle_path):
+                return None
+            try:
+                bundle_data = DataModel().load(bundle_path)
+            except Exception:
+                return None
+            self.bundle_cache.put(bundle_id, bundle_data)
+
+        item_df = self.query_flattened_item_when_loading(_id, bundle_data)
+        self.item_cache.put(_id, item_df)
+        return item_df 
+    
+    supports_active_unflatten = False
+
+    def get_item_by_id(self, _id):
+        if self.decoded_cache is not None and self.decoded_cache.contain(_id):
+            cached = self.decoded_cache.get(_id)
+            return cached.copy() if (self.copy_on_hit and cached is not None) else cached
+
+        if (
+            self.supports_active_unflatten
+            and not self.item_cache.contain(_id)
+            and self.item_id_to_bundle_id.get(_id) == -1
+        ):
+            active = self.active_bundle.get(_id)
+            if active is not None and active.data_model is None:
+                result = self.unflatten_item_dataframe_when_loading(_id, active.flattened_item)
+                if self.decoded_cache is not None and (
+                    self.decoded_max_size is None or result is None or len(result) <= self.decoded_max_size
+                ):
+                    self.decoded_cache.put(_id, result)
+                return result.copy() if (self.copy_on_hit and result is not None) else result
+
+        item_df = self.get_raw_item_by_id(_id)
+        if item_df is None:
+            result = None
+        elif isinstance(item_df, DataModel):
+            result = self.unflatten_item_dataframe_when_loading(_id, item_df)
+        elif util.is_empty(item_df):
+            result = self.unflatten_item_dataframe_when_loading(_id, DataModel([]))
+        else:
+            result = item_df
+
+        if self.decoded_cache is not None and (
+            self.decoded_max_size is None or result is None or len(result) <= self.decoded_max_size
+        ):
+            self.decoded_cache.put(_id, result)
+        return result.copy() if (self.copy_on_hit and result is not None) else result
+
+    def get_all(self):
+        all_results = {}
+        for item_id in self.item_id_to_bundle_id:
+            all_results[item_id] = self.get_raw_item_by_id(item_id)
+        return all_results
+
+    def remove_unit_id(self, _id):
+        self.item_cache.remove(_id)
+        if self.decoded_cache is not None:
+            self.decoded_cache.remove(_id)
+        if _id in self.item_id_to_bundle_id:
+            bundle_id = self.item_id_to_bundle_id[_id]
+            del self.item_id_to_bundle_id[_id]
+            self._indexing_dirty = True
+
+            if bundle_id == -1:
+                # in active bundle
+                self.active_bundle_length -= len(self.active_bundle[_id].flattened_item)
+                self.active_bundle_bytes -= self.active_item_bytes.pop(_id, 0)
+                del self.active_bundle[_id]
+            else:
+                # in storage
+                self.bundle_cache.remove(bundle_id)
+                bundle_path = self.get_bundle_path(bundle_id)
+                bundle_data = DataModel().load(bundle_path)
+                bundle_data.remove_rows("unit_id", _id)
+                bundle_data.save(bundle_path)
+
+    def save(self, _id, item_content):
+        flattened_item = self.flatten_item_when_saving(_id, item_content)
+        self.item_cache.remove(_id)
+        if self.decoded_cache is not None:
+            self.decoded_cache.remove(_id)
+        if _id in self.active_bundle:
+            self.active_bundle_length -= len(self.active_bundle[_id].flattened_item)
+            self.active_bundle_bytes -= self.active_item_bytes.pop(_id, 0)
+        self.active_bundle[_id] = ActiveItem(flattened_item = flattened_item, data_model = None)
+        self.item_id_to_bundle_id[_id] = -1
+        self._indexing_dirty = True
+        self.active_bundle_length += len(flattened_item)
+        if self.max_bytes is not None:
+            item_bytes = self.estimate_flattened_bytes(flattened_item)
+            self.active_item_bytes[_id] = item_bytes
+            self.active_bundle_bytes += item_bytes
+        if (
+            self.active_bundle_length > self.max_rows
+            or (self.max_bytes is not None and self.active_bundle_bytes >= self.max_bytes)
+        ):
+            self.export()
+        return item_content
+
+    def export(self):
+        if self.active_bundle_length > 0:
+            new_bundle_id = self.new_bundle_id()
+            bundle_df = self.convert_active_bundle_to_dataframe()
+            bundle_path = f"{self.bundle_path_summary}.bundle{new_bundle_id}"
+            saved = bundle_df.save(bundle_path)
+            if saved is None or not os.path.exists(bundle_path):
+                return
+
+            if self.cache_on_export:
+                self.bundle_cache.put(new_bundle_id, bundle_df)
+            for item_id, bundle_id in self.item_id_to_bundle_id.items():
+                if bundle_id == -1:
+                    self.item_id_to_bundle_id[item_id] = new_bundle_id
+
+            self.active_bundle = {}
+            self.active_bundle_length = 0
+            self.active_bundle_bytes = 0
+            self.active_item_bytes = {}
+            self._indexing_dirty = True
+
+        #self.item_cache.clean()
+
+    def export_indexing(self):
+        if not self._indexing_dirty:
+            return
+        results = []
+        for (key, value) in self.item_id_to_bundle_id.items():
+            results.append([key, value])
+
+        DataModel(results, columns = schema.loader_indexing_schema).save(self.loader_indexing_path)
+        self._indexing_dirty = False
+
+    def restore_indexing(self):
+        if not os.path.exists(self.loader_indexing_path):
+            return
+
+        df = DataModel().load(self.loader_indexing_path)
+        for row in df:
+            data = row.raw_data()
+            # TODO
+            #  TEMPORARY FIX, EXPECTED TO BE IMPROVED LATER
+            #  This is due to pandas feather format saving tuples but loading numpy.ndarray
+            try:
+                self.item_id_to_bundle_id[data[0]] = data[1]
+                self.bundle_count = max(self.bundle_count, data[1] + 1)
+            except TypeError:
+                key_tuple = tuple(data[0])
+                self.item_id_to_bundle_id[key_tuple] = data[1]
+                self.bundle_count = max(self.bundle_count, data[1] + 1)
+        self._indexing_dirty = False
+
+
+class UnitLevelLoader(GeneralLoader):
+    """
+    This loader is used to manage unit-level data content
+    """
+    def query_flattened_item_when_loading(self, unit_id, bundle_data):
+        flattened_item = bundle_data.query_index_column_value("unit_id", unit_id)
+        return flattened_item
+
+    def flatten_item_when_saving(self, unit_id, item_content):
+        results = []
+        for item in item_content:
+            to_dict_result = item
+            if not isinstance(item, dict):
+                to_dict_result = item.to_dict()
+            if not hasattr(to_dict_result, "unit_id"):
+                to_dict_result["unit_id"] = unit_id
+            results.append(to_dict_result)
+        return results
+
+
+class OneToManyMapLoader:
+    def __init__(self, path, schema):
+        self.path = path
+        self.schema = schema
+        self.one_to_many = {}
+        self.many_to_one = {}
+        self._dirty = False
+
+    def save(self, one, many):
+        if len(many) == 0:
+            return
+
+        if isinstance(many, set):
+            many = list(many)
+
+        self.one_to_many[one] = many
+
+        if isinstance(many, (int, float, str)):
+            self.many_to_one[many] = one
+        else:
+            for each_id in many:
+                self.many_to_one[each_id] = one
+        self._dirty = True
+
+    def convert_one_to_many(self, one):
+        return self.one_to_many.get(one, [])
+
+    def convert_many_to_one(self, item_in_many):
+        return self.many_to_one.get(item_in_many, -1)
+
+    def get_all_items_in_many(self):
+        return self.many_to_one.keys()
+
+    def get_all_items_in_one(self):
+        return self.one_to_many.keys()
+
+    def export(self):
+        if not self._dirty or len(self.one_to_many) == 0:
+            return
+
+        results = []
+        for (one, many) in self.one_to_many.items():
+            results.append([one, many])
+        DataModel(results, columns = self.schema).save(self.path)
+        self._dirty = False
+
+    def restore(self):
+        df = DataModel().load(self.path)
+        for row in df:
+            one, many = row.raw_data()
+            self.one_to_many[one] = many
+            for item_in_many in many:
+                self.many_to_one[item_in_many] = one
+        self._dirty = False
+
+
+class MethodLevelAnalysisResultLoader(GeneralLoader):
+    def query_flattened_item_when_loading(self, _id, bundle_data):
+        if type(_id) == tuple:
+            flattened_item = bundle_data.query_index_column_value("hash_id", hash(_id))
+        elif hasattr(_id, 'caller_id') and hasattr(_id, 'call_stmt_id') and hasattr(_id, 'callee_id'):
+            flattened_item = bundle_data.query_index_column_value("hash_id", hash(_id))
+        else:
+            flattened_item = bundle_data.query_index_column_value("method_id", _id)
+        return flattened_item
+
+    def export_indexing(self):
+        if not self._indexing_dirty:
+            return
+        results = []
+        for (key, value) in self.item_id_to_bundle_id.items():
+            if isinstance(key, CallSite):
+                serializable_key = key.to_tuple()
+            else:
+                serializable_key = key
+            results.append([serializable_key, value])
+
+        DataModel(results, columns = schema.loader_indexing_schema).save(self.loader_indexing_path)
+        self._indexing_dirty = False
+
+    def restore_indexing(self):
+        if not os.path.exists(self.loader_indexing_path):
+            return
+
+        df = DataModel().load(self.loader_indexing_path)
+        for row in df:
+            data = row.raw_data()
+            key = data[0]
+            if isinstance(key, list):
+                key = tuple(key)
+            if isinstance(key, tuple) and len(key) == 3:
+                try:
+                    key = CallSite(key[0], key[1], key[2])
+                except (TypeError, IndexError):
+                    pass
+            try:
+                self.item_id_to_bundle_id[key] = data[1]
+                self.bundle_count = max(self.bundle_count, data[1] + 1)
+            except TypeError:
+                key = tuple(key)
+                self.item_id_to_bundle_id[key] = data[1]
+                self.bundle_count = max(self.bundle_count, data[1] + 1)
+        self._indexing_dirty = False

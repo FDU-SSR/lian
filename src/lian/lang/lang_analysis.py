@@ -497,9 +497,14 @@ class LangAnalysis:
         return node_id
 
     def _resolve_parallel_workers(self, unit_count):
-        try:
-            requested = int(getattr(self.options, "cores", 1) or 1)
-        except (TypeError, ValueError):
+        raw_cores = getattr(self.options, "cores", 1)
+        if isinstance(raw_cores, bool):
+            requested = int(raw_cores)
+        elif isinstance(raw_cores, int):
+            requested = raw_cores
+        elif isinstance(raw_cores, str) and raw_cores.strip().isdigit():
+            requested = int(raw_cores.strip())
+        else:
             return 1
         if (
             requested <= 1
