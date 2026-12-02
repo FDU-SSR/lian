@@ -353,6 +353,7 @@ class prepare_code:
         return integrated_code
 
     def find_lex_var(self, flatten_stmt):
+        stmt_by_id = {stmt["stmt_id"]: stmt for stmt in flatten_stmt}
         for stmt in flatten_stmt:
             parent_not_found = False
             if "type" not in stmt:
@@ -363,7 +364,7 @@ class prepare_code:
             parent_stmt_id = stmt["parent_stmt_id"]
 
             while lex_env_id >= 0:
-                parent_stmt = self.find_parent_stmt(flatten_stmt, parent_stmt_id)
+                parent_stmt = stmt_by_id.get(parent_stmt_id)
                 if parent_stmt is None:
                     parent_not_found = True
                     break

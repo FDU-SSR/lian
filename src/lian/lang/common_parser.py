@@ -9,6 +9,9 @@ from lian.util import util
 
 from lian.config.constants import LIAN_INTERNAL
 
+_HEX_STRING_RE = re.compile(r'^(\\x([0-9a-fA-F]{2}))+$')
+
+
 class Parser:
     PURE_LITERAL_INITIALIZER_NODE_TYPES = frozenset({
         "number_literal",
@@ -69,7 +72,10 @@ class Parser:
         self.printed_flag = False
         self.unit_info = unit_info
         self.unit_path = unit_info.original_path
-        self.gir_count = {}
+        self._literal_map = None
+        self._declaration_map = None
+        self._expression_map = None
+        self._statement_map = None
 
         # self.CONSTANTS_MAP = {
         #     "None"                          : LianInternal.NULL,
@@ -133,10 +139,6 @@ class Parser:
         else:
             stmts.append(content)
 
-        if isinstance(content, dict) and content:
-            operation = next(iter(content))
-            self.gir_count[operation] = self.gir_count.get(operation, 0) + 1
-
     def handle_hex_string(self, input_string):
         """
         处理十六进制字符串转义：
@@ -155,10 +157,10 @@ class Parser:
         return input_string
 
     def is_hex_string(self, input_string):
-        if not input_string:
+        if not input_string or '\\x' not in input_string:
             return False
         # Check if the string is in the format "\\xHH" where HH is a hexadecimal value
-        return len(input_string) % 4 == 0 and bool(re.match(r'^(\\x([0-9a-fA-F]{2}))+$', input_string))
+        return len(input_string) % 4 == 0 and bool(_HEX_STRING_RE.match(input_string))
 
     def is_string(self, input_string):
         """
@@ -330,6 +332,46 @@ class Parser:
         content["end_col"] = end_col
         return gir_dict
 
+    def _dispatch_known_node(self, node, statements, replacement):
+        if self.is_comment(node):
+            return True, None
+
+        if self.is_identifier(node):
+            return True, self.read_node_text(node)
+
+        node_type = node.type
+        if self._literal_map is not None:
+            handler = self._literal_map.get(node_type)
+            if handler is not None:
+                result = handler(node, statements, replacement)
+                return True, self.read_node_text(node) if result is None else result
+        elif self.is_literal(node):
+            result = self.literal(node, statements, replacement)
+            return True, self.read_node_text(node) if result is None else result
+
+        if self._declaration_map is not None:
+            handler = self._declaration_map.get(node_type)
+            if handler is not None:
+                return True, handler(node, statements)
+        elif self.is_declaration(node):
+            return True, self.declaration(node, statements)
+
+        if self._statement_map is not None:
+            handler = self._statement_map.get(node_type)
+            if handler is not None:
+                return True, handler(node, statements)
+        elif self.is_statement(node):
+            return True, self.statement(node, statements)
+
+        if self._expression_map is not None:
+            handler = self._expression_map.get(node_type)
+            if handler is not None:
+                return True, handler(node, statements)
+        elif self.is_expression(node):
+            return True, self.expression(node, statements)
+
+        return False, None
+
     def parse(self, node, statements=None, replacement=None):
         if statements is None:
             statements = []
@@ -357,26 +399,9 @@ class Parser:
         if not node:
             return ""
 
-        if self.is_comment(node):
-            return
-
-        if self.is_identifier(node):
-            return self.read_node_text(node)
-
-        if self.is_literal(node):
-            result = self.literal(node, statements, replacement)
-            if result is None:
-                return self.read_node_text(node)
+        handled, result = self._dispatch_known_node(node, statements, replacement)
+        if handled:
             return result
-
-        if self.is_declaration(node):
-            return self.declaration(node, statements)
-
-        if self.is_statement(node):
-            return self.statement(node, statements)
-
-        if self.is_expression(node):
-            return self.expression(node, statements)
 
         return self.parse_unhandled_node(node, statements, replacement)
 
@@ -386,16 +411,11 @@ class Parser:
 
         while pending:
             current = pending.pop()
-            if (
-                self.is_comment(current)
-                or self.is_identifier(current)
-                or self.is_literal(current)
-                or self.is_declaration(current)
-                or self.is_statement(current)
-                or self.is_expression(current)
-            ):
-                last_result = self.parse(current, statements, replacement)
-                continue
+            if current is not node:
+                handled, result = self._dispatch_known_node(current, statements, replacement)
+                if handled:
+                    last_result = result
+                    continue
 
             children = current.named_children
             if current.type == "parenthesized_expression":

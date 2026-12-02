@@ -294,16 +294,15 @@ class CallStmtsMixin:
                     named_args_matched.add(each_arg_name)
 
         if rest_parameters:
+            callee_method_def_use_summary = self.loader.get_method_def_use_summary(call_site.callee_id)
+            param_default_map = {}
+            if callee_method_def_use_summary:
+                for symbol_default_pair in callee_method_def_use_summary.parameter_symbol_ids:
+                    param_default_map.setdefault(symbol_default_pair[0], symbol_default_pair[1])
+
             for each_parameter in rest_parameters:
                 parameter_symbol_id = each_parameter.symbol_id
-                default_value_symbol_id = None
-                callee_method_def_use_summary = self.loader.get_method_def_use_summary(call_site.callee_id).copy()
-                for symbol_default_pair in callee_method_def_use_summary.parameter_symbol_ids:
-                    if parameter_symbol_id == symbol_default_pair[0]:
-                        default_value_symbol_id = symbol_default_pair[1]
-                        break
-
-                # if default_value_symbol_id and default_value_symbol_id in callee_def_use_summary.used_external_symbol_ids:
+                default_value_symbol_id = param_default_map.get(parameter_symbol_id)
                 if default_value_symbol_id:
                     parameter_mapping_list.append(
                         ParameterMapping(
@@ -973,6 +972,7 @@ class CallStmtsMixin:
             defined_symbol.states = event.out_data.defined_states
             return P2ResultFlag()
 
+        class_methods_cache = {}
         for receiver_state_index in receiver_states:
             each_defined_states = set()
             each_receiver_state = self.frame.symbol_state_space[receiver_state_index]
@@ -1010,7 +1010,10 @@ class CallStmtsMixin:
 
                 elif self.is_state_a_class_decl(each_receiver_state):
                     first_found_class_id = -1  # 记录从下往上找到该方法的第一个class_id。最后只返回该class中所有的同名方法，不继续向上找。
-                    class_methods = self.loader.get_methods_in_class(each_receiver_state.value)
+                    class_id_val = each_receiver_state.value
+                    if class_id_val not in class_methods_cache:
+                        class_methods_cache[class_id_val] = self.loader.get_methods_in_class(class_id_val)
+                    class_methods = class_methods_cache[class_id_val]
                     if class_methods:
                         for method in class_methods:
                             if method.name == field_name:

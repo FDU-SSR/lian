@@ -5,18 +5,10 @@ from lian.lang import common_parser
 from collections import defaultdict
 
 class Parser(common_parser.Parser):
-    def is_comment(self, node):
-        return node.type == "comment"
-
-    def is_identifier(self, node):
-        return node.type == "identifier"
-
-    def obtain_literal_handler(self, node):
-        LITERAL_MAP = {
+    def init(self):
+        self._literal_map = {
             "integer": self.regular_number,
             "float": self.regular_number,
-            # "complex": self.complex,
-            # "rational": self.rational,
             "constant": self.constant,
             "string": self.string_literal,
             "true": self.regular_literal,
@@ -24,8 +16,56 @@ class Parser(common_parser.Parser):
             "array": self.array,
             "hash": self.hash,
         }
+        self._declaration_map = {
+            "method": self.method_declaration,
+            "lambda": self.lambda_declaration,
+            "class": self.class_declaration,
+            "singleton_class": self.singleton_class_declaration,
+            "module": self.module_declaration,
+        }
+        self._expression_map = {
+            "binary": self.binary_expression,
+            "unary": self.unary_expression,
+            "conditional": self.conditional_expression,
+            "assignment": self.assignment_expression,
+            "operator_assignment": self.operator_assignment_expression,
+            "call": self.call_expression,
+            "element_reference": self.element_reference_expression,
+            "argument_list": self.argument_list_expression,
+            "instance_variable": self.instance_variable_expression,
+        }
+        self._statement_map = {
+            "if": self.if_statement,
+            "if_modifier": self.if_modifier_statement,
+            "unless": self.unless_statement,
+            "unless_modifier": self.unless_modifier_statement,
+            "for": self.for_statement,
+            "while": self.while_statement,
+            "while_modifier": self.while_statement,
+            "until": self.until_statement,
+            "until_modifier": self.until_statement,
+            "break": self.break_statement,
+            "next": self.next_statement,
+            "begin": self.begin_statement,
+            "do": self.do_statement,
+            "rescue_modifier": self.rescue_modifier_statement,
+            "case": self.case_statement,
+            "when": self.when_statement,
+            "then": self.then_statement,
+            "else": self.else_statement,
+            "return": self.return_statement,
+            "yield": self.yield_statement,
+            "undef": self.undef_statement,
+        }
 
-        return LITERAL_MAP.get(node.type, None)
+    def is_comment(self, node):
+        return node.type == "comment"
+
+    def is_identifier(self, node):
+        return node.type == "identifier"
+
+    def obtain_literal_handler(self, node):
+        return self._literal_map.get(node.type, None)
 
     def is_literal(self, node):
         return self.obtain_literal_handler(node) is not None
@@ -87,14 +127,7 @@ class Parser(common_parser.Parser):
         return tmp_var
 
     def check_declaration_handler(self, node):
-        DECLARATION_HANDLER_MAP = {
-            "method": self.method_declaration,
-            "lambda": self.lambda_declaration,
-            "class": self.class_declaration,
-            "singleton_class": self.singleton_class_declaration,
-            "module": self.module_declaration,
-        }
-        return DECLARATION_HANDLER_MAP.get(node.type, None)
+        return self._declaration_map.get(node.type, None)
 
     def is_declaration(self, node):
         return self.check_declaration_handler(node) is not None
@@ -233,19 +266,7 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, { 'namespace_decl': { 'body': new_body }})
 
     def check_expression_handler(self, node):
-        EXPRESSION_HANDLER_MAP = {
-            "binary": self.binary_expression,
-            "unary": self.unary_expression,
-            "conditional": self.conditional_expression,
-            "assignment": self.assignment_expression,
-            "operator_assignment": self.operator_assignment_expression,
-            "call": self.call_expression,
-            "element_reference": self.element_reference_expression,
-            "argument_list": self.argument_list_expression,
-            "instance_variable": self.instance_variable_expression,
-        }
-
-        return EXPRESSION_HANDLER_MAP.get(node.type, None)
+        return self._expression_map.get(node.type, None)
 
     def is_expression(self, node):
         return self.check_expression_handler(node) is not None
@@ -410,30 +431,7 @@ class Parser(common_parser.Parser):
         return tmp_var
 
     def check_statement_handler(self, node):
-        STATEMENT_HANDLER_MAP = {
-            "if": self.if_statement,
-            "if_modifier": self.if_modifier_statement,
-            "unless": self.unless_statement,
-            "unless_modifier": self.unless_modifier_statement,
-            "for": self.for_statement,
-            "while": self.while_statement,
-            "while_modifier": self.while_statement,
-            "until": self.until_statement,
-            "until_modifier": self.until_statement,
-            "break": self.break_statement,
-            "next": self.next_statement,
-            "begin": self.begin_statement,
-            "do": self.do_statement,
-            "rescue_modifier": self.rescue_modifier_statement,
-            "case": self.case_statement,
-            "when": self.when_statement,
-            "then": self.then_statement,
-            "else": self.else_statement,
-            "return": self.return_statement,
-            "yield": self.yield_statement,
-            "undef": self.undef_statement,
-        }
-        return STATEMENT_HANDLER_MAP.get(node.type, None)
+        return self._statement_map.get(node.type, None)
 
     def is_statement(self, node):
         return self.check_statement_handler(node) is not None

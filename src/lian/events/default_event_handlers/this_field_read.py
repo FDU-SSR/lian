@@ -48,19 +48,24 @@ def resolve_this_field_method(data: EventData):
         return app_return
     # Lazily index methods by name across the class hierarchy without copying MethodInClass objects.
     current_class_id = loader.convert_method_id_to_class_id(frame.method_id)
-    methods_by_name = None
+    cache_key = (current_class_id, tuple(frame.classes_of_method or ()))
+    cache = getattr(frame, "_this_methods_by_name_cache", None)
+    if cache is None:
+        cache = {}
+        frame._this_methods_by_name_cache = cache
 
     def _get_methods_by_name():
-        nonlocal methods_by_name
+        methods_by_name = cache.get(cache_key)
         if methods_by_name is None:
             methods_by_name = {}
             seen_classes = set()
-            for cid in (current_class_id, *(frame.classes_of_method or ())):
+            for cid in (current_class_id, *cache_key[1]):
                 if cid in seen_classes:
                     continue
                 seen_classes.add(cid)
                 for method in loader.get_methods_in_class(cid):
                     methods_by_name.setdefault(method.name, []).append(method.stmt_id)
+            cache[cache_key] = methods_by_name
         return methods_by_name
 
     for each_receiver_state_index in tuple(receiver_states):

@@ -10,52 +10,40 @@ from lian.config.constants import LIAN_INTERNAL
 import os
 
 class Parser(common_parser.Parser):
-    def obtain_literal_handler(self, node):
-        LITERAL_MAP = {
+    def init(self):
+        self._literal_map = {
             "number"                            : self.regular_number_literal,
             "true"                              : self.regular_literal,
             "false"                             : self.regular_literal,
             "null"                              : self.regular_literal,
             "undefined"                         : self.regular_literal,
             "regex"                             : self.regular_literal,
-            "template_string"                   : self.template_string,
             "string"                            : self.string_literal,
             "string_fragment"                   : self.string_literal,
             "escape_sequence"                   : self.string_literal,
-            "template_string"                    : self.string_literal,
-            "template_substitution"              : self.template_substitution,
+            "template_string"                   : self.string_literal,
+            "template_substitution"             : self.template_substitution,
             "this"                              : self.this_literal,
             "super"                             : self.super_literal,
         }
-
-        return LITERAL_MAP.get(node.type, None)
-
-    def check_declaration_handler(self, node):
-        DECLARATION_HANDLER_MAP = {
+        self._declaration_map = {
             "function_declaration"            : self.function_declaration,
             "generator_function_declaration"  : self.function_declaration,
             "class_declaration"               : self.class_declaration,
             "lexical_declaration"             : self.variable_declaration,
             "variable_declaration"            : self.variable_declaration,
         }
-
-        return DECLARATION_HANDLER_MAP.get(node.type, None)
-
-    def check_expression_handler(self, node):
-        EXPRESSION_HANDLER_MAP = {
+        self._expression_map = {
             "subscript_expression"              : self.subscript_expression,
             "member_expression"                 : self.member_expression,
             "object"                            : self.new_object,
-            # "object_pattern"                    : self.object_pattern,
             "array"                             : self.new_array,
             "function_expression"               : self.function_declaration,
             "arrow_function"                    : self.function_declaration,
             "generator_function"                : self.function_declaration,
             "class"                             : self.class_declaration,
-            # "meta_property"
             "call_expression"                   : self.call_expression,
             "decorator_call_expression"         : self.call_expression,
-            # "glimmer_template"
             "assignment_expression"             : self.assignment_expression,
             "augmented_assignment_expression"   : self.assignment_expression,
             "await_expression"                  : self.await_expression,
@@ -66,14 +54,9 @@ class Parser(common_parser.Parser):
             "new_expression"                    : self.new_expression,
             "yield_expression"                  : self.yield_expression,
         }
-
-        return EXPRESSION_HANDLER_MAP.get(node.type, None)
-
-    def check_statement_handler(self, node):
-        STATEMENT_HANDLER_MAP = {
+        self._statement_map = {
             "export_statement"            : self.export_statement,
             "import_statement"            : self.import_statement,
-            # "debugger_statement"          : self.debugger_statement,
             "if_statement"                : self.if_statement,
             "switch_statement"            : self.switch_statement,
             "for_statement"               : self.for_statement,
@@ -89,7 +72,18 @@ class Parser(common_parser.Parser):
             "empty_statement"             : self.empty_statement,
             "labeled_statement"           : self.labeled_statement,
         }
-        return STATEMENT_HANDLER_MAP.get(node.type, None)
+
+    def obtain_literal_handler(self, node):
+        return self._literal_map.get(node.type, None)
+
+    def check_declaration_handler(self, node):
+        return self._declaration_map.get(node.type, None)
+
+    def check_expression_handler(self, node):
+        return self._expression_map.get(node.type, None)
+
+    def check_statement_handler(self, node):
+        return self._statement_map.get(node.type, None)
 
     def parse_path(self, path):
         """
