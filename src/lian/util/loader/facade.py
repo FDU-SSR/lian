@@ -900,8 +900,8 @@ class Loader(LoaderQueryMixin):
     def is_parameter_decl(self, parameter_id):
         return self._method_id_to_parameter_id_loader.is_parameter_decl(parameter_id)
 
-    def is_parameter_decl_of_method(self, method_id, parameter_id):
-        return self._method_id_to_parameter_id_loader.is_parameter_decl_of_method(method_id, parameter_id)
+    def is_parameter_decl_of_method(self, parameter_id, method_id):
+        return self._method_id_to_parameter_id_loader.is_parameter_decl_of_method(parameter_id, method_id)
 
     def convert_class_id_to_method_ids(self, class_id):
         return self._class_id_to_method_id_loader.convert_one_to_many(class_id)
@@ -912,8 +912,8 @@ class Loader(LoaderQueryMixin):
     def convert_method_id_to_class_id(self, method_id):
         return self._class_id_to_method_id_loader.convert_many_to_one(method_id)
 
-    def is_method_decl_of_class(self, class_id, method_id):
-        return self._class_id_to_method_id_loader.is_method_decl_of_class(class_id, method_id)
+    def is_method_decl_of_class(self, method_id, class_id):
+        return self._class_id_to_method_id_loader.is_method_decl_of_class(method_id, class_id)
 
     def save_class_id_to_members(self, class_id, class_members):
         return self._class_id_to_members_loader.save(class_id, class_members)

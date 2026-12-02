@@ -268,9 +268,8 @@ class GeneralLoader:
 
             if self.cache_on_export:
                 self.bundle_cache.put(new_bundle_id, bundle_df)
-            for item_id, bundle_id in self.item_id_to_bundle_id.items():
-                if bundle_id == -1:
-                    self.item_id_to_bundle_id[item_id] = new_bundle_id
+            for item_id in self.active_bundle:
+                self.item_id_to_bundle_id[item_id] = new_bundle_id
 
             self.active_bundle = {}
             self.active_bundle_length = 0

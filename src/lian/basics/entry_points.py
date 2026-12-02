@@ -25,6 +25,8 @@ class EntryPointRule:
 
     def __post_init__(self):
         self.check_availablility()
+        if self.is_method_list_available and not isinstance(self.method_list, frozenset):
+            self.method_list = frozenset(self.method_list)
     
     def check_availablility(self):
         self.is_lang_available = util.is_available(self.lang)
@@ -183,6 +185,6 @@ class EntryPointGenerator:
         # Step 2: 遍历方法，仅用候选规则判断
         self.check_rules(unit_info, unit_scope, candidate_rules)
 
-        # Step 3: 导出结果
+    def save_results(self):
         self.loader.save_entry_points(self.entry_point_results)
 

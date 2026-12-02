@@ -473,6 +473,7 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._stmt_json_cache = util.LRUCache(4096)
+        self._str_json_cache = {}
 
     def export(self):
         super().export()
@@ -481,6 +482,16 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
     def remove_unit_id(self, _id):
         super().remove_unit_id(_id)
         self._stmt_json_cache.clean()
+
+    def _encode_str(self, s: str) -> str:
+        if s == "":
+            return '""'
+        cached = self._str_json_cache.get(s)
+        if cached is None:
+            cached = json.dumps(s)
+            if len(self._str_json_cache) < 4096:
+                self._str_json_cache[s] = cached
+        return cached
 
     def _json_default(self, item):
         if hasattr(item, "to_dict"):
@@ -509,16 +520,15 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         return s
 
     def _serialize_node(self, node: SFGNode):
-        if (
-            isinstance(node, SFGNode)
-            and self._is_int_like(node.node_type)
+        if isinstance(node, SFGNode) and (
+            self._is_int_like(node.node_type)
             and self._is_int_like(node.def_stmt_id)
             and self._is_int_like(node.index)
             and self._is_int_like(node.node_id)
             and self._is_int_like(node.context_id)
             and self._is_int_like(node.line_no)
-            and type(node.name) is str
-            and type(node.operation) is str
+            and (type(node.name) is str or node.name is None or self._is_int_like(node.name))
+            and (type(node.operation) is str or node.operation is None)
             and isinstance(node.access_path, list)
         ):
             ap_list = node.access_path
@@ -534,7 +544,7 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
                     ):
                         k = ap.key
                         if type(k) is str:
-                            key_json = json.dumps(k)
+                            key_json = self._encode_str(k)
                         elif self._is_int_like(k):
                             key_json = str(int(k))
                         else:
@@ -548,10 +558,16 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
 
             if ap_json is not None:
                 stmt_json = "null" if node.stmt is None else self._serialize_stmt(node.stmt)
-                op_json = '""' if node.operation == "" else json.dumps(node.operation)
+                if node.name is None:
+                    name_json = "null"
+                elif type(node.name) is str:
+                    name_json = self._encode_str(node.name)
+                else:
+                    name_json = str(int(node.name))
+                op_json = "null" if node.operation is None else self._encode_str(node.operation)
                 return (
                     f"[{int(node.node_type)}, {int(node.def_stmt_id)}, {int(node.index)}, "
-                    f"{int(node.node_id)}, {int(node.context_id)}, {json.dumps(node.name)}, "
+                    f"{int(node.node_id)}, {int(node.context_id)}, {name_json}, "
                     f"{stmt_json}, {int(node.line_no)}, {op_json}, {ap_json}]"
                 )
         return json.dumps(node.to_tuple(), default=self._json_default)
@@ -600,13 +616,34 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
 
     def unflatten_item_dataframe_when_loading(self, method_id, item_df):
         symbol_graph = StateFlowGraph(method_id)
+        node_cache = {}
+        edge_cache = {}
+
+        def _load_node(raw_node):
+            if isinstance(raw_node, str):
+                node = node_cache.get(raw_node)
+                if node is None:
+                    node = self._deserialize_node(raw_node)
+                    node_cache[raw_node] = node
+                return node
+            return self._deserialize_node(raw_node)
+
+        def _load_edge(raw_edge):
+            if isinstance(raw_edge, str):
+                edge = edge_cache.get(raw_edge)
+                if edge is None:
+                    edge = self._deserialize_edge(raw_edge)
+                    edge_cache[raw_edge] = edge
+                return edge
+            return self._deserialize_edge(raw_edge)
+
         for row in item_df:
             if not row or not row.source_node or not row.dest_node:
                 continue
             symbol_graph.add_edge(
-                self._deserialize_node(row.source_node),
-                self._deserialize_node(row.dest_node),
-                self._deserialize_edge(row.edge)
+                _load_node(row.source_node),
+                _load_node(row.dest_node),
+                _load_edge(row.edge)
             )
         return symbol_graph.graph
 

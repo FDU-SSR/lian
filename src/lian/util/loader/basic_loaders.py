@@ -161,9 +161,8 @@ class UnitGIRLoader(UnitLevelLoader):
             if saved is None or not os.path.exists(bundle_path):
                 return
 
-            for item_id, bundle_id in self.item_id_to_bundle_id.items():
-                if bundle_id == -1:
-                    self.item_id_to_bundle_id[item_id] = new_bundle_id
+            for item_id in self.active_bundle:
+                self.item_id_to_bundle_id[item_id] = new_bundle_id
 
             self.active_bundle = {}
             self.active_bundle_length = 0
@@ -623,8 +622,7 @@ class MethodIDToParameterIDLoader(OneToManyMapLoader):
         return stmt_id in self.many_to_one
 
     def is_parameter_decl_of_method(self, stmt_id, method_id):
-        parameters = self.convert_one_to_many(method_id)
-        return stmt_id in parameters
+        return self.many_to_one.get(stmt_id) == method_id
 
 
 class ClassIDToMethodIDLoader(OneToManyMapLoader):
@@ -635,8 +633,7 @@ class ClassIDToMethodIDLoader(OneToManyMapLoader):
         return stmt_id in self.many_to_one
 
     def is_method_decl_of_class(self, stmt_id, class_id):
-        methods = self.convert_one_to_many(class_id)
-        return stmt_id in methods
+        return self.many_to_one.get(stmt_id) == class_id
 
 
 class ClassIDToFieldIDLoader(OneToManyMapLoader):
@@ -647,8 +644,7 @@ class ClassIDToFieldIDLoader(OneToManyMapLoader):
         return stmt_id in self.many_to_one
 
     def is_field_decl_of_class(self, stmt_id, class_id):
-        fields = self.convert_one_to_many(class_id)
-        return stmt_id in fields
+        return self.many_to_one.get(stmt_id) == class_id
 
 
 class ClassIDToMethodsLoader(OneToManyMapLoader):
