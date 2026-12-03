@@ -81,6 +81,9 @@ class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
 
 class StmtStatusLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
+
+    def _copy_decoded_item(self, item):
+        return {k: v.copy() for k, v in item.items()}
     def estimate_flattened_bytes(self, flattened_item) -> int:
         if not flattened_item:
             return 0
@@ -329,6 +332,9 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
 class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
 
+    def _copy_decoded_item(self, item):
+        return {k: set(v) for k, v in item.items()}
+
     # @profile
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
         defined_symbols = {}
@@ -364,14 +370,10 @@ class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
     def flatten_item_when_saving(self, method_id, defined_symbols):
         all_defined = []
         for symbol_id, defined_set in defined_symbols.items():
-            defined = []
-            for each_defined in defined_set:
-                if isinstance(each_defined, SymbolDefNode):
-                    defined.append((each_defined.index, each_defined.stmt_id))
-
-                else:
-                    defined.append(each_defined)
-
+            defined = [
+                (d.index, d.stmt_id) if type(d) is SymbolDefNode else d
+                for d in defined_set
+            ]
             all_defined.append({
                 "method_id": method_id,
                 "symbol_id": symbol_id,
@@ -382,6 +384,9 @@ class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
 
 class MethodStateToDefinedLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
+
+    def _copy_decoded_item(self, item):
+        return {k: set(v) for k, v in item.items()}
 
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
         defined_states = {}
@@ -430,28 +435,26 @@ class MethodStateToDefinedLoader(MethodLevelAnalysisResultLoader):
         return defined_states
 
     def flatten_item_when_saving(self, method_id, defined_states):
-        all_defined = []
         if util.is_empty(defined_states) or not hasattr(defined_states, "items"):
-            return all_defined
-        for state_id, defined_set in defined_states.items():
-            defined = []
-            for each_defined in defined_set:
-                if isinstance(each_defined, StateDefNode):
-                    defined.append((each_defined.index, each_defined.stmt_id))
-
-                else:
-                    defined.append(each_defined)
-
-            all_defined.append({
+            return []
+        return [
+            {
                 "method_id": method_id,
                 "state_id": state_id,
-                "defined": defined
-            })
-        return all_defined
+                "defined": [
+                    (d.index, d.stmt_id) if type(d) is StateDefNode else d
+                    for d in defined_set
+                ],
+            }
+            for state_id, defined_set in defined_states.items()
+        ]
 
 
 class MethodSymbolToUsedLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
+
+    def _copy_decoded_item(self, item):
+        return {k: set(v) for k, v in item.items()}
 
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
         stmt_to_use = {}

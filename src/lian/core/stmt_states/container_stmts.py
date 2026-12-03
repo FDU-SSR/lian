@@ -171,7 +171,7 @@ class ContainerStmtsMixin:
 
         if defined_states:
             defined_symbol.states = defined_states
-        else:
+        elif self.sfg:
             self.sfg.add_edge(
                 self.make_used_symbol_sfg_node(array_symbol_index),
                 self.make_symbol_sfg_node(defined_symbol_index),
@@ -281,12 +281,13 @@ class ContainerStmtsMixin:
                     new_array_state.tangping_elements = self.widen_state_indexes(
                         new_array_state.tangping_elements, config.MAX_TANGPING_ELEMENTS, stmt_id, stmt, status
                     )
-                    for source_state in source_states:
-                        self.sfg.add_edge(
-                            self.make_state_sfg_node(new_array_state_index),
-                            self.make_state_sfg_node(source_state),
-                            self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=stmt.operation)
-                        )
+                    if self.sfg:
+                        for source_state in source_states:
+                            self.sfg.add_edge(
+                                self.make_state_sfg_node(new_array_state_index),
+                                self.make_state_sfg_node(source_state),
+                                self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=stmt.operation)
+                            )
                     defined_states.add(new_array_state_index)
 
                 elif tmp_array != array_state.array:
@@ -296,7 +297,7 @@ class ContainerStmtsMixin:
 
         defined_array_symbol.states = defined_states
 
-        if self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND and len(defined_states) == 0:
+        if self.sfg and self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND and len(defined_states) == 0:
             self.sfg.add_edge(
                 self.make_used_symbol_sfg_node(source_index),
                 self.make_symbol_sfg_node(array_index),
@@ -370,7 +371,7 @@ class ContainerStmtsMixin:
                 defined_symbol_states.add(new_array_state_index)
 
         defined_array_symbol.states = defined_symbol_states
-        if self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
+        if self.sfg and self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
             self.sfg.add_edge(
                 self.make_used_symbol_sfg_node(source_index),
                 self.make_symbol_sfg_node(array_index),
@@ -405,7 +406,7 @@ class ContainerStmtsMixin:
             defined_symbol_states.add(new_target_state_index)
 
         defined_array_symbol.states = defined_symbol_states
-        if self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
+        if self.sfg and self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
             self.sfg.add_edge(
                 self.make_used_symbol_sfg_node(source_index),
                 self.make_symbol_sfg_node(used_array_index),
@@ -457,7 +458,7 @@ class ContainerStmtsMixin:
                 defined_symbol_states.add(new_target_state_index)
 
         defined_array_symbol.states = defined_symbol_states
-        if self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
+        if self.sfg and self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
             self.sfg.add_edge(
                 self.make_used_symbol_sfg_node(source_index),
                 self.make_symbol_sfg_node(used_array_index),
@@ -512,7 +513,7 @@ class ContainerStmtsMixin:
                     )
                 defined_symbol.states.add(new_receiver_state_index)
 
-        if self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
+        if self.sfg and self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
             self.sfg.add_edge(
                 self.make_used_symbol_sfg_node(source_index),
                 self.make_symbol_sfg_node(receiver_state_index),
@@ -542,7 +543,7 @@ class ContainerStmtsMixin:
         end_symbol_index = status.used_symbols[3]
         step_symbol_index = status.used_symbols[4]
 
-        if self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
+        if self.sfg and self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
             self.sfg.add_edge(
                 self.make_used_symbol_sfg_node(source_symbol_index),
                 self.make_symbol_sfg_node(array_symbol_index),
@@ -672,7 +673,7 @@ class ContainerStmtsMixin:
         end_symbol_index = status.used_symbols[2]
         step_symbol_index = status.used_symbols[3]
 
-        if self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
+        if self.sfg and self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
             self.sfg.add_edge(
                 self.make_used_symbol_sfg_node(array_symbol_index),
                 self.make_symbol_sfg_node(status.defined_symbol),
@@ -1085,11 +1086,12 @@ class ContainerStmtsMixin:
         receiver_symbol: Symbol = self.frame.symbol_state_space[receiver_index]
 
         if len(receiver_states) == 0 or len(source_states) == 0:
-            self.sfg.add_edge(
-                self.make_used_symbol_sfg_node(source_index),
-                self.make_symbol_sfg_node(receiver_index),
-                self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.SYMBOL_FLOW, name=stmt.operation)
-            )
+            if self.sfg:
+                self.sfg.add_edge(
+                    self.make_used_symbol_sfg_node(source_index),
+                    self.make_symbol_sfg_node(receiver_index),
+                    self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.SYMBOL_FLOW, name=stmt.operation)
+                )
             return P2ResultFlag()
 
         defined_symbol_index = status.defined_symbol
@@ -1131,11 +1133,12 @@ class ContainerStmtsMixin:
                         continue
 
                     self.update_access_path_state_id(each_source_state_index)
-                    self.sfg.add_edge(
-                        self.make_state_sfg_node_with_no_context(new_receiver_state_index),
-                        self.make_state_sfg_node_with_no_context(each_source_state_index),
-                        self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=each_field_state.value)
-                    )
+                    if self.sfg:
+                        self.sfg.add_edge(
+                            self.make_state_sfg_node_with_no_context(new_receiver_state_index),
+                            self.make_state_sfg_node_with_no_context(each_source_state_index),
+                            self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=each_field_state.value)
+                        )
 
                 new_receiver_state.fields[field_key] = self.widen_state_indexes(
                     source_states, config.MAX_FIELD_STATES, stmt_id, stmt, status

@@ -115,6 +115,7 @@ class Loader(LoaderQueryMixin):
             config.LRU_CACHE_CAPACITY,
             config.P1_BUNDLE_CACHE_CAPACITY,
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            cache_on_save=True,
         )
 
         self._scope_hierarchy_loader = ScopeHierarchyLoader(
@@ -273,6 +274,7 @@ class Loader(LoaderQueryMixin):
             config.P2_BUNDLE_CACHE_CAPACITY,
             cache_on_export=False,
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            cache_on_save=True,
         )
 
         self._class_id_to_members_loader = ClassIDToMembersLoader(
@@ -306,6 +308,7 @@ class Loader(LoaderQueryMixin):
             config.P2_BUNDLE_CACHE_CAPACITY,
             cache_on_export=False,
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            cache_on_save=True,
         )
 
         self._state_bit_vector_manager_p3_loader = BitVectorManagerLoader(
@@ -327,7 +330,11 @@ class Loader(LoaderQueryMixin):
             config.P1_BUNDLE_CACHE_CAPACITY,
             cache_on_export=False,
             max_rows=config.STMT_STATUS_MAX_ROWS,
-            max_bytes=config.STMT_STATUS_MAX_BYTES
+            max_bytes=config.STMT_STATUS_MAX_BYTES,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            decoded_max_size=config.P2_DECODED_STMT_STATUS_MAX_STMTS,
+            copy_on_hit=True,
+            cache_on_save=True,
         )
 
         self._stmt_status_p2_loader = StmtStatusLoader(
@@ -342,6 +349,7 @@ class Loader(LoaderQueryMixin):
             max_bytes=config.STMT_STATUS_MAX_BYTES,
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
             decoded_max_size=config.P2_DECODED_STMT_STATUS_MAX_STMTS,
+            cache_on_save=True,
         )
 
         self._stmt_status_p3_loader = StmtStatusLoader(
@@ -365,7 +373,11 @@ class Loader(LoaderQueryMixin):
             config.P1_BUNDLE_CACHE_CAPACITY,
             cache_on_export=False,
             max_rows=config.S2SPACE_MAX_ROWS,
-            max_bytes=config.S2SPACE_MAX_BYTES
+            max_bytes=config.S2SPACE_MAX_BYTES,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            decoded_max_size=config.P2_DECODED_SPACE_MAX_ITEMS,
+            copy_on_hit=True,
+            cache_on_save=True,
         )
 
         self._symbol_state_space_p2_loader = SymbolStateSpaceLoader(
@@ -380,6 +392,7 @@ class Loader(LoaderQueryMixin):
             max_bytes=config.S2SPACE_MAX_BYTES,
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
             decoded_max_size=config.P2_DECODED_SPACE_MAX_ITEMS,
+            cache_on_save=True,
         )
 
         self._symbol_state_space_summary_p2_loader = SymbolStateSpaceLoader(
@@ -393,6 +406,7 @@ class Loader(LoaderQueryMixin):
             max_bytes=config.S2SPACE_MAX_BYTES,
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
             copy_on_hit=True,
+            cache_on_save=True,
         )
 
         self._symbol_state_space_p3_loader = SymbolStateSpaceLoader(
@@ -452,7 +466,10 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.semantic_p1_path, config.DEFINED_SYMBOLS_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.P1_BUNDLE_CACHE_CAPACITY
+            config.P1_BUNDLE_CACHE_CAPACITY,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            copy_on_hit=True,
+            cache_on_save=True,
         )
 
         self._defined_symbols_p2_loader = MethodSymbolToDefinedLoader(
@@ -463,6 +480,8 @@ class Loader(LoaderQueryMixin):
             config.P2_BUNDLE_CACHE_CAPACITY,
             cache_on_export=False,
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            copy_on_hit=True,
+            cache_on_save=True,
         )
 
         self._defined_symbols_p3_loader = MethodSymbolToDefinedLoader(
@@ -479,7 +498,10 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.semantic_p1_path, config.DEFINED_STATES_PATH_P1),
             config.LRU_CACHE_CAPACITY,
-            config.P1_BUNDLE_CACHE_CAPACITY
+            config.P1_BUNDLE_CACHE_CAPACITY,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            copy_on_hit=True,
+            cache_on_save=True,
         )
 
         self._defined_states_p2_loader = MethodStateToDefinedLoader(
@@ -490,6 +512,8 @@ class Loader(LoaderQueryMixin):
             config.P2_BUNDLE_CACHE_CAPACITY,
             cache_on_export=False,
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            copy_on_hit=True,
+            cache_on_save=True,
         )
 
         self._used_symbols_loader = MethodSymbolToUsedLoader(
@@ -497,7 +521,10 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.semantic_p1_path, config.USED_SYMBOLS_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.P1_BUNDLE_CACHE_CAPACITY
+            config.P1_BUNDLE_CACHE_CAPACITY,
+            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
+            copy_on_hit=True,
+            cache_on_save=True,
         )
 
         self._grouped_methods_loader: GroupedMethodsLoader = GroupedMethodsLoader(
@@ -513,6 +540,7 @@ class Loader(LoaderQueryMixin):
             cache_on_export=False,
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
             copy_on_hit=True,
+            cache_on_save=True,
         )
 
         self._symbol_graph_p3_loader: SymbolGraphLoader = SymbolGraphLoader(
@@ -1207,13 +1235,16 @@ class Loader(LoaderQueryMixin):
 
     def release_p1_and_p2_write_only_caches(self):
         """Flush P1/P2 active bundles to feather storage and drop raw/bundle caches before P3."""
-        for sub_loader in (
+        p1_only_loaders = (
             self._stmt_status_p1_loader,
             self._symbol_state_space_p1_loader,
             self._defined_states_p1_loader,
             self._defined_symbols_p1_loader,
             self._used_symbols_loader,
             self._symbol_bit_vector_manager_p1_loader,
+        )
+        for sub_loader in (
+            *p1_only_loaders,
             self._state_flow_graph_p2_loader,
             self._stmt_status_p2_loader,
             self._symbol_state_space_p2_loader,
@@ -1228,6 +1259,10 @@ class Loader(LoaderQueryMixin):
             sub_loader.export()
             sub_loader.bundle_cache.clean()
             sub_loader.item_cache.clean()
+
+        for sub_loader in p1_only_loaders:
+            if sub_loader.decoded_cache is not None:
+                sub_loader.decoded_cache.clean()
 
         self._symbol_state_space_p1_decoded_cache.clean()
 

@@ -102,7 +102,7 @@ class BasicStmtsMixin:
         if not isinstance(defined_symbol, Symbol):
             return P2ResultFlag()
 
-        if self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
+        if self.sfg and self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
             edge_type = SFG_EDGE_KIND.INDIRECT_SYMBOL_FLOW
             if stmt.operation == "for_value_stmt":
                 edge_type = SFG_EDGE_KIND.SYMBOL_FLOW
@@ -324,7 +324,7 @@ class BasicStmtsMixin:
         if isinstance(operand_symbol, Symbol):
             source_symbol_id = operand_symbol.symbol_id
 
-        if self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
+        if self.sfg and self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
             if isinstance(operand_symbol, Symbol):
                 self.sfg.add_edge(
                     self.make_used_symbol_sfg_node(operand_index),
@@ -476,11 +476,12 @@ class BasicStmtsMixin:
                 defined_states.add(source_state_index)
 
         if len(defined_states) == 0:
-            self.sfg.add_edge(
-                self.make_used_symbol_sfg_node(source_symbol_index),
-                self.make_symbol_sfg_node(defined_symbol_index),
-                self.make_stmt_sfg_edge(stmt_id, edge_type=SFG_EDGE_KIND.SYMBOL_FLOW, name=stmt.operation)
-            )
+            if self.sfg:
+                self.sfg.add_edge(
+                    self.make_used_symbol_sfg_node(source_symbol_index),
+                    self.make_symbol_sfg_node(defined_symbol_index),
+                    self.make_stmt_sfg_edge(stmt_id, edge_type=SFG_EDGE_KIND.SYMBOL_FLOW, name=stmt.operation)
+                )
             source_symbol_id = -1
             if isinstance(source_symbol, Symbol):
                 source_symbol_id = source_symbol.symbol_id

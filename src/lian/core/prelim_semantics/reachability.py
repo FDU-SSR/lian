@@ -428,11 +428,8 @@ class ReachabilityMixin:
                 edge_type = SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND.IMPLICITLY_DEFINED
 
             frame.symbol_graph.add_edge(stmt_id, key, edge_type)
-            tmp_context = None
-            if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
-                tmp_context = frame.get_context()
-
-            if stmt.operation != "variable_decl":
+            if stmt.operation != "variable_decl" and frame.state_flow_graph:
+                tmp_context = frame.get_context() if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS else None
                 frame.state_flow_graph.add_edge(
                     SFGNode(
                         node_type=SFG_NODE_KIND.STMT,
@@ -490,30 +487,29 @@ class ReachabilityMixin:
                 out_copied = True
             current_bits = self.update_current_symbol_bit(key, frame, current_bits)
             frame.symbol_graph.add_edge(stmt_id, key, SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND.IMPLICITLY_DEFINED)
-            tmp_context = None
-            if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
-                tmp_context = frame.get_context()
-            frame.state_flow_graph.add_edge(
-                SFGNode(
-                    node_type=SFG_NODE_KIND.STMT,
-                    def_stmt_id=stmt_id,
-                    name=stmt.operation,
-                    context=tmp_context,
-                    stmt=stmt
-                ),
-                SFGNode(
-                    node_type=SFG_NODE_KIND.SYMBOL,
-                    index=key.index,
-                    def_stmt_id=key.stmt_id,
-                    node_id=key.symbol_id,
-                    name=defined_symbol.name,
-                    context=tmp_context,
-                ),
-                SFGEdge(
-                    edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED,
-                    stmt_id=stmt_id
+            if frame.state_flow_graph:
+                tmp_context = frame.get_context() if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS else None
+                frame.state_flow_graph.add_edge(
+                    SFGNode(
+                        node_type=SFG_NODE_KIND.STMT,
+                        def_stmt_id=stmt_id,
+                        name=stmt.operation,
+                        context=tmp_context,
+                        stmt=stmt
+                    ),
+                    SFGNode(
+                        node_type=SFG_NODE_KIND.SYMBOL,
+                        index=key.index,
+                        def_stmt_id=key.stmt_id,
+                        node_id=key.symbol_id,
+                        name=defined_symbol.name,
+                        context=tmp_context,
+                    ),
+                    SFGEdge(
+                        edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED,
+                        stmt_id=stmt_id
+                    )
                 )
-            )
 
         current_bits = self._prune_dead_temp_symbol_bits(
             stmt_id, frame, status, current_bits, copy_on_mutate=not out_copied
@@ -553,31 +549,28 @@ class ReachabilityMixin:
         for pos, used_symbol_index in enumerate(all_used_symbols):
             used_content = frame.symbol_state_space[used_symbol_index]
             if isinstance(used_content, State):
-                tmp_context = None
-                if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
-                    tmp_context = frame.get_context()
-                    
-                frame.state_flow_graph.add_edge(
-                    SFGNode(
-                        node_type=SFG_NODE_KIND.STATE,
-                        index=used_symbol_index,
-                        def_stmt_id=used_content.stmt_id,
-                        node_id=used_content.state_id,
-                        access_path=used_content.access_path
-                    ),
-                    SFGNode(
-                        node_type=SFG_NODE_KIND.STMT,
-                        def_stmt_id=stmt_id,
-                        name=stmt.operation,
-                        context=frame.get_context(),
-                        stmt=stmt
-                    ),
-                    SFGEdge(
-                        edge_type=SFG_EDGE_KIND.STATE_IS_USED,
-                        stmt_id=stmt_id,
-                        pos=pos
+                if frame.state_flow_graph:
+                    frame.state_flow_graph.add_edge(
+                        SFGNode(
+                            node_type=SFG_NODE_KIND.STATE,
+                            index=used_symbol_index,
+                            def_stmt_id=used_content.stmt_id,
+                            node_id=used_content.state_id,
+                            access_path=used_content.access_path
+                        ),
+                        SFGNode(
+                            node_type=SFG_NODE_KIND.STMT,
+                            def_stmt_id=stmt_id,
+                            name=stmt.operation,
+                            context=frame.get_context(),
+                            stmt=stmt
+                        ),
+                        SFGEdge(
+                            edge_type=SFG_EDGE_KIND.STATE_IS_USED,
+                            stmt_id=stmt_id,
+                            pos=pos
+                        )
                     )
-                )
 
             elif isinstance(used_content, Symbol):
                 reachable_defs = self.check_reachable_symbol_defs(stmt_id, frame, status, used_symbol_index, used_content, available_defs)
@@ -590,12 +583,10 @@ class ReachabilityMixin:
                     if frame.symbol_graph.has_edge(tmp_key, stmt_id):
                         continue
                     frame.symbol_graph.add_edge(tmp_key, stmt_id, edge_type)
-                    if tmp_key.index <= 0:
+                    if tmp_key.index <= 0 or not frame.state_flow_graph:
                         continue
 
-                    tmp_context = None
-                    if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
-                        tmp_context = frame.get_context()
+                    tmp_context = frame.get_context() if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS else None
                     frame.state_flow_graph.add_edge(
                         SFGNode(
                             node_type=SFG_NODE_KIND.SYMBOL,

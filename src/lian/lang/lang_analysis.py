@@ -566,6 +566,15 @@ class LangAnalysis:
         if workers <= 1:
             _parse_sequential()
         else:
+            def _unit_file_size(unit_info):
+                unit_path = self.options.strict_parse_mode and unit_info.original_path or unit_info.unit_path
+                try:
+                    return os.path.getsize(unit_path)
+                except OSError:
+                    return 0
+
+            # LPT: schedule largest files first so long parses don't become tail stragglers.
+            units_to_analyze = sorted(units_to_analyze, key=_unit_file_size, reverse=True)
             max_in_flight = workers * 2
             pending = deque()
             ctx = multiprocessing.get_context("spawn")

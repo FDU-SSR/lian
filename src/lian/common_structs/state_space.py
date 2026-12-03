@@ -494,12 +494,22 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         return results
 
     def add(self, item):
-        index = -1
-        if util.is_empty(item):
+        t = type(item)
+        if t is State:
+            index = len(self.space)
+            self.space.append(item)
+            self.state_index_to_id[index] = item.state_id
+            return index
+        if t is Symbol:
+            index = len(self.space)
+            self.space.append(item)
             return index
 
+        if util.is_empty(item):
+            return -1
+
+        index = len(self.space)
         self.space.append(item)
-        index = len(self.space) - 1
 
         if isinstance(item, State):
             self.state_index_to_id[index] = item.state_id

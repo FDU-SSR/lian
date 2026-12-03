@@ -73,7 +73,7 @@ class GeneralLoader:
     def __init__(
         self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity,
         cache_on_export=True, max_rows=None, max_bytes=None,
-        decoded_cache_capacity=0, decoded_max_size=None, copy_on_hit=False,
+        decoded_cache_capacity=0, decoded_max_size=None, copy_on_hit=False, cache_on_save=False,
     ):
         # use this to find the path of the corresponding bundle
         self.options = options
@@ -86,6 +86,7 @@ class GeneralLoader:
         self.decoded_cache = util.LRUCache(decoded_cache_capacity) if decoded_cache_capacity > 0 else None
         self.decoded_max_size = decoded_max_size
         self.copy_on_hit = copy_on_hit
+        self.cache_on_save = cache_on_save
 
         # caching cfg of method_a/symbol_graph of method_b/
         self.item_cache = util.LRUCache(item_cache_capacity)
@@ -170,10 +171,13 @@ class GeneralLoader:
     
     supports_active_unflatten = False
 
+    def _copy_decoded_item(self, item):
+        return item.copy()
+
     def get_item_by_id(self, _id):
         if self.decoded_cache is not None and self.decoded_cache.contain(_id):
             cached = self.decoded_cache.get(_id)
-            return cached.copy() if (self.copy_on_hit and cached is not None) else cached
+            return self._copy_decoded_item(cached) if (self.copy_on_hit and cached is not None) else cached
 
         if (
             self.supports_active_unflatten
@@ -187,7 +191,7 @@ class GeneralLoader:
                     self.decoded_max_size is None or result is None or len(result) <= self.decoded_max_size
                 ):
                     self.decoded_cache.put(_id, result)
-                return result.copy() if (self.copy_on_hit and result is not None) else result
+                return self._copy_decoded_item(result) if (self.copy_on_hit and result is not None) else result
 
         item_df = self.get_raw_item_by_id(_id)
         if item_df is None:
@@ -203,7 +207,7 @@ class GeneralLoader:
             self.decoded_max_size is None or result is None or len(result) <= self.decoded_max_size
         ):
             self.decoded_cache.put(_id, result)
-        return result.copy() if (self.copy_on_hit and result is not None) else result
+        return self._copy_decoded_item(result) if (self.copy_on_hit and result is not None) else result
 
     def get_all(self):
         all_results = {}
@@ -244,6 +248,10 @@ class GeneralLoader:
         self.active_bundle[_id] = ActiveItem(flattened_item = flattened_item, data_model = None)
         self.item_id_to_bundle_id[_id] = -1
         self._indexing_dirty = True
+        if self.cache_on_save and self.decoded_cache is not None and (
+            self.decoded_max_size is None or item_content is None or len(item_content) <= self.decoded_max_size
+        ):
+            self.decoded_cache.put(_id, item_content)
         self.active_bundle_length += len(flattened_item)
         if self.max_bytes is not None:
             item_bytes = self.estimate_flattened_bytes(flattened_item)

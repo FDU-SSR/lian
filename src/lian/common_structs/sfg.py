@@ -49,6 +49,23 @@ class StateFlowGraph(SymbolGraph):
                 return
             self._add_one_edge(src_node, dst_node, weight)
 
+
+class NullStateFlowGraph:
+    """No-op StateFlowGraph used in P2 when SFG output is not requested."""
+
+    __slots__ = ("method_id", "graph", "state_index_to_nodes")
+
+    def __init__(self, method_id=-1):
+        self.method_id = method_id
+        self.graph = None
+        self.state_index_to_nodes = {}
+
+    def add_edge(self, src_node, dst_node, weight=None):
+        pass
+
+    def __bool__(self):
+        return False
+
 class SFGNode:
     """
     node_type: the type of sfg node (symbol or state)

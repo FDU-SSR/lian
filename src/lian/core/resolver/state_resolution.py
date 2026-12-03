@@ -374,13 +374,22 @@ class StateResolutionMixin:
         available_defined_states,
         state_index_old_to_new,
         available_state_indexes=None,
+        unchanged_state_indexes=None,
+        required_state_indexes=None,
     ):
         if available_state_indexes is None:
             available_state_indexes = self._index_available_state_definitions(
                 frame, available_defined_states
             )
-        unchanged_state_indexes = set()
-        required_state_indexes = set()
+        if not available_state_indexes and not state_index_old_to_new:
+            return {
+                idx for idx in state_indexes
+                if isinstance(symbol_state_space[idx], State)
+            }
+        if unchanged_state_indexes is None:
+            unchanged_state_indexes = set()
+        if required_state_indexes is None:
+            required_state_indexes = set()
         result_box = {}
         # Resolve copied parents after their children without using Python recursion.
         worklist = [("resolve", state_indexes, result_box)]

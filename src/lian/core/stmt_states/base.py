@@ -353,11 +353,12 @@ class StmtStatesBase:
             source_state_id=new_state.source_state_id,
         )
         new_state.tangping_elements.add(tmp_state_index)
-        self.sfg.add_edge(
-            self.make_state_sfg_node(new_state_index),
-            self.make_state_sfg_node(tmp_state_index),
-            self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=stmt.operation)
-        )
+        if self.sfg:
+            self.sfg.add_edge(
+                self.make_state_sfg_node(new_state_index),
+                self.make_state_sfg_node(tmp_state_index),
+                self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=stmt.operation)
+            )
 
     def make_symbol_or_state_sfg_node(self, node_index):
         node = self.frame.symbol_state_space[node_index]
@@ -512,57 +513,58 @@ class StmtStatesBase:
             item.state_id,
             state_def_node
         )
-        if parent_state:
-            self.frame.state_flow_graph.add_edge(
-                SFGNode(
-                    node_type=SFG_NODE_KIND.STATE,
-                    def_stmt_id=parent_state.stmt_id,
-                    index=parent_state_index,
-                    node_id=parent_state.state_id,
-                    # context=self.context,
-                    access_path=parent_state.access_path,
-                ),
-                SFGNode(
-                    node_type=SFG_NODE_KIND.STATE,
-                    def_stmt_id=item.stmt_id,
-                    index=index,
-                    node_id=item.state_id,
-                    # context=self.context,
-                    access_path=item.access_path,
-                ),
-                SFGEdge(
-                    edge_type=SFG_EDGE_KIND.STATE_INCLUSION,
-                    stmt_id=stmt_id
-                )
-            )
-        if args:
-            positional_args = args.positional_args
-            for pos_arg in positional_args:
-                for arg in pos_arg:
-                    arg_state = self.frame.symbol_state_space[arg.index_in_space]
-                    self.frame.state_flow_graph.add_edge(
-                        SFGNode(
-                            node_type=SFG_NODE_KIND.STATE,
-                            def_stmt_id=arg_state.stmt_id,
-                            index=arg.index_in_space,
-                            node_id=arg.state_id,
-                            # context=self.context,
-                            access_path=arg_state.access_path,
-                        ),
-                        SFGNode(
-                            node_type=SFG_NODE_KIND.STATE,
-                            def_stmt_id=item.stmt_id,
-                            index=index,
-                            node_id=item.state_id,
-                            # context=self.context,
-                            access_path=item.access_path,
-                        ),
-                        SFGEdge(
-                            edge_type=SFG_EDGE_KIND.STATE_INCLUSION,
-                            stmt_id=stmt_id,
-                            name=edge_name,
-                        )
+        if self.sfg:
+            if parent_state:
+                self.sfg.add_edge(
+                    SFGNode(
+                        node_type=SFG_NODE_KIND.STATE,
+                        def_stmt_id=parent_state.stmt_id,
+                        index=parent_state_index,
+                        node_id=parent_state.state_id,
+                        # context=self.context,
+                        access_path=parent_state.access_path,
+                    ),
+                    SFGNode(
+                        node_type=SFG_NODE_KIND.STATE,
+                        def_stmt_id=item.stmt_id,
+                        index=index,
+                        node_id=item.state_id,
+                        # context=self.context,
+                        access_path=item.access_path,
+                    ),
+                    SFGEdge(
+                        edge_type=SFG_EDGE_KIND.STATE_INCLUSION,
+                        stmt_id=stmt_id
                     )
+                )
+            if args:
+                positional_args = args.positional_args
+                for pos_arg in positional_args:
+                    for arg in pos_arg:
+                        arg_state = self.frame.symbol_state_space[arg.index_in_space]
+                        self.sfg.add_edge(
+                            SFGNode(
+                                node_type=SFG_NODE_KIND.STATE,
+                                def_stmt_id=arg_state.stmt_id,
+                                index=arg.index_in_space,
+                                node_id=arg.state_id,
+                                # context=self.context,
+                                access_path=arg_state.access_path,
+                            ),
+                            SFGNode(
+                                node_type=SFG_NODE_KIND.STATE,
+                                def_stmt_id=item.stmt_id,
+                                index=index,
+                                node_id=item.state_id,
+                                # context=self.context,
+                                access_path=item.access_path,
+                            ),
+                            SFGEdge(
+                                edge_type=SFG_EDGE_KIND.STATE_INCLUSION,
+                                stmt_id=stmt_id,
+                                name=edge_name,
+                            )
+                        )
         # if state_def_node not in self.frame.all_state_defs:
         #     self.frame.state_bit_vector_manager.add_bit_id(state_def_node)
         #     self.frame.all_state_defs.add(state_def_node)
@@ -593,11 +595,12 @@ class StmtStatesBase:
                 self.frame.state_bit_vector_manager.add_bit_id(state_def_node)
                 self.frame.all_state_defs.add(state_def_node)
 
-        self.sfg.add_edge(
-            self.make_state_sfg_node(state_index),
-            self.make_state_sfg_node(index),
-            self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_COPY, name=stmt.operation)
-        )
+        if self.sfg:
+            self.sfg.add_edge(
+                self.make_state_sfg_node(state_index),
+                self.make_state_sfg_node(index),
+                self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_COPY, name=stmt.operation)
+            )
 
         status.defined_states.discard(state_index)
         status.defined_states.add(index)

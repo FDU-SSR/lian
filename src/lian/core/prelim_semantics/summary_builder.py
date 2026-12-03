@@ -222,6 +222,8 @@ class SummaryBuilderMixin:
             # 统一更新所有小弟
             state_index_old_to_new = {}
             available_state_indexes = None
+            unchanged_state_indexes = set()
+            required_state_indexes = set()
             index_available_state_definitions = getattr(
                 self.resolver, "_index_available_state_definitions", None
             )
@@ -251,6 +253,8 @@ class SummaryBuilderMixin:
                     available_defined_states,
                     state_index_old_to_new,
                     available_state_indexes=available_state_indexes,
+                    unchanged_state_indexes=unchanged_state_indexes,
+                    required_state_indexes=required_state_indexes,
                 )
 
             symbol_id_to_latest_state_indexes = {}

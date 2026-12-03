@@ -23,6 +23,7 @@ from lian.common_structs import (
     ComputeFrameStack,
     InterruptionData,
     MethodSummaryTemplate,
+    NullStateFlowGraph,
     P2ResultFlag,
     SFGEdge,
     SFGNode,
@@ -397,54 +398,54 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                     method_summary.used_external_symbols[symbol_id] = state_indexes
 
                     # add one edge from symbol to states
-
-                    tmp_context = None
-                    if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
-                        tmp_context = frame.get_context()
-                    used_symbol_node = SFGNode(
-                        node_type=SFG_NODE_KIND.SYMBOL,
-                        def_stmt_id=used_symbol.stmt_id,
-                        index=used_symbol_index,
-                        node_id=used_symbol.symbol_id,
-                        name=used_symbol.name,
-                        context=tmp_context,
-                    )
-                    stmt_node = SFGEdge(
-                        edge_type=SFG_EDGE_KIND.SYMBOL_STATE,
-                        stmt_id=stmt_id,
-                    )
-                    for state_index in state_indexes:
-                        tmp_state = frame.symbol_state_space[state_index]
-                        if not isinstance(tmp_state, State):
-                            continue
-
-                        frame.state_flow_graph.add_edge(
-                            used_symbol_node,
-                            SFGNode(
-                                node_type=SFG_NODE_KIND.STATE,
-                                def_stmt_id=tmp_state.stmt_id,
-                                index=state_index,
-                                node_id=tmp_state.state_id,
-                                access_path=tmp_state.access_path,
-                            ),
-                            stmt_node
+                    if frame.state_flow_graph:
+                        tmp_context = None
+                        if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
+                            tmp_context = frame.get_context()
+                        used_symbol_node = SFGNode(
+                            node_type=SFG_NODE_KIND.SYMBOL,
+                            def_stmt_id=used_symbol.stmt_id,
+                            index=used_symbol_index,
+                            node_id=used_symbol.symbol_id,
+                            name=used_symbol.name,
+                            context=tmp_context,
                         )
+                        stmt_node = SFGEdge(
+                            edge_type=SFG_EDGE_KIND.SYMBOL_STATE,
+                            stmt_id=stmt_id,
+                        )
+                        for state_index in state_indexes:
+                            tmp_state = frame.symbol_state_space[state_index]
+                            if not isinstance(tmp_state, State):
+                                continue
 
-                        frame.state_flow_graph.add_edge(
-                            used_symbol_node,
-                            SFGNode(
-                                node_type=SFG_NODE_KIND.STMT,
-                                def_stmt_id=stmt_id,
-                                name=stmt.operation,
-                                context=tmp_context,
-                                stmt=stmt,
-                            ),
-                            SFGEdge(
-                                edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED,
-                                stmt_id=stmt_id,
-                                pos=used_symbol_pos
+                            frame.state_flow_graph.add_edge(
+                                used_symbol_node,
+                                SFGNode(
+                                    node_type=SFG_NODE_KIND.STATE,
+                                    def_stmt_id=tmp_state.stmt_id,
+                                    index=state_index,
+                                    node_id=tmp_state.state_id,
+                                    access_path=tmp_state.access_path,
+                                ),
+                                stmt_node
                             )
-                        )
+
+                            frame.state_flow_graph.add_edge(
+                                used_symbol_node,
+                                SFGNode(
+                                    node_type=SFG_NODE_KIND.STMT,
+                                    def_stmt_id=stmt_id,
+                                    name=stmt.operation,
+                                    context=tmp_context,
+                                    stmt=stmt,
+                                ),
+                                SFGEdge(
+                                    edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED,
+                                    stmt_id=stmt_id,
+                                    pos=used_symbol_pos
+                                )
+                            )
 
                 new_state_indexes = set()
                 for index in method_summary.used_external_symbols[symbol_id]:
@@ -512,7 +513,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
     @profile
     def add_sfg_edge_of_defined_symbol_to_state(self, stmt_id, stmt, status, frame:ComputeFrame, old_defined_symbol_states):
-        if stmt.operation == "variable_decl":
+        if not frame.state_flow_graph or stmt.operation == "variable_decl":
             return
         for each_symbol_index in [status.defined_symbol, *status.implicitly_defined_symbols]:
             defined_symbol = frame.symbol_state_space[each_symbol_index]
@@ -631,7 +632,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 self.get_next_stmts_for_state_analysis(stmt_id, symbol_graph)
             )
 
-        if change_flag.state_changed or change_flag.symbol_def_changed:
+        if frame.state_flow_graph and (change_flag.state_changed or change_flag.symbol_def_changed):
             self.add_sfg_edge_of_defined_symbol_to_state(stmt_id, stmt, status, frame, old_defined_symbol_states)
 
         return change_flag
@@ -687,9 +688,15 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
             frame.stmt_counters[stmt_id] += 1
             frame.is_first_round[stmt_id] = False
 
+    def _make_p2_sfg(self, method_id):
+        options = getattr(self, "options", None)
+        if options is not None and (getattr(options, "debug", False) or getattr(options, "complete_graph", False)):
+            return None
+        return NullStateFlowGraph(method_id)
+
     @profile
     def analyze_method(self, method_id):
-        current_frame = ComputeFrame(method_id=method_id, loader=self.loader)
+        current_frame = ComputeFrame(method_id=method_id, loader=self.loader, state_flow_graph=self._make_p2_sfg(method_id))
         frame_stack = ComputeFrameStack().add(current_frame)
         while len(frame_stack) != 0:
             frame = frame_stack.peek()
@@ -719,7 +726,8 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                                 method_id = callee_id,
                                 caller_id = data.caller_id,
                                 call_stmt_id = data.call_stmt_id,
-                                loader = self.loader
+                                loader = self.loader,
+                                state_flow_graph = self._make_p2_sfg(callee_id),
                             )
                             frame_stack.add(new_frame)
                 # new_frame = ComputeFrame(method_id = data.method_id, caller_id = data.caller_id, call_stmt_id = data.call_stmt_id, loader = self.loader)
@@ -739,8 +747,9 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
             self.loader.save_method_defined_symbols_p2(frame.method_id, frame.defined_symbols)
             self.loader.save_method_defined_states_p2(frame.method_id, frame.defined_states)
             self.loader.save_method_def_use_summary(frame.method_id, frame.method_def_use_summary)
-            self.loader.save_method_sfg(frame.method_id, frame.state_flow_graph.graph)
-            self.save_graph_to_dot(frame.state_flow_graph.graph, frame.method_id, self.analysis_phase_id, frame.symbol_state_space)
+            if frame.state_flow_graph:
+                self.loader.save_method_sfg(frame.method_id, frame.state_flow_graph.graph)
+                self.save_graph_to_dot(frame.state_flow_graph.graph, frame.method_id, self.analysis_phase_id, frame.symbol_state_space)
 
             if frame.method_id not in self._p2_total_methods_set:
                 self._p2_total_methods_set.add(frame.method_id)
@@ -748,7 +757,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
             frame_stack.pop()
 
     def sort_methods_by_unit_id(self, methods):
-        return sorted(list(methods), key=lambda method: self.loader.convert_method_id_to_unit_id(method))
+        return sorted(methods, key=lambda method: (self.loader.convert_method_id_to_unit_id(method), method))
 
     def reversed_methods_by_unit_id(self, methods):
         return reversed(self.sort_methods_by_unit_id(methods))
@@ -761,12 +770,12 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         grouped_methods:SimplyGroupedMethodTypes = self.loader.get_grouped_methods()
         # initialize total method set for progress printing
         self._p2_total_methods_set = set(grouped_methods.get_methods_with_direct_call()) | set(grouped_methods.get_methods_with_dynamic_call())
-        for method_id in grouped_methods.get_methods_with_direct_call():
+        for method_id in self.sort_methods_by_unit_id(grouped_methods.get_methods_with_direct_call()):
             if method_id not in self.analyzed_method_list:
                 self.analyze_method(method_id)
 
         # in every round only analyze the stmts once
-        for method_id in grouped_methods.get_methods_with_dynamic_call():
+        for method_id in self.sort_methods_by_unit_id(grouped_methods.get_methods_with_dynamic_call()):
             if method_id not in self.analyzed_method_list:
                 self.analyze_method(method_id)
 
