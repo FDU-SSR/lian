@@ -317,7 +317,9 @@ class CallStmtsMixin:
         elif self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
             self.loader.save_parameter_mapping_p3(call_site, parameter_mapping_list)
 
-    def fuse_states_to_one_state(self, state_indexes: set, stmt_id, stmt, status: StmtStatus, _memo=None, _worklist=None):
+    def fuse_states_to_one_state(
+        self, state_indexes: set, stmt_id, stmt, status: StmtStatus, _memo=None, _worklist=None, _memo_key=None
+    ):
         if util.is_empty(state_indexes) or len(state_indexes) == 1:
             return state_indexes
         state_list = [int(i) if isinstance(i, np.integer) else i for i in state_indexes]
@@ -326,12 +328,15 @@ class CallStmtsMixin:
         if template_idx is None:
             return state_indexes
 
-        sids = {space[idx].state_id for idx in state_list if isinstance(space[idx], State)}
-        if len(sids) == 1:
-            sole_sid = next(iter(sids))
-            memo_key = sole_sid if sole_sid != -1 else ("neg", frozenset(state_list))
+        if _memo_key is not None:
+            memo_key = _memo_key
         else:
-            memo_key = ("widen", frozenset(state_list))
+            sids = {space[idx].state_id for idx in state_list if isinstance(space[idx], State)}
+            if len(sids) == 1:
+                sole_sid = next(iter(sids))
+                memo_key = sole_sid if sole_sid != -1 else ("neg", frozenset(state_list))
+            else:
+                memo_key = ("widen", frozenset(state_list))
         if _memo is None:
             _memo = {}
 
@@ -415,7 +420,13 @@ class CallStmtsMixin:
                         )
 
             cur_fused.tangping_elements = self.widen_state_indexes(
-                cur_fused.tangping_elements, config.MAX_TANGPING_ELEMENTS, stmt_id, stmt, status, memo=_memo
+                cur_fused.tangping_elements,
+                config.MAX_TANGPING_ELEMENTS,
+                stmt_id,
+                stmt,
+                status,
+                memo=_memo,
+                _worklist=worklist,
             )
             if cur_fused.tangping_flag:
                 self.make_state_tangping(cur_fused)

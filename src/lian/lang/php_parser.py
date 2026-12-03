@@ -1259,8 +1259,9 @@ class Parser(common_parser.Parser):
         if anonymous_function_use_clause:
             for child in anonymous_function_use_clause.named_children:
                 shadow_name = self.parse(child, statements)
-                gir_node["body"].append({"nonlocal_stmt": {"target": shadow_name}})
-                gir_node["body"].append({"copy_stmt": {"target": "$" + shadow_name, "source": shadow_name}})
+                if shadow_name:
+                    gir_node["body"].append({"nonlocal_stmt": {"name": shadow_name}})
+                    gir_node["body"].append({"copy_stmt": {"target": "$" + shadow_name, "source": shadow_name}})
 
         # field: body
         body = self.find_child_by_field(node, "body")

@@ -262,19 +262,19 @@ class StmtStatesBase:
         fused = set()
         if memo is None:
             memo = {}
-        for grp in groups.values():
+        for gkey, grp in groups.items():
             if len(grp) == 1:
                 fused.add(grp[0])
             else:
                 fused.update(
                     self.fuse_states_to_one_state(
-                        set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist
+                        set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey)
                     )
                 )
 
         if len(passthrough) + len(fused) > limit and len(fused) > 1:
             fused = self.fuse_states_to_one_state(
-                fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist
+                fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top",)
             )
 
         if len(passthrough) > limit:

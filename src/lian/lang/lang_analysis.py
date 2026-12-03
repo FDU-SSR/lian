@@ -29,7 +29,7 @@ from lian.lang.code_preprocessor import prepare_code
 EXTENSIONS_LANG = lang_config.EXTENSIONS_LANG
 
 
-OPTIONAL_CLAUSE_BODY_KEYS = {"else_body", "elsebody", "catch_body", "final_body", "finally_body"}
+OPTIONAL_CLAUSE_BODY_KEYS = {"else_body", "elsebody", "catch_body", "final_body", "finally_body", "composite_body"}
 
 def determine_lang_by_path(file_path):
     ext = os.path.splitext(file_path)[1]

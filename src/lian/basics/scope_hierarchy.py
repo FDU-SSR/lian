@@ -376,12 +376,13 @@ class UnitScopeHierarchyAnalysis:
             method_parameters = stmt.parameters
             if util.is_available(method_parameters):
                 method_parameters_block = self.unit_gir.read_block(method_parameters)
-                parameter_decl_stmts = method_parameters_block.query_operation("parameter_decl")
-                for parameter_decl in parameter_decl_stmts:
-                    parameter_ids.add(parameter_decl.stmt_id)
-                    item = self.scope_space.find_first_by_id(parameter_decl.stmt_id)
-                    item.scope_id = stmt_id
-                    self.stmt_id_to_scope_id_cache[parameter_decl.stmt_id] = stmt_id
+                if method_parameters_block:
+                    parameter_decl_stmts = method_parameters_block.query_operation("parameter_decl")
+                    for parameter_decl in parameter_decl_stmts:
+                        parameter_ids.add(parameter_decl.stmt_id)
+                        item = self.scope_space.find_first_by_id(parameter_decl.stmt_id)
+                        item.scope_id = stmt_id
+                        self.stmt_id_to_scope_id_cache[parameter_decl.stmt_id] = stmt_id
 
             self.method_id_to_parameter_ids[stmt_id] = parameter_ids
 

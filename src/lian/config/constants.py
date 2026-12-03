@@ -339,6 +339,7 @@ LIAN_INTERNAL = util.SimpleEnum({
     "TUPLE"                         : "%tuple",
     "RECORD"                        : "%record",
     "OBJECT"                        : "%object",
+    "SET"                           : "%set",
     "REQUIRED_MODULE"               : "%require",
 
     # Prefixes
@@ -360,6 +361,7 @@ LIAN_INTERNAL = util.SimpleEnum({
     "GENERATOR_DECL"                : "%generator_decl",
     "VARIABLE_DECL"                 : "%variable_decl",
     "CLASS_DECL"                    : "%class_decl",
+    "NAMESPACE_DECL"                : "%namespace_decl",
     "UNIT"                          : "%unit",
     "DIR"                           : "%dir",
 

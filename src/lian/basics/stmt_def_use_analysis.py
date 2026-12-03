@@ -1082,7 +1082,8 @@ class StmtDefUseAnalysis:
             is_decl_stmt = True
         )
         symbol = self.symbol_state_space[defined_symbol]
-        self.frame.method_def_use_summary.local_symbol_ids.add(symbol.symbol_id)
+        if isinstance(symbol, Symbol):
+            self.frame.method_def_use_summary.local_symbol_ids.add(symbol.symbol_id)
 
     def struct_decl_def_use(self, stmt_id, stmt):
         self.class_decl_def_use(stmt_id, stmt)
