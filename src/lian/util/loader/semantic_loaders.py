@@ -4,6 +4,7 @@ import ast
 import json
 
 import numpy
+import pandas as pd
 
 from lian.config import config
 from lian.config.constants import SYMBOL_OR_STATE
@@ -109,7 +110,10 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
             if cached is None:
                 nodes = []
                 for item in json.loads(raw_str):
-                    key = (int(item["index"]), int(item[id_key]), int(item["stmt_id"]))
+                    if isinstance(item, list):
+                        key = (int(item[0]), int(item[1]), int(item[2]))
+                    else:
+                        key = (int(item["index"]), int(item[id_key]), int(item["stmt_id"]))
                     node = node_cache.get(key)
                     if node is None:
                         node = cls(key[0], key[1], key[2])
@@ -193,12 +197,12 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
                 s = node_cache.get(b)
                 if s is None:
                     if isinstance(b, cls):
-                        s = f'{{"index": {int(b.index)}, "{id_key}": {int(getattr(b, id_key))}, "stmt_id": {int(b.stmt_id)}}}'
+                        s = f"[{int(b.index)},{int(getattr(b, id_key))},{int(b.stmt_id)}]"
                     else:
                         s = json.dumps(b.to_simple_dict())
                     node_cache[b] = s
                 parts.append(s)
-            res = "[" + ", ".join(parts) + "]"
+            res = "[" + ",".join(parts) + "]"
             kept_sets.append(bit_set)
             bits_cache[sid] = res
             return res
@@ -312,20 +316,108 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
     def flatten_item_when_saving(self, _id, symbol_state_space: SymbolStateSpace):
         return symbol_state_space.to_dict(_id)
 
+    def convert_active_bundle_to_dataframe(self):
+        if self.active_bundle_length == 0:
+            return DataModel([], columns=self.item_schema)
+        nan = numpy.nan
+        c_index = []
+        c_sos = []
+        c_stmt_id = []
+        c_state_id = []
+        c_name = []
+        c_default_dt = []
+        c_states = []
+        c_dt = []
+        c_val = []
+        c_fields = []
+        c_array = []
+        c_method_id = []
+        c_src_unit = []
+        c_sym_id = []
+        c_state_type = []
+        c_tp_flag = []
+        c_tp_elems = []
+        c_src_sym = []
+        c_src_state = []
+        c_ap = []
+        SYM = SYMBOL_OR_STATE.SYMBOL
+        ST = SYMBOL_OR_STATE.STATE
+        for key in sorted(self.active_bundle.keys()):
+            for row in self.active_bundle[key].flattened_item:
+                sos = row.get("symbol_or_state")
+                if sos == SYM:
+                    c_src_unit.append(row["source_unit_id"])
+                    c_sym_id.append(row["symbol_id"])
+                    c_state_type.append(nan)
+                    c_tp_flag.append(nan)
+                    c_tp_elems.append(nan)
+                    c_src_sym.append(nan)
+                    c_src_state.append(nan)
+                    c_ap.append(nan)
+                elif sos == ST:
+                    c_src_unit.append(nan)
+                    c_sym_id.append(nan)
+                    c_state_type.append(row["state_type"])
+                    c_tp_flag.append(row["tangping_flag"])
+                    c_tp_elems.append(row["tangping_elements"])
+                    c_src_sym.append(row["source_symbol_id"])
+                    c_src_state.append(row["source_state_id"])
+                    c_ap.append(row["access_path"])
+                else:
+                    return super().convert_active_bundle_to_dataframe()
+                c_index.append(row["index"])
+                c_sos.append(sos)
+                c_stmt_id.append(row["stmt_id"])
+                c_state_id.append(row["state_id"])
+                c_name.append(row["name"])
+                c_default_dt.append(row["default_data_type"])
+                c_states.append(row["states"])
+                c_dt.append(row["data_type"])
+                c_val.append(row["value"])
+                c_fields.append(row["fields"])
+                c_array.append(row["array"])
+                c_method_id.append(row["method_id"])
+        return DataModel(pd.DataFrame({
+            "index": c_index,
+            "symbol_or_state": c_sos,
+            "stmt_id": c_stmt_id,
+            "source_unit_id": c_src_unit,
+            "symbol_id": c_sym_id,
+            "name": c_name,
+            "default_data_type": c_default_dt,
+            "states": c_states,
+            "state_id": c_state_id,
+            "data_type": c_dt,
+            "value": c_val,
+            "fields": c_fields,
+            "array": c_array,
+            "method_id": c_method_id,
+            "state_type": c_state_type,
+            "tangping_flag": c_tp_flag,
+            "tangping_elements": c_tp_elems,
+            "source_symbol_id": c_src_sym,
+            "source_state_id": c_src_state,
+            "access_path": c_ap,
+        }))
+
     def estimate_flattened_bytes(self, flattened_item) -> int:
         if not flattened_item:
             return 0
-        total = 0
+        total = len(flattened_item) * 256
+        SYM = SYMBOL_OR_STATE.SYMBOL
         for row in flattened_item:
-            total += 256
-            if isinstance(row, dict):
-                for col in ("fields", "array", "tangping_elements", "access_path", "value"):
-                    val = row.get(col)
-                    if isinstance(val, str):
-                        total += len(val)
-                states = row.get("states")
+            if row.get("symbol_or_state") == SYM:
+                states = row["states"]
                 if states:
                     total += len(states) * 8
+            else:
+                total += (
+                    len(row["fields"])
+                    + len(row["array"])
+                    + len(row["tangping_elements"])
+                    + len(row["access_path"])
+                    + len(row["value"])
+                )
         return total
 
 

@@ -174,10 +174,11 @@ class GeneralLoader:
     def _copy_decoded_item(self, item):
         return item.copy()
 
-    def get_item_by_id(self, _id):
+    def get_item_by_id(self, _id, copy_on_hit=None):
+        should_copy = self.copy_on_hit if copy_on_hit is None else copy_on_hit
         if self.decoded_cache is not None and self.decoded_cache.contain(_id):
             cached = self.decoded_cache.get(_id)
-            return self._copy_decoded_item(cached) if (self.copy_on_hit and cached is not None) else cached
+            return self._copy_decoded_item(cached) if (should_copy and cached is not None) else cached
 
         if (
             self.supports_active_unflatten
@@ -191,7 +192,7 @@ class GeneralLoader:
                     self.decoded_max_size is None or result is None or len(result) <= self.decoded_max_size
                 ):
                     self.decoded_cache.put(_id, result)
-                return self._copy_decoded_item(result) if (self.copy_on_hit and result is not None) else result
+                return self._copy_decoded_item(result) if (should_copy and result is not None) else result
 
         item_df = self.get_raw_item_by_id(_id)
         if item_df is None:
@@ -207,7 +208,7 @@ class GeneralLoader:
             self.decoded_max_size is None or result is None or len(result) <= self.decoded_max_size
         ):
             self.decoded_cache.put(_id, result)
-        return self._copy_decoded_item(result) if (self.copy_on_hit and result is not None) else result
+        return self._copy_decoded_item(result) if (should_copy and result is not None) else result
 
     def get_all(self):
         all_results = {}

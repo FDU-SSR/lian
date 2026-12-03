@@ -15,12 +15,34 @@ from lian.common_structs import (
     MethodSummaryTemplate,
     P2ResultFlag,
     ParameterMapping,
-    SimpleWorkList,
+    ShiftIndexResult,
     State,
+    StateDefNode,
     StmtStatus,
     Symbol,
     SymbolStateSpace,
 )
+
+_IMMUTABLE_LEAF_DATA_TYPES = frozenset({
+    LIAN_INTERNAL.BOOL,
+    LIAN_INTERNAL.INT,
+    LIAN_INTERNAL.FLOAT,
+    LIAN_INTERNAL.STRING,
+    LIAN_INTERNAL.NULL,
+    LIAN_INTERNAL.UNDEFINED,
+    LIAN_INTERNAL.I8,
+    LIAN_INTERNAL.I16,
+    LIAN_INTERNAL.I32,
+    LIAN_INTERNAL.I64,
+    LIAN_INTERNAL.U8,
+    LIAN_INTERNAL.U16,
+    LIAN_INTERNAL.U32,
+    LIAN_INTERNAL.U64,
+    LIAN_INTERNAL.F32,
+    LIAN_INTERNAL.F64,
+    LIAN_INTERNAL.F128,
+    LIAN_INTERNAL.METHOD_DECL,
+})
 
 
 class SummaryApplyMixin:
@@ -582,6 +604,7 @@ class SummaryApplyMixin:
         self.resolver.update_deferred_index(
             old_to_new_arg_state, deferred_index_updates, self.frame.symbol_state_space
         )
+        return {pid for pid, eq in equivalent_parameter_graphs.items() if eq}
 
     def apply_default_parameter_mapping(
         self,
@@ -695,74 +718,140 @@ class SummaryApplyMixin:
         this_state_set: set = set(), new_object_flag=False
     ):
         status = self.frame.stmt_id_to_status[stmt_id]
-        # append callee space to caller space
-        if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
-            self.frame.symbol_state_space.append_space_copy(callee_compact_space)
+        is_p2 = self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS
+        if is_p2:
+            old_to_new = self.frame.symbol_state_space.append_space_copy(
+                callee_compact_space, mutate_source=False
+            )
+            callee_compact_space = ShiftIndexResult(old_index_to_new_index=old_to_new)
 
-        # add necessary state in defined_states
-        top_state_index_set = set()
-        for each_summary in [
-            callee_summary.parameter_symbols,
-            callee_summary.defined_external_symbols,
-            callee_summary.return_symbols
-        ]:
-            if util.is_empty(each_summary):
-                continue
-            for symbol_id in each_summary:
-                index_set = each_summary[symbol_id]
-                adjusted_indexes = self.adjust_indexes(callee_compact_space, callee_summary, index_set)
-                top_state_index_set.update(adjusted_indexes)
+        def _collect_reachable_defined_states(param_ids_to_skip=(), skip_pairs=None, skip_sids=None):
+            top_state_index_set = set()
+            source_maps = [
+                callee_summary.defined_external_symbols,
+                callee_summary.return_symbols,
+            ]
+            if not is_p2:
+                source_maps.append(callee_summary.parameter_symbols)
+            for each_summary in source_maps:
+                if util.is_empty(each_summary):
+                    continue
+                is_param_map = each_summary is callee_summary.parameter_symbols
+                for symbol_id, index_set in each_summary.items():
+                    if is_param_map and symbol_id in param_ids_to_skip:
+                        continue
+                    top_state_index_set.update(
+                        self.adjust_indexes(callee_compact_space, callee_summary, index_set)
+                    )
 
-        work_list = SimpleWorkList(top_state_index_set)
-        state_visited = set()
-        defined_states = set()
-        defined_state_id_set = set()
-        # 将summary中涉及到的所有states(包括children states)加入到defined_states中
-        while len(work_list) != 0:
-            current_state_index = work_list.pop()
-            if current_state_index in state_visited or current_state_index < 0:
-                continue
-            state_visited.add(current_state_index)
+            space = self.frame.symbol_state_space
+            state_visited = set()
+            work_stack = [(idx, 0) for idx in top_state_index_set if idx >= 0]
 
-            current_state: State = self.frame.symbol_state_space[current_state_index]
-            if not current_state or isinstance(current_state, Symbol):
-                continue
-            defined_states.add(current_state_index)
-            defined_state_id_set.add(current_state.state_id)
-            for each_array_item in current_state.array:
-                work_list.add(each_array_item)
-            for each_field_item in current_state.fields.values():
-                work_list.add(each_field_item)
-            if current_state.tangping_flag:
-                work_list.add(current_state.tangping_elements)
-        old_defined_states = status.defined_states.copy()
-        # 移除旧status.defined_states中和新defined_states同state_id的states
-        for each_state_index in old_defined_states:
-            if self.frame.symbol_state_space.convert_state_index_to_state_id(each_state_index) in defined_state_id_set:
-                status.defined_states.discard(each_state_index)
-        status.defined_states.update(defined_states)
+            def _enqueue_children(st: State, child_depth: int):
+                for arr_set in st.array:
+                    for child_idx in arr_set:
+                        if child_idx >= 0 and child_idx not in state_visited:
+                            work_stack.append((child_idx, child_depth))
+                for field_set in st.fields.values():
+                    for child_idx in field_set:
+                        if child_idx >= 0 and child_idx not in state_visited:
+                            work_stack.append((child_idx, child_depth))
+                if st.tangping_flag:
+                    for child_idx in st.tangping_elements:
+                        if child_idx >= 0 and child_idx not in state_visited:
+                            work_stack.append((child_idx, child_depth))
 
-        # mapping parameter and argument
+            if is_p2:
+                for idx in status.defined_states:
+                    if idx < 0:
+                        continue
+                    st = space[idx]
+                    if isinstance(st, State):
+                        _enqueue_children(st, 1)
+
+            if not work_stack:
+                return
+
+            defined_states = set()
+            defined_state_id_set = set()
+            frame_defined_states = self.frame.defined_states
+            while work_stack:
+                current_state_index, depth = work_stack.pop()
+                if current_state_index in state_visited or current_state_index < 0:
+                    continue
+                state_visited.add(current_state_index)
+                current_state: State = space[current_state_index]
+                if not current_state or isinstance(current_state, Symbol):
+                    continue
+                sid = current_state.state_id
+                has_children = bool(
+                    current_state.fields
+                    or current_state.array
+                    or current_state.tangping_flag
+                    or current_state.tangping_elements
+                )
+                if has_children:
+                    _enqueue_children(current_state, depth + 1)
+                skip_leaf = (
+                    depth > 0
+                    and not has_children
+                    and current_state.state_type != STATE_TYPE_KIND.ANYTHING
+                    and sid not in frame_defined_states
+                    and (
+                        current_state.state_type in (
+                            STATE_TYPE_KIND.UNSOLVED,
+                            STATE_TYPE_KIND.UNINIT,
+                            STATE_TYPE_KIND.EMPTY,
+                        )
+                        or current_state.data_type in _IMMUTABLE_LEAF_DATA_TYPES
+                        or (current_state.data_type == "" and current_state.value != "")
+                    )
+                )
+                if (
+                    not skip_leaf
+                    and (skip_pairs is None or (current_state_index, sid) not in skip_pairs)
+                    and (skip_sids is None or sid not in skip_sids)
+                ):
+                    defined_states.add(current_state_index)
+                    defined_state_id_set.add(sid)
+
+            if defined_state_id_set:
+                for each_state_index in status.defined_states.copy():
+                    if space.convert_state_index_to_state_id(each_state_index) in defined_state_id_set:
+                        status.defined_states.discard(each_state_index)
+            status.defined_states.update(defined_states)
+
         caller_id = self.frame.method_id
         call_stmt_id = stmt_id
         call_site = CallSite(caller_id, call_stmt_id, callee_id)
-        if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
+        if is_p2:
             parameter_mapping_list = self.loader.get_parameter_mapping_p2(call_site)
         else:
             parameter_mapping_list = self.loader.get_parameter_mapping_p3(call_site)
-        # apply parameter's state in callee_summary to args
-        self.apply_parameter_semantic_summary(
+
+        equivalent_param_ids = self.apply_parameter_semantic_summary(
             stmt_id, stmt, callee_id, callee_summary, callee_compact_space, parameter_mapping_list
         )
-
-        # apply this_symbol's state in callee_summary to this_state_set
         self.apply_this_symbol_semantic_summary(
             stmt_id, stmt, callee_id, callee_summary, callee_compact_space, this_state_set, new_object_flag
         )
-
-        # apply other callee_summary to args
         self.apply_other_semantic_summary(
             stmt_id, callee_id, status, callee_summary, callee_compact_space
+        )
+
+        already_updated_sids = self.frame.symbol_state_space.convert_state_indexes_to_state_ids(
+            status.defined_states
+        )
+        existing_in_pairs = {
+            (n.index, n.state_id)
+            for n in status.in_state_bits
+            if isinstance(n, StateDefNode)
+        }
+        _collect_reachable_defined_states(
+            param_ids_to_skip=equivalent_param_ids or (),
+            skip_pairs=existing_in_pairs,
+            skip_sids=already_updated_sids,
         )
 
         if callee_summary.dynamic_call_stmts:

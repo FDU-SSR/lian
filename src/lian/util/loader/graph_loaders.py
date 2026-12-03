@@ -29,7 +29,7 @@ from lian.common_structs import (
     SymbolDefNode,
     SymbolGraph,
 )
-from lian.util.loader.base import GeneralLoader, MethodLevelAnalysisResultLoader
+from lian.util.loader.base import GeneralLoader, MethodLevelAnalysisResultLoader, _iter_loader_columns
 
 
 class CFGLoader(GeneralLoader):
@@ -40,14 +40,18 @@ class CFGLoader(GeneralLoader):
         return flattened_item
 
     def unflatten_item_dataframe_when_loading(self, method_id, item_df):
-        cfg = ControlFlowGraph(method_id)
+        graph = nx.DiGraph()
         if isinstance(item_df, list):
             for _, src_stmt_id, dst_stmt_id, control_flow_type in item_df:
-                cfg.add_edge(src_stmt_id, dst_stmt_id, control_flow_type)
-            return cfg.graph
-        for row in item_df:
-            cfg.add_edge(row.src_stmt_id, row.dst_stmt_id, row.control_flow_type)
-        return cfg.graph
+                if src_stmt_id != dst_stmt_id:
+                    graph.add_edge(int(src_stmt_id), int(dst_stmt_id), weight=control_flow_type)
+            return graph
+        for src_stmt_id, dst_stmt_id, control_flow_type in _iter_loader_columns(
+            item_df, ("src_stmt_id", "dst_stmt_id", "control_flow_type")
+        ):
+            if src_stmt_id != dst_stmt_id:
+                graph.add_edge(int(src_stmt_id), int(dst_stmt_id), weight=control_flow_type)
+        return graph
 
     def flatten_item_when_saving(self, method_id, cfg: nx.DiGraph):
         edges = []

@@ -117,6 +117,8 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         self.adjust_defined_symbols_and_init_bit_vector(frame, method_id)
         self.adjust_defined_states_and_init_bit_vector(frame, method_id)
         self._compute_dead_temp_pruning_plan(frame)
+        if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
+            self.loader.evict_p1_decoded_method(method_id)
 
         return frame
 
@@ -640,7 +642,19 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
     @profile
     def analyze_stmts(self, frame: ComputeFrame):
         # perf counters (debug only)
+        check_budget = (
+            self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
+            and config.MAX_ENTRY_SECONDS > 0
+            and hasattr(self, "_entry_budget_exhausted")
+        )
+        step_counter = 0
         while len(frame.stmt_worklist) != 0:
+            if check_budget:
+                step_counter += 1
+                if (step_counter & 0xFF) == 0 and self._entry_budget_exhausted(
+                    frame.method_id, frame.symbol_state_space
+                ):
+                    break
             stmt_id = frame.stmt_worklist.peek()
             if stmt_id <= 0 or stmt_id not in frame.stmt_counters:
                 frame.stmt_worklist.pop()
@@ -743,8 +757,9 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
             self.generate_and_save_analysis_summary(frame, frame.method_summary_template)
             self.loader.save_stmt_status_p2(frame.method_id, frame.stmt_id_to_status)
-            self.loader.save_symbol_bit_vector_p2(frame.method_id, frame.symbol_bit_vector_manager)
-            self.loader.save_state_bit_vector_p2(frame.method_id, frame.state_bit_vector_manager)
+            if self.options.debug:
+                self.loader.save_symbol_bit_vector_p2(frame.method_id, frame.symbol_bit_vector_manager)
+                self.loader.save_state_bit_vector_p2(frame.method_id, frame.state_bit_vector_manager)
             self.loader.save_symbol_state_space_p2(frame.method_id, frame.symbol_state_space)
             self.loader.save_method_symbol_graph_p2(frame.method_id, frame.symbol_graph.graph)
             self.loader.save_method_defined_symbols_p2(frame.method_id, frame.defined_symbols)
@@ -758,6 +773,8 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 self._p2_total_methods_set.add(frame.method_id)
 
             frame_stack.pop()
+            frame.stmt_state_analysis = None
+            frame.frame_stack = None
 
     def sort_methods_by_unit_id(self, methods):
         return sorted(methods, key=lambda method: (self.loader.convert_method_id_to_unit_id(method), method))
@@ -773,12 +790,12 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         grouped_methods:SimplyGroupedMethodTypes = self.loader.get_grouped_methods()
         # initialize total method set for progress printing
         self._p2_total_methods_set = set(grouped_methods.get_methods_with_direct_call()) | set(grouped_methods.get_methods_with_dynamic_call())
-        for method_id in self.sort_methods_by_unit_id(grouped_methods.get_methods_with_direct_call()):
+        for method_id in self.reversed_methods_by_unit_id(grouped_methods.get_methods_with_direct_call()):
             if method_id not in self.analyzed_method_list:
                 self.analyze_method(method_id)
 
         # in every round only analyze the stmts once
-        for method_id in self.sort_methods_by_unit_id(grouped_methods.get_methods_with_dynamic_call()):
+        for method_id in self.reversed_methods_by_unit_id(grouped_methods.get_methods_with_dynamic_call()):
             if method_id not in self.analyzed_method_list:
                 self.analyze_method(method_id)
 

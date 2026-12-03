@@ -55,7 +55,7 @@ class GlobalStmtStates(StmtStates):
     def __init__(
         self, analysis_phase_id, event_manager, loader: Loader, resolver: Resolver, compute_frame: ComputeFrame,
         path_manager: PathManager, caller_unknown_callee_edge: dict, complete_graph=None,
-        entry_summary_instances=None, entry_last_summary=None,
+        entry_summary_instances=None, entry_last_summary=None, entry_context_memo=None,
     ):
         super().__init__(
             analysis_phase_id=analysis_phase_id,
@@ -70,6 +70,7 @@ class GlobalStmtStates(StmtStates):
         self.caller_unknown_callee_edge = caller_unknown_callee_edge
         self.entry_summary_instances = entry_summary_instances
         self.entry_last_summary = entry_last_summary
+        self.entry_context_memo = entry_context_memo
 
     def _is_callable_state_index(self, idx):
         if not hasattr(idx, "__index__") or isinstance(idx, bool):
@@ -91,6 +92,65 @@ class GlobalStmtStates(StmtStates):
         if isinstance(obj, (list, tuple, set, frozenset)):
             return any(self._contains_callable_arg(item) for item in obj)
         return False
+
+    def _summarize_state_sig(self, idx):
+        if not hasattr(idx, "__index__") or isinstance(idx, bool):
+            return None
+        i = int(idx)
+        space = self.frame.symbol_state_space
+        if i < 0 or i >= len(space):
+            return (i,)
+        st = space[i]
+        if not isinstance(st, State):
+            return ("nonstate", i)
+        val = st.value
+        try:
+            hash(val)
+        except TypeError:
+            val = repr(val)
+        return (
+            st.state_id,
+            st.state_type,
+            st.data_type,
+            val,
+            len(st.fields),
+            len(st.array),
+            bool(st.tangping_flag),
+        )
+
+    def _summarize_arg_sig(self, arg):
+        if not isinstance(arg, Argument):
+            return None
+        sigs = set()
+        if arg.states:
+            for s in arg.states:
+                sig = self._summarize_state_sig(s)
+                if sig is not None:
+                    sigs.add(sig)
+        elif arg.index_in_space >= 0:
+            sig = self._summarize_state_sig(arg.index_in_space)
+            if sig is not None:
+                sigs.add(sig)
+        return frozenset(sigs) if sigs else (arg.state_id, arg.index_in_space)
+
+    def _build_call_input_signature(self, callee_id, args, this_state_set):
+        pos_sig = tuple(
+            frozenset(self._summarize_arg_sig(a) for a in arg_set)
+            for arg_set in (getattr(args, "positional_args", None) or ())
+        )
+        named = getattr(args, "named_args", None)
+        named_sig = (
+            tuple(
+                sorted(
+                    (k, frozenset(self._summarize_arg_sig(a) for a in v))
+                    for k, v in named.items()
+                )
+            )
+            if isinstance(named, dict) and named
+            else ()
+        )
+        this_sig = frozenset(self._summarize_state_sig(i) for i in (this_state_set or ()))
+        return (callee_id, pos_sig, named_sig, this_sig)
 
     def _has_callable_argument(self, args):
         if args is None:
@@ -143,6 +203,7 @@ class GlobalStmtStates(StmtStates):
             unknown_callee_set.add((str(stmt_id), callee_name))
             self.caller_unknown_callee_edge[str(caller_id)] = unknown_callee_set
 
+        has_callable_arg = self._has_callable_argument(args)
         for each_callee_id in callee_method_ids:
             new_call_site = CallSite(caller_id, stmt_id, each_callee_id)
             callee_path = self.frame.call_path.add_callsite(new_call_site)
@@ -151,7 +212,7 @@ class GlobalStmtStates(StmtStates):
             total_analyzed = self.frame.context_analyze_counter.get(("__total__",), 0)
             budget_exceeded = (
                 config.ENABLE_CONTEXT_BUDGET
-                and not self._has_callable_argument(args)
+                and not has_callable_arg
                 and (
                     self.frame.context_analyze_counter.get(each_callee_id, 0) >= config.MAX_METHOD_CONTEXT
                     or total_analyzed >= config.MAX_TOTAL_CONTEXT
@@ -172,13 +233,31 @@ class GlobalStmtStates(StmtStates):
                 self.frame.content_already_analyzed[new_call_site] = True
                 cached = self.entry_last_summary.get(each_callee_id) if self.entry_last_summary is not None else None
                 if cached is not None:
-                    parameters = self.prepare_parameters(each_callee_id)
-                    self.map_arguments(args, parameters, [], new_call_site)
-                    reused_summaries[new_call_site] = cached
+                    self._register_reused_summary(
+                        args, each_callee_id, new_call_site, cached, None, stmt_id, reused_summaries
+                    )
                 continue
+
+            memo_sig = None
+            if self.entry_context_memo is not None and not has_callable_arg:
+                memo_sig = self._build_call_input_signature(each_callee_id, args, this_state_set)
+                memo_hit = self.entry_context_memo.get(memo_sig) if memo_sig is not None else None
+                if memo_hit is not None:
+                    cached_summary, cached_param_nodes = memo_hit
+                    self.frame.content_already_analyzed[new_call_site] = True
+                    self._register_reused_summary(
+                        args, each_callee_id, new_call_site, cached_summary, cached_param_nodes, stmt_id, reused_summaries
+                    )
+                    continue
 
             self.frame.context_analyze_counter[each_callee_id] = self.frame.context_analyze_counter.get(each_callee_id, 0) + 1
             self.frame.context_analyze_counter[("__total__",)] = total_analyzed + 1
+
+            if memo_sig is not None:
+                pending_sigs = getattr(self.frame, "_pending_callee_sigs", None)
+                if pending_sigs is None:
+                    pending_sigs = self.frame._pending_callee_sigs = {}
+                pending_sigs[new_call_site] = memo_sig
 
             callee_ids_to_be_analyzed.append(each_callee_id)
             # prepare callee parameters
@@ -284,9 +363,29 @@ class GlobalStmtStates(StmtStates):
                     return True
         return False
 
-    def add_arg_to_param_edge(self, each_pair, status, parameter_name_symbol):
-        for node in self.sfg.state_index_to_nodes.get(each_pair.arg_index_in_space, ()):
-            if self.node_is_state(node) and node.index == each_pair.arg_index_in_space:
+    def _register_reused_summary(
+        self, args, callee_id, call_site, cached_summary, cached_param_nodes, stmt_id, reused_summaries
+    ):
+        parameters = self.prepare_parameters(callee_id)
+        current_mapping = []
+        self.map_arguments(args, parameters, current_mapping, call_site)
+        reused_summaries[call_site] = cached_summary
+        if self.entry_summary_instances is not None:
+            self.entry_summary_instances[call_site.hash()] = cached_summary
+        if self.sfg and cached_param_nodes:
+            for pair in current_mapping:
+                if pair.arg_index_in_space >= 0:
+                    param_node = cached_param_nodes.get(pair.parameter_symbol_id)
+                    if param_node is not None:
+                        self._link_arg_parent_nodes_to_param_node(
+                            pair.arg_index_in_space, param_node, param_node.def_stmt_id
+                        )
+
+    def _link_arg_parent_nodes_to_param_node(self, arg_index_in_space, param_sfg_node, edge_stmt_id):
+        if not self.sfg:
+            return
+        for node in self.sfg.state_index_to_nodes.get(arg_index_in_space, ()):
+            if self.node_is_state(node) and node.index == arg_index_in_space:
                 # `node` 是参数对应的 STATE 节点；它的直接前驱通常是 SYMBOL。
                 # 但在某些建图路径下，可能出现 STATE -> STATE 的链路（如 inclusion/copy），
                 # 导致直接前驱里包含 STATE 节点。此时需要把这些 STATE 的父 SYMBOL 也纳入候选，
@@ -299,23 +398,32 @@ class GlobalStmtStates(StmtStates):
                         if getattr(pp, "node_type", None) == SFG_NODE_KIND.SYMBOL:
                             all_parent_nodes.add(pp)
 
-                all_parent_nodes = list(all_parent_nodes)
                 for parent_node in all_parent_nodes:
                     if not self.is_used_in_call_stmt(parent_node):
                         continue
                     self.sfg.add_edge(
                         parent_node,
-                        SFGNode(
-                            node_type=SFG_NODE_KIND.SYMBOL,
-                            def_stmt_id=parameter_name_symbol.stmt_id,
-                            index=status.defined_symbol,
-                            node_id=parameter_name_symbol.symbol_id,
-                            name=parameter_name_symbol.name,
-                            context=self.frame.get_context(),
-                        ),
+                        param_sfg_node,
                         SFGEdge(
                             edge_type=SFG_EDGE_KIND.SYMBOL_FLOW,
-                            stmt_id=parameter_name_symbol.stmt_id
-                        )
+                            stmt_id=edge_stmt_id,
+                        ),
                     )
                     break
+
+    def add_arg_to_param_edge(self, each_pair, status, parameter_name_symbol):
+        param_sfg_node = SFGNode(
+            node_type=SFG_NODE_KIND.SYMBOL,
+            def_stmt_id=parameter_name_symbol.stmt_id,
+            index=status.defined_symbol,
+            node_id=parameter_name_symbol.symbol_id,
+            name=parameter_name_symbol.name,
+            context=self.frame.get_context(),
+        )
+        param_nodes = getattr(self.frame, "_param_sfg_nodes", None)
+        if param_nodes is None:
+            param_nodes = self.frame._param_sfg_nodes = {}
+        param_nodes[parameter_name_symbol.symbol_id] = param_sfg_node
+        self._link_arg_parent_nodes_to_param_node(
+            each_pair.arg_index_in_space, param_sfg_node, parameter_name_symbol.stmt_id
+        )

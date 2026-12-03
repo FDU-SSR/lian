@@ -165,34 +165,60 @@ class WorkspaceBuilder:
                     LANG_EXTENSIONS["c"] = [".i"]
                     LANG_EXTENSIONS["cpp"] = [".ii"]
 
+    def _place_workspace_file(self, src_file, dst_file):
+        if self.options.strict_parse_mode:
+            return
+        if not self.options.enable_header_preprocess and not self.options.incremental:
+            try:
+                try:
+                    os.symlink(src_file, dst_file)
+                except FileExistsError:
+                    os.unlink(dst_file)
+                    os.symlink(src_file, dst_file)
+                return
+            except OSError:
+                pass
+        shutil.copyfile(src_file, dst_file)
+
     def copytree_with_extension(self, src, dst_path):
         if os.path.islink(src):
             return
 
-        # Check if the source is a directory
+        lang_exts = set(self.options.lang_extensions)
         if os.path.isdir(src):
-            # Walk through the source directory
-            for root, dirs, files in os.walk(src):
-                # Construct the destination path, maintaining the folder structure
-                rel_path = os.path.relpath(root, src)
-                new_dst_path = os.path.join(dst_path, rel_path)
-
-                # Create directories in the destination path
-                os.makedirs(new_dst_path, exist_ok=True)
-
-                # Recursively call the function for each file with the specified extension
-                for file in files:
-                    src_file = os.path.join(root, file)
-                    self.copytree_with_extension(src_file, new_dst_path)
-
-        # If the source is a file
+            src_real = os.path.realpath(src)
+            dst_abs = os.path.abspath(dst_path)
+            skip_dirs = {".git", ".hg", ".svn", "__pycache__"}
+            stack = [(src_real, dst_abs)]
+            while stack:
+                cur_src, cur_dst = stack.pop()
+                matched = []
+                subdirs = []
+                with os.scandir(cur_src) as it:
+                    for entry in it:
+                        name = entry.name
+                        if entry.is_dir(follow_symlinks=False):
+                            if name not in skip_dirs:
+                                subdirs.append((entry.path, os.path.join(cur_dst, name)))
+                        elif entry.is_file(follow_symlinks=False):
+                            if os.path.splitext(name)[1].lower() in lang_exts:
+                                matched.append((entry.path, os.path.join(cur_dst, name)))
+                if subdirs:
+                    stack.extend(reversed(subdirs))
+                if not matched:
+                    continue
+                os.makedirs(cur_dst, exist_ok=True)
+                for src_file, dst_file in matched:
+                    self._place_workspace_file(src_file, dst_file)
+                    self.dst_file_to_src_file[dst_file] = src_file
         elif os.path.isfile(src):
             ext = os.path.splitext(src)[1].lower()
-            if ext in self.options.lang_extensions:
-                dst_file = os.path.realpath(os.path.join(dst_path, os.path.basename(src)))
+            if ext in lang_exts:
+                dst_abs = os.path.abspath(dst_path)
+                os.makedirs(dst_abs, exist_ok=True)
                 src_file = os.path.realpath(src)
-                if not self.options.strict_parse_mode:
-                    shutil.copy2(src_file, dst_file)
+                dst_file = os.path.join(dst_abs, os.path.basename(src))
+                self._place_workspace_file(src_file, dst_file)
                 self.dst_file_to_src_file[dst_file] = src_file
 
     def backup_workspace(self):
@@ -267,7 +293,7 @@ class ModuleSymbolsBuilder:
     def file_hash(self, file_path):
         sha256 = hashlib.sha256()
         with open(file_path, "rb") as f:
-            for chunk in iter(lambda: f.read(4096), b""):
+            for chunk in iter(lambda: f.read(65536), b""):
                 sha256.update(chunk)
         return sha256.hexdigest()
 
@@ -275,6 +301,7 @@ class ModuleSymbolsBuilder:
         if util.is_empty(module_path):
             return
 
+        incremental = bool(getattr(self.options, "incremental", False))
         # Only scan current directory, _not_ recursively
         for entry in os.scandir(module_path):
             # scan all folders and build the module-level symbols
@@ -300,7 +327,12 @@ class ModuleSymbolsBuilder:
                 exported_name = os.path.splitext(exported_name)[0]
                 exported_name = exported_name.replace(os.path.sep, ".")
 
-                unit_hash = self.file_hash(entry.path)
+                unit_hash = self.file_hash(entry.path) if incremental else ""
+                norm_entry_path = os.path.abspath(entry.path)
+                original_path = (
+                    self.dst_file_to_src_file.get(norm_entry_path)
+                    or self.dst_file_to_src_file.get(entry.path, "")
+                )
 
                 self.module_symbol_results.append({
                     "module_id": unit_id,
@@ -311,7 +343,7 @@ class ModuleSymbolsBuilder:
                     "parent_module_id": parent_module_id,
                     "symbol_type": SymbolKind.UNIT_SYMBOL,
                     "unit_path": entry.path,
-                    "original_path": self.dst_file_to_src_file.get(entry.path, ""),
+                    "original_path": original_path,
                     "is_extern": is_extern,
                     "exported_name": exported_name,
                     "hash": unit_hash

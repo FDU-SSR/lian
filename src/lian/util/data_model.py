@@ -114,7 +114,15 @@ class DataModel:
 
     def _ensure_iter_rows(self):
         if self._iter_rows is None:
-            self._iter_rows = self._data.to_numpy(dtype=object)
+            if self._raw_data is None and self._col_arrays is not None:
+                if self._slice_len == 0:
+                    self._iter_rows = []
+                else:
+                    self._iter_rows = [
+                        list(row) for row in zip(*(col.tolist() for col in self._col_arrays))
+                    ]
+            else:
+                self._iter_rows = self._data.to_numpy(dtype=object)
 
     def _ensure_iter_cache(self):
         self._ensure_iter_rows()

@@ -617,11 +617,10 @@ class Parser(common_parser.Parser):
         # 单独处理print
         if node.type == "print_intrinsic":
             name = "print"
-            args = node.named_children[0]
-            args_list.append(args)
-            shadow_name = name
+            if node.named_children:
+                args_list.append(self.parse(node.named_children[0], statements))
             tmp_return = self.tmp_variable()
-            self.append_stmts(statements, node, {"call_stmt": {"target": tmp_return, "name": shadow_name, "args": args_list}})
+            self.append_stmts(statements, node, {"call_stmt": {"target": tmp_return, "name": name, "positional_args": args_list}})
             return tmp_return
 
         # 处理MyClass::myMethod
@@ -868,6 +867,8 @@ class Parser(common_parser.Parser):
         switch_block = self.find_child_by_field(node, "body")
         condition = self.find_child_by_field(node, "condition")
         shadow_condition = self.parse(condition, statements)
+        if not switch_block:
+            return switch_ret
 
         switch_stmt_list = []
 
@@ -886,6 +887,8 @@ class Parser(common_parser.Parser):
                 switch_stmt_list.append({"default_stmt": {"body": new_body}})
                 continue
 
+            if not child.named_children:
+                continue
             label = child.named_children[0]
             if label.named_child_count == 0:
                 continue

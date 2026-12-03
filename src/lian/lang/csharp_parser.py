@@ -189,6 +189,8 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {"enum_decl": gir_node})
 
     def enum_member_declaration_list(self,node,statements):
+        if not node:
+            return
         for i in node.named_children:
             if i.type=="enum_member_declaration":
                 self.enum_member_declaration(i,statements)
@@ -1261,15 +1263,14 @@ class Parser(common_parser.Parser):
 
 
     def pattern(self,node,statements):
-
+        if node is None:
+            return ""
         tmp_var = self.tmp_variable()
-        if node.type == "constant_pattern":
-            res = self.parse(node.named_children[0],statements)
-            return res
-        if node.type == "type_pattern":
-            res =self.read_node_text(node.named_children[0])
-            return res
-        if node.type == "and_pattern" or node.type == "or_pattern":
+        if node.type == "constant_pattern" and node.named_children:
+            return self.parse(node.named_children[0],statements)
+        if node.type == "type_pattern" and node.named_children:
+            return self.read_node_text(node.named_children[0])
+        if (node.type == "and_pattern" or node.type == "or_pattern") and len(node.children) > 1:
             left = self.find_child_by_field(node,'left')
             operator= node.children[1]
             right= self.find_child_by_field(node,'right')
@@ -1280,13 +1281,17 @@ class Parser(common_parser.Parser):
             self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": self.read_node_text(operator), "operand": shadow_left,
                                            "operand2": shadow_right}})
             return tmp_var
+        if node.type in ("negated_pattern", "parenthesized_pattern") and node.named_children:
+            inner = self.pattern(node.named_children[0], statements)
+            return inner if inner is not None else self.read_node_text(node)
+        return self.read_node_text(node)
 
     def is_pattern_expression(self,node,statements):
         tmp_var =self.tmp_variable()
         expr = self.find_child_by_field(node,'expression')
         patt = self.find_child_by_field(node,'pattern')
         shadow_expr = self.parse(expr,statements)
-        shadow_patt = self.pattern(patt.named_children[0],statements)
+        shadow_patt = self.pattern(patt,statements)
         self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "is_pattern", "operand": shadow_expr,
                                            "operand2": shadow_patt}})
         return tmp_var

@@ -39,28 +39,30 @@ class ReachabilityMixin:
         defined_symbols = {}
 
         for each_index, item in enumerate(frame.symbol_state_space.space):
-            if isinstance(item, Symbol):
+            if type(item) is Symbol or isinstance(item, Symbol):
                 symbol_id = item.symbol_id
-                stmt_id = item.stmt_id
-                if symbol_id in symbol_id_to_stmt_ids and stmt_id in symbol_id_to_stmt_ids[symbol_id]:
+                stmt_ids = symbol_id_to_stmt_ids.get(symbol_id)
+                if stmt_ids is not None and item.stmt_id in stmt_ids:
                     if symbol_id not in defined_symbols:
                         defined_symbols[symbol_id] = set()
                     symbol_node = SymbolDefNode(
-                        index = each_index, symbol_id=symbol_id, stmt_id=stmt_id
+                        index=each_index, symbol_id=symbol_id, stmt_id=item.stmt_id
                     )
                     defined_symbols[symbol_id].add(symbol_node)
                     all_symbol_defs.add(symbol_node)
 
         frame.defined_symbols = defined_symbols
         frame.all_symbol_defs = all_symbol_defs
-        frame.symbol_bit_vector_manager.init(all_symbol_defs)
+        if config.DEBUG_FLAG:
+            frame.symbol_bit_vector_manager.init(all_symbol_defs)
 
     def adjust_defined_states_and_init_bit_vector(self, frame: ComputeFrame, method_id):
         defined_states = self.loader.get_method_defined_states_p1(method_id)
         if util.is_empty(defined_states):
             frame.defined_states = {}
             frame.all_state_defs = set()
-            frame.state_bit_vector_manager.init(frame.all_state_defs)
+            if config.DEBUG_FLAG:
+                frame.state_bit_vector_manager.init(frame.all_state_defs)
             return
 
         frame.defined_states = defined_states
@@ -68,11 +70,11 @@ class ReachabilityMixin:
         for state_id, defined_set in frame.defined_states.items():
             if not defined_set:
                 continue
-            for state_def_node in defined_set:
-                all_state_defs.add(state_def_node)
+            all_state_defs.update(defined_set)
 
         frame.all_state_defs = all_state_defs
-        frame.state_bit_vector_manager.init(all_state_defs)
+        if config.DEBUG_FLAG:
+            frame.state_bit_vector_manager.init(all_state_defs)
 
     def _compute_dead_temp_pruning_plan(self, frame: ComputeFrame, min_stmts=None):
         """
@@ -197,7 +199,8 @@ class ReachabilityMixin:
             if symbol_id not in frame.defined_symbols:
                 frame.defined_symbols[symbol_id] = set()
             frame.defined_symbols[symbol_id].add(bit_id)
-            frame.symbol_bit_vector_manager.add_bit_id(bit_id)
+            if config.DEBUG_FLAG:
+                frame.symbol_bit_vector_manager.add_bit_id(bit_id)
         all_def_stmts = frame.defined_symbols[symbol_id]
 
         current_bits = frame.symbol_bit_vector_manager.kill_bit_ids(current_bits, all_def_stmts)
@@ -210,7 +213,8 @@ class ReachabilityMixin:
         if bit_id not in frame.all_state_defs:
             frame.all_state_defs.add(bit_id)
             util.add_to_dict_with_default_set(frame.defined_states, state_id, bit_id)
-            frame.state_bit_vector_manager.add_bit_id(bit_id)
+            if config.DEBUG_FLAG:
+                frame.state_bit_vector_manager.add_bit_id(bit_id)
         # 由于一条指令可能同时新定义多个state id相同的state，因此不能将同stmt id的state kill掉
         # 每一轮需要将同一语句前面几轮中相同state id的state都kill掉
         # 只杀掉当前 bitset 里仍可达的旧定义。全量历史会随轮次增长，

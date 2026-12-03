@@ -328,9 +328,22 @@ class State(BasicElement):
             self.tangping_elements == other.tangping_elements
         )
 
-    def copy(self, stmt_id = None, array_override = None):
+    def copy(self, stmt_id = None, array_override = None, copy_containers: bool = True, copy_fields: bool = True):
         if stmt_id is None:
             stmt_id = self.stmt_id
+
+        if not copy_containers:
+            fields_copy = {}
+            array_copy = [] if array_override is None else array_override
+            tp_copy = set()
+        elif not copy_fields:
+            fields_copy = {}
+            array_copy = array_override if array_override is not None else [set(value) for value in self.array]
+            tp_copy = self.tangping_elements.copy()
+        else:
+            fields_copy = {key: set(value) for key, value in self.fields.items()}
+            array_copy = array_override if array_override is not None else [set(value) for value in self.array]
+            tp_copy = self.tangping_elements.copy()
 
         return State(
             stmt_id = stmt_id,
@@ -339,9 +352,9 @@ class State(BasicElement):
             state_type = self.state_type,
             data_type = self.data_type,
             value = self.value,
-            fields = {key: set(value) for key, value in self.fields.items()},
-            array = array_override if array_override is not None else [set(value) for value in self.array],
-            tangping_elements= self.tangping_elements.copy(),
+            fields = fields_copy,
+            array = array_copy,
+            tangping_elements = tp_copy,
             tangping_flag = self.tangping_flag,
             source_symbol_id = self.source_symbol_id,
             source_state_id= self.source_state_id,
@@ -845,7 +858,7 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         self.rescan()
         return self
 
-    def append_space_copy(self, another):
+    def append_space_copy(self, another, mutate_source=True):
         baseline_index = len(self.space)
         old_index_to_new_index = {
             old_index: baseline_index + old_index
@@ -873,24 +886,37 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
 
         copied_elements = []
         for source in another:
-            element = source.copy()
-            if isinstance(element, State):
+            t = type(source)
+            if t is State or isinstance(source, State):
+                element = source.copy(copy_containers=False)
                 element.tangping_elements = shift_references(
-                    element.tangping_elements
+                    source.tangping_elements
                 )
                 element.fields = {
                     name: shift_references(indexes)
-                    for name, indexes in element.fields.items()
+                    for name, indexes in source.fields.items()
                 }
                 element.array = [
-                    shift_references(indexes) for indexes in element.array
+                    shift_references(indexes) for indexes in source.array
                 ]
-            elif isinstance(element, Symbol):
-                element.states = shift_references(element.states)
+            elif t is Symbol or isinstance(source, Symbol):
+                element = Symbol(
+                    stmt_id=source.stmt_id,
+                    name=source.name,
+                    default_data_type=source.default_data_type,
+                    states=shift_references(source.states),
+                    symbol_or_state=source.symbol_or_state,
+                    symbol_id=source.symbol_id,
+                    source_unit_id=source.source_unit_id,
+                )
+            else:
+                element = source.copy()
             copied_elements.append(element)
 
         for element in copied_elements:
             self.add(element)
 
-        another.old_index_to_new_index = old_index_to_new_index
-        another.new_index_to_old_index = new_index_to_old_index
+        if mutate_source:
+            another.old_index_to_new_index = old_index_to_new_index
+            another.new_index_to_old_index = new_index_to_old_index
+        return old_index_to_new_index

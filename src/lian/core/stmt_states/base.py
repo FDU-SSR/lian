@@ -205,16 +205,41 @@ class StmtStatesBase:
             ),
         )
         best = space[best_idx]
+        if not isinstance(best, State):
+            return -1
+        if len(best.tangping_elements) > config.MAX_TANGPING_ELEMENTS:
+            return -1
+        for slot in (*best.fields.values(), *best.array):
+            if len(slot) <= 1:
+                continue
+            if len(slot) > config.MAX_FIELD_STATES:
+                return -1
+            seen_sids = set()
+            for item_idx in slot:
+                inner = space[item_idx]
+                if isinstance(inner, State) and inner.state_id != -1:
+                    if inner.state_id in seen_sids:
+                        return -1
+                    seen_sids.add(inner.state_id)
+        def _is_subset(sub, sup):
+            if not sub:
+                return True
+            if isinstance(sub, set):
+                return sub.issubset(sup)
+            return all(x in sup for x in sub)
+
         for idx in grp:
             if idx == best_idx:
                 continue
             other = space[idx]
             if (
-                (other.tangping_flag and not best.tangping_flag)
-                or (other.tangping_elements and not other.tangping_elements.issubset(best.tangping_elements))
+                not isinstance(other, State)
+                or (other.state_type == STATE_TYPE_KIND.ANYTHING and best.state_type != STATE_TYPE_KIND.ANYTHING)
+                or (other.tangping_flag and not best.tangping_flag)
+                or not _is_subset(other.tangping_elements, best.tangping_elements)
                 or len(other.array) > len(best.array)
-                or any(arr_set and not arr_set.issubset(best.array[i]) for i, arr_set in enumerate(other.array))
-                or any(fset and (k not in best.fields or not fset.issubset(best.fields[k])) for k, fset in other.fields.items())
+                or any(arr_set and not _is_subset(arr_set, best.array[i]) for i, arr_set in enumerate(other.array))
+                or any(fset and (k not in best.fields or not _is_subset(fset, best.fields[k])) for k, fset in other.fields.items())
             ):
                 return -1
         return best_idx
@@ -577,11 +602,19 @@ class StmtStatesBase:
         #         self.frame.method_def_use_summary.defined_external_symbol_ids.add(symbol_id)
         return index
 
-    def create_copy_of_state_and_add_space(self, status: StmtStatus, stmt_id, state_index, stmt, array_override=None):
+    def create_copy_of_state_and_add_space(
+        self, status: StmtStatus, stmt_id, state_index, stmt, array_override=None,
+        copy_containers: bool = True, copy_fields: bool = True,
+    ):
         state = self.frame.symbol_state_space[state_index]
         if not isinstance(state, State):
             return -1
-        new_state = state.copy(stmt_id, array_override=array_override)
+        new_state = state.copy(
+            stmt_id,
+            array_override=array_override,
+            copy_containers=copy_containers,
+            copy_fields=copy_fields,
+        )
         index = self.frame.symbol_state_space.add(new_state)
         state_id = state.state_id
         if state_id != -1:
@@ -592,7 +625,8 @@ class StmtStatesBase:
                 state_def_node
             )
             if state_def_node not in self.frame.all_state_defs:
-                self.frame.state_bit_vector_manager.add_bit_id(state_def_node)
+                if config.DEBUG_FLAG:
+                    self.frame.state_bit_vector_manager.add_bit_id(state_def_node)
                 self.frame.all_state_defs.add(state_def_node)
 
         if self.sfg:

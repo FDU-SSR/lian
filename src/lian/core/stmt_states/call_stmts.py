@@ -347,8 +347,15 @@ class CallStmtsMixin:
                 return {fused_idx}
             merged_inputs.update(to_merge)
         else:
+            if _memo_key is None and isinstance(memo_key, (int, np.integer)):
+                subsuming = self._find_subsuming_state_index(state_list)
+                if subsuming != -1:
+                    _memo[memo_key] = (subsuming, set(state_list))
+                    return {subsuming}
             # 以集合中的任一个元素作为模板，创建一个fusion_state。create_copy过程中会自动将fusion_state加入status.defined_states中。
-            fused_idx = self.create_copy_of_state_and_add_space(status, stmt_id, template_idx, stmt)
+            fused_idx = self.create_copy_of_state_and_add_space(
+                status, stmt_id, template_idx, stmt, copy_containers=False
+            )
             fused_state: State = space[fused_idx]
             fused_state.array = []
             fused_state.fields = {}
@@ -444,6 +451,7 @@ class CallStmtsMixin:
 
         def _set_attributes_on_states(states, fields_to_set, state_type, source_symbol_id, access_path):
             copied_ap = self._copy_access_path(access_path)
+            single = len(states) == 1
             for state_index in states:
                 state: State = self.frame.symbol_state_space[state_index]
                 state.fields = {
@@ -452,7 +460,7 @@ class CallStmtsMixin:
                 }
                 state.state_type = state_type
                 state.source_symbol_id = source_symbol_id
-                state.access_path = self._copy_access_path(copied_ap)
+                state.access_path = copied_ap if single else self._copy_access_path(copied_ap)
             return states
 
         def _cache_key(state_set_in_summary_field, state_set_in_arg_field):
@@ -536,14 +544,20 @@ class CallStmtsMixin:
             if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
                 for state_id, states in state_id_to_states.items():
                     if len(states) == 1:
-                        new_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, next(iter(states)), stmt)
+                        new_state_index = self.create_copy_of_state_and_add_space(
+                            status, stmt_id, next(iter(states)), stmt, copy_fields=False
+                        )
                         states_with_diff_ids.add(new_state_index)
                     else:
                         states_with_diff_ids.update(
                             self.fuse_states_to_one_state(states, stmt_id, stmt, status, _memo=fuse_memo)
                         )
             else:
-                if not has_summary_state:
+                if not has_summary_state or (
+                    not tangping_flag
+                    and not summary_states_fields
+                    and state_type != STATE_TYPE_KIND.ANYTHING
+                ):
                     for states in state_id_to_states.values():
                         if len(states) == 1:
                             return_set.update(states)
@@ -557,7 +571,7 @@ class CallStmtsMixin:
                     if len(states) == 1:
                         old_state_index = next(iter(states))
                         new_state_index = self.create_copy_of_state_and_add_space(
-                            status, stmt_id, old_state_index, stmt
+                            status, stmt_id, old_state_index, stmt, copy_fields=False
                         )
                         if new_state_index != -1:
                             states_with_diff_ids.add(new_state_index)
@@ -955,12 +969,12 @@ class CallStmtsMixin:
             callee_summary = self.loader.get_method_summary_template(each_callee_id)
             if util.is_empty(callee_summary):
                 continue
-            callee_summary = callee_summary.copy()
 
-            callee_compact_space: SymbolStateSpace = self.loader.get_symbol_state_space_summary_p2(each_callee_id)
+            callee_compact_space: SymbolStateSpace = self.loader.get_symbol_state_space_summary_p2(
+                each_callee_id, copy_on_hit=False
+            )
             if util.is_empty(callee_compact_space):
                 continue
-            callee_compact_space = callee_compact_space.copy()
 
             self.apply_callee_semantic_summary(
                 stmt_id, stmt, each_callee_id, args, callee_summary,
@@ -1168,9 +1182,10 @@ class CallStmtsMixin:
 
                 if self.is_state_a_method_decl(each_state):
                     if each_state.value:
-                        this_state_set.update(
-                            self.resolver.collect_newest_states_by_state_ids(self.frame, status, each_receiver_state.state_id)
+                        latest_receivers = self.resolver.collect_newest_states_by_state_ids(
+                            self.frame, status, each_receiver_state.state_id
                         )
+                        this_state_set.update(latest_receivers or {each_receiver_state_index})
                         if callee_id := util.str_to_int(each_state.value):
                             callee_method_ids.add(callee_id)
 
