@@ -41,6 +41,7 @@ SUPPORTED_LANGUAGES = {
     "javascript": "JavaScript",
     "typescript": "TypeScript",
     "go": "Go",
+    "rust": "Rust",
     "php": "PHP",
     "abc": "ArkTS / ABC",
     "llvm": "LLVM IR",

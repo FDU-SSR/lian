@@ -47,6 +47,9 @@ class ControlFlowAnalysis:
             "record_decl"   : self.analyze_decl_stmt,
             "interface_decl": self.analyze_decl_stmt,
             "struct_decl"   : self.analyze_decl_stmt,
+            "trait_decl"    : self.analyze_decl_stmt,
+            "union_decl"    : self.analyze_decl_stmt,
+            "implement_decl": self.analyze_decl_stmt,
         }
 
     def analyze(self):
