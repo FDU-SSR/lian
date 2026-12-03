@@ -81,8 +81,18 @@ SORTED_DIRS = (
 
 MAX_DISPLAY_LINES = 60
 UPDATE_FREQ = 10
-DATAFRAME_HEIGHT = 560
+DATAFRAME_HEIGHT = 460
 MAX_INLINE_DOT_BYTES = 200 * 1024
+DEFAULT_FILE_OPTION = "选择要预览的产物文件..."
+KEY_PINNED_COLS = (
+    "operation",
+    "stmt_id",
+    "method_id",
+    "symbol_id",
+    "state_id",
+    "name",
+    "unit_id",
+)
 
 
 @dataclass
@@ -201,24 +211,39 @@ class Render:
                     border-color: var(--lian-border);
                 }
 
-                section[data-testid="stMain"] [data-baseweb="input"],
+                section[data-testid="stSidebar"] [data-testid="stExpanderDetails"] [data-testid="stVerticalBlock"] {
+                    gap: 0.42rem;
+                }
+
+                section[data-testid="stSidebar"] [data-testid="stLayoutWrapper"]:has(.lian-sidebar-sticky) {
+                    position: sticky;
+                    top: 0;
+                    z-index: 20;
+                    background: var(--lian-surface);
+                    padding-top: 0.25rem;
+                    padding-bottom: 0.55rem;
+                    border-bottom: 1px solid var(--lian-border);
+                }
+
+                section[data-testid="stMain"] [data-testid="stTextInputRootElement"] > div,
                 section[data-testid="stMain"] [data-baseweb="select"] > div {
                     background-color: var(--lian-surface);
-                    border-color: #CBD5E1;
+                    border: 1px solid #CBD5E1;
                     border-radius: 8px;
                 }
 
-                section[data-testid="stSidebar"] [data-baseweb="input"],
+                section[data-testid="stSidebar"] [data-testid="stTextInputRootElement"] > div,
                 section[data-testid="stSidebar"] [data-baseweb="select"] > div,
-                section[data-testid="stSidebar"] [data-testid="stNumberInput"] [data-baseweb="base-input"] {
+                section[data-testid="stSidebar"] [data-testid="stNumberInputContainer"] {
                     background-color: var(--lian-bg-subtle);
                     border: 1px solid #CBD5E1;
                     border-radius: 8px;
                 }
 
-                [data-baseweb="input"]:focus-within,
+                [data-testid="stTextInputRootElement"] > div:focus-within,
                 [data-baseweb="select"] > div:focus-within,
-                [data-testid="stNumberInput"] [data-baseweb="base-input"]:focus-within {
+                [data-testid="stNumberInputContainer"]:focus-within {
+                    background-color: var(--lian-surface) !important;
                     border-color: var(--lian-accent) !important;
                     box-shadow: 0 0 0 1px var(--lian-accent) !important;
                 }
@@ -282,7 +307,8 @@ class Render:
 
                 pre code {
                     white-space: pre-wrap !important;
-                    word-break: break-word !important;
+                    word-break: normal !important;
+                    overflow-wrap: break-word !important;
                 }
 
                 .lian-topbar {
@@ -472,29 +498,6 @@ class Render:
                     color: #92400E;
                 }
 
-                .lian-path-bar {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    flex-wrap: wrap;
-                    gap: 0.5rem;
-                    background: var(--lian-bg-subtle);
-                    border: 1px solid var(--lian-border);
-                    border-radius: 8px;
-                    padding: 0.48rem 0.85rem;
-                    margin: 0.35rem 0 0.65rem 0;
-                    font-size: 0.82rem;
-                    color: var(--lian-ink);
-                }
-
-                .lian-path-bar code {
-                    background: #E2E8F0;
-                    color: var(--lian-ink);
-                    padding: 0.14rem 0.45rem;
-                    border-radius: 5px;
-                    font-size: 0.8rem;
-                }
-
                 .lian-empty-card {
                     background: var(--lian-surface);
                     border: 1px solid var(--lian-border);
@@ -532,6 +535,15 @@ class Render:
                     line-height: 1.5;
                 }
 
+                .lian-step-item code {
+                    white-space: nowrap;
+                    background: #E2E8F0;
+                    color: var(--lian-ink);
+                    padding: 0.08rem 0.36rem;
+                    border-radius: 4px;
+                    font-size: 0.78rem;
+                }
+
                 .lian-step-num {
                     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
                     font-size: 0.72rem;
@@ -544,6 +556,121 @@ class Render:
                     font-size: 0.82rem;
                     color: var(--lian-muted);
                     margin: 0.15rem 0 0.45rem 0;
+                }
+
+                .lian-file-head {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.6rem;
+                    background: var(--lian-bg-subtle);
+                    border: 1px solid var(--lian-border);
+                    border-radius: 8px;
+                    padding: 0.42rem 0.75rem;
+                    min-height: 38px;
+                }
+
+                .lian-file-head-left {
+                    display: flex;
+                    align-items: baseline;
+                    gap: 0.55rem;
+                    min-width: 0;
+                    flex-wrap: wrap;
+                }
+
+                .lian-file-name {
+                    font-size: 0.9rem;
+                    font-weight: 700;
+                    color: var(--lian-ink);
+                }
+
+                .lian-file-rel {
+                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                    font-size: 0.76rem;
+                    color: var(--lian-muted);
+                    background: #E2E8F0;
+                    padding: 0.08rem 0.42rem;
+                    border-radius: 4px;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+
+                .lian-meta-strip {
+                    font-size: 0.79rem;
+                    color: var(--lian-muted);
+                    margin: 0.15rem 0 0.35rem 0;
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    flex-wrap: wrap;
+                    gap: 0.4rem;
+                }
+
+                .lian-row-card {
+                    background: var(--lian-bg-subtle);
+                    border: 1px solid var(--lian-border);
+                    border-radius: 10px;
+                    padding: 0.75rem 0.95rem;
+                    margin-top: 0.55rem;
+                }
+
+                .lian-row-card-title {
+                    font-size: 0.83rem;
+                    font-weight: 650;
+                    color: var(--lian-ink);
+                    margin-bottom: 0.55rem;
+                }
+
+                .lian-kv-grid {
+                    display: grid;
+                    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+                    gap: 0.45rem 0.75rem;
+                }
+
+                .lian-kv-item {
+                    background: var(--lian-surface);
+                    border: 1px solid var(--lian-border);
+                    border-radius: 7px;
+                    padding: 0.38rem 0.58rem;
+                    min-width: 0;
+                }
+
+                .lian-kv-key {
+                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                    font-size: 0.71rem;
+                    color: var(--lian-muted);
+                    margin-bottom: 0.12rem;
+                }
+
+                .lian-kv-val {
+                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                    font-size: 0.8rem;
+                    color: var(--lian-ink);
+                    word-break: break-word;
+                }
+
+                .lian-run-banner {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.5rem;
+                    padding: 0.5rem 0.85rem;
+                    border-radius: 8px;
+                    font-size: 0.84rem;
+                    font-weight: 600;
+                    margin-bottom: 0.6rem;
+                    border: 1px solid transparent;
+                }
+
+                .lian-run-ok {
+                    background: #ECFDF5;
+                    color: #065F46;
+                    border-color: #A7F3D0;
+                }
+
+                .lian-run-err {
+                    background: #FEF2F2;
+                    color: #991B1B;
+                    border-color: #FECACA;
                 }
             </style>
             """,
@@ -596,24 +723,26 @@ class Render:
         with st.sidebar:
             is_running = st.session_state.get("is_running", False)
 
-            st.markdown('<div class="lian-sidebar-kicker">分析配置</div>', unsafe_allow_html=True)
-            col_run, col_stop = st.columns(2)
-            with col_run:
-                run_clicked = st.button(
-                    "开始分析",
-                    icon=":material/play_arrow:",
-                    type="primary",
-                    width="stretch",
-                    disabled=is_running,
-                )
-            with col_stop:
-                stop_clicked = st.button(
-                    "停止",
-                    icon=":material/stop:",
-                    type="secondary",
-                    width="stretch",
-                    disabled=not is_running,
-                )
+            with st.container():
+                st.markdown('<div class="lian-sidebar-sticky"></div>', unsafe_allow_html=True)
+                st.markdown('<div class="lian-sidebar-kicker">分析配置</div>', unsafe_allow_html=True)
+                col_run, col_stop = st.columns(2)
+                with col_run:
+                    run_clicked = st.button(
+                        "开始分析",
+                        icon=":material/play_arrow:",
+                        type="primary",
+                        width="stretch",
+                        disabled=is_running,
+                    )
+                with col_stop:
+                    stop_clicked = st.button(
+                        "停止",
+                        icon=":material/stop:",
+                        type="secondary",
+                        width="stretch",
+                        disabled=not is_running,
+                    )
 
             if stop_clicked:
                 proc = st.session_state.pop("process", None)
@@ -624,8 +753,6 @@ class Render:
                     "error", "分析已被用户手动停止。"
                 )
                 st.rerun()
-
-            st.divider()
 
             self.sub_command = st.radio(
                 "分析模式",
@@ -853,39 +980,85 @@ class Render:
         cmd.append(self.in_path)
         return cmd
 
-    def display_running_result(self, result_status: ReturnStatus, component=st):
+    @staticmethod
+    def _format_cmd_display(cmd: list[str], max_line_len: int = 86) -> str:
+        lines, cur = [], ""
+        for token in cmd:
+            if not cur:
+                cur = token
+            elif len(cur) + 1 + len(token) <= max_line_len:
+                cur = f"{cur} {token}"
+            else:
+                lines.append(f"{cur} \\")
+                cur = f"  {token}"
+        if cur:
+            lines.append(cur)
+        return "\n".join(lines)
+
+    def display_running_result(self, result_status: ReturnStatus):
         if result_status is None:
             return
-        if result_status.status == "success":
-            component.success(result_status.message)
-        else:
-            component.error(result_status.message)
+        is_ok = result_status.status == "success"
+        cls = "lian-run-ok" if is_ok else "lian-run-err"
+        dot_bg = "#059669" if is_ok else "#DC2626"
+        st.markdown(
+            f'<div class="lian-run-banner {cls}">'
+            f'<span class="lian-dot" style="background:{dot_bg};"></span>'
+            f'<span>{html.escape(result_status.message)}</span>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
 
-    def create_log_container_with_result(self, from_btn_flag: bool = False):
-        """执行命令并保存日志与状态到 session_state"""
+    def create_log_container_with_result(self, preview_cmd: list[str], from_btn_flag: bool = False):
+        """执行命令并保存日志与状态，未运行时合并展示状态条、日志与命令面板"""
         if not st.session_state.get("is_running", False):
             if not from_btn_flag:
                 self.display_running_result(st.session_state.get("result_status"))
-
-                if st.session_state.get("full_log"):
-                    log_lines = st.session_state.full_log.splitlines()
+                full_log = st.session_state.get("full_log")
+                last_cmd = st.session_state.get("last_cmd")
+                if full_log or last_cmd:
+                    log_lines = full_log.splitlines() if full_log else []
                     recent_lines = log_lines[-MAX_DISPLAY_LINES:]
                     header = (
-                        f"执行日志（最近 {len(recent_lines)} / 共 {len(log_lines)} 行）"
+                        f"运行日志与命令（共 {len(log_lines)} 行）"
+                        if log_lines
+                        else "最近执行命令"
                     )
                     with st.expander(
                         header,
                         expanded=st.session_state.expander_open,
-                        icon=":material/article:",
+                        icon=":material/terminal:",
                     ):
-                        st.code("\n".join(recent_lines), language="bash")
-                        st.download_button(
-                            label="下载完整日志",
-                            icon=":material/download:",
-                            data=st.session_state.full_log.encode("utf-8"),
-                            file_name="lian_analysis_log.txt",
-                            mime="text/plain",
-                        )
+                        log_tab, cmd_tab = st.tabs(["执行日志", "执行命令"])
+                        with log_tab:
+                            if full_log:
+                                col_info, col_dl = st.columns(
+                                    [3.5, 1.1], vertical_alignment="center"
+                                )
+                                with col_info:
+                                    st.caption(
+                                        f"展示最近 {len(recent_lines)} / 共 {len(log_lines)} 行日志"
+                                    )
+                                with col_dl:
+                                    st.download_button(
+                                        label="下载完整日志",
+                                        icon=":material/download:",
+                                        data=full_log.encode("utf-8"),
+                                        file_name="lian_analysis_log.txt",
+                                        mime="text/plain",
+                                        width="stretch",
+                                    )
+                                st.code("\n".join(recent_lines), language="bash", height=250)
+                            else:
+                                st.caption("暂无运行日志。")
+                        with cmd_tab:
+                            if last_cmd:
+                                st.code(self._format_cmd_display(last_cmd), language="bash")
+                            else:
+                                st.caption("暂无执行命令记录。")
+                elif self.lang and self.in_path:
+                    with st.expander("待执行命令预览", expanded=False, icon=":material/terminal:"):
+                        st.code(self._format_cmd_display(preview_cmd), language="bash")
             return
 
         st.markdown('<div class="lian-section-title">执行日志</div>', unsafe_allow_html=True)
@@ -1008,11 +1181,153 @@ class Render:
                 return nested
         return ws_path
 
-    def render_dataframe_with_search(self, df: pd.DataFrame, file_path: Path, key_suffix: str):
-        """渲染支持字面量/正则过滤与 CSV 导出的 DataFrame"""
-        with st.expander("数据检索、列过滤与导出", expanded=False, icon=":material/search:"):
-            col1, col2, col3 = st.columns([2, 3, 1], vertical_alignment="bottom")
-            with col1:
+    @staticmethod
+    def _is_non_empty_column(series: pd.Series) -> bool:
+        non_na = series.dropna()
+        if non_na.empty:
+            return False
+        if series.dtype == object or pd.api.types.is_string_dtype(series):
+            return bool((non_na.astype(str).str.strip() != "").any())
+        return True
+
+    @staticmethod
+    def _render_row_detail_card(row_series: pd.Series, row_label: object):
+        items = []
+        for col, val in row_series.items():
+            if pd.isna(val):
+                continue
+            val_str = str(val).strip()
+            if not val_str:
+                continue
+            items.append((str(col), str(val)))
+
+        if not items:
+            return
+
+        kv_html = "".join(
+            f'<div class="lian-kv-item">'
+            f'<div class="lian-kv-key">{html.escape(k)}</div>'
+            f'<div class="lian-kv-val">{html.escape(v)}</div>'
+            f"</div>"
+            for k, v in items
+        )
+        st.markdown(
+            f'<div class="lian-row-card">'
+            f'<div class="lian-row-card-title">第 {html.escape(str(row_label))} 行 · 非空字段详情（共 {len(items)} / {len(row_series)} 项）</div>'
+            f'<div class="lian-kv-grid">{kv_html}</div>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+    def _render_file_header_bar(
+        self,
+        file_path: Path,
+        workspace_path: Path,
+        size_str: str,
+        file_names: list[str],
+        key_suffix: str,
+        dl_label: str | None = None,
+        dl_data: bytes | None = None,
+        dl_file_name: str | None = None,
+        dl_mime: str = "text/plain",
+    ):
+        try:
+            rel_path = str(file_path.relative_to(workspace_path))
+        except ValueError:
+            rel_path = file_path.name
+
+        cur_idx = file_names.index(file_path.name) if file_path.name in file_names else -1
+        col_back, col_prev, col_next, col_info, col_dl = st.columns(
+            [0.95, 0.42, 0.42, 3.6, 1.15], vertical_alignment="center"
+        )
+        with col_back:
+            if st.button(
+                "返回",
+                icon=":material/arrow_back:",
+                help="返回当前阶段产物清单",
+                key=f"back_{key_suffix}",
+                width="stretch",
+            ):
+                st.session_state["_pending_file_select"] = DEFAULT_FILE_OPTION
+                st.rerun()
+        with col_prev:
+            if st.button(
+                "",
+                icon=":material/chevron_left:",
+                help="上一个文件",
+                disabled=cur_idx <= 0,
+                key=f"prev_{key_suffix}",
+                width="stretch",
+            ):
+                st.session_state["_pending_file_select"] = file_names[cur_idx - 1]
+                st.rerun()
+        with col_next:
+            if st.button(
+                "",
+                icon=":material/chevron_right:",
+                help="下一个文件",
+                disabled=cur_idx < 0 or cur_idx >= len(file_names) - 1,
+                key=f"next_{key_suffix}",
+                width="stretch",
+            ):
+                st.session_state["_pending_file_select"] = file_names[cur_idx + 1]
+                st.rerun()
+        with col_info:
+            st.markdown(
+                f"""
+                <div class="lian-file-head" title="{html.escape(str(file_path))}">
+                    <div class="lian-file-head-left">
+                        <span class="lian-file-name">{html.escape(file_path.name)}</span>
+                        <span class="lian-file-rel">{html.escape(rel_path)}</span>
+                    </div>
+                    <span class="lian-badge lian-badge-ready">{html.escape(size_str)}</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with col_dl:
+            if dl_label and dl_data is not None:
+                st.download_button(
+                    label=dl_label,
+                    icon=":material/download:",
+                    data=dl_data,
+                    file_name=dl_file_name or file_path.name,
+                    mime=dl_mime,
+                    key=f"top_dl_{key_suffix}",
+                    width="stretch",
+                )
+
+    def render_dataframe_with_search(
+        self,
+        df: pd.DataFrame,
+        file_path: Path,
+        workspace_path: Path,
+        size_str: str,
+        file_names: list[str],
+        key_suffix: str,
+    ):
+        """渲染内置检索、自动隐藏全空列、顶部快捷操作与行详情抽屉的数据表"""
+        header_slot = st.container()
+
+        col_q, col_empty, col_pop = st.columns(
+            [3.2, 1.35, 1.35], vertical_alignment="center"
+        )
+        with col_q:
+            search_term = st.text_input(
+                "快速检索",
+                label_visibility="collapsed",
+                placeholder="快速检索关键词（支持 [0] / %vv 等字面量）...",
+                key=f"search_{key_suffix}",
+            )
+        with col_empty:
+            hide_empty_cols = st.toggle(
+                "隐藏全空列",
+                value=True,
+                help="自动隐藏当前结果中全为 None 或空白的列，大幅减少横向滚动",
+                key=f"hide_empty_{key_suffix}",
+            )
+        with col_pop:
+            with st.popover("列与筛选", icon=":material/tune:", width="stretch"):
                 search_cols = st.multiselect(
                     "检索列（留空全选）",
                     options=df.columns.tolist(),
@@ -1020,21 +1335,21 @@ class Render:
                     placeholder="选择要检索的列...",
                     key=f"cols_{key_suffix}",
                 )
-            with col2:
-                search_term = st.text_input(
-                    "关键词（支持 [0] / %vv 等字面量）",
-                    placeholder="输入过滤关键词...",
-                    key=f"search_{key_suffix}",
+                custom_cols = st.multiselect(
+                    "自定义显示列（留空按空列设置）",
+                    options=df.columns.tolist(),
+                    default=[],
+                    placeholder="指定展示列顺序...",
+                    key=f"show_cols_{key_suffix}",
                 )
-            with col3:
                 use_regex = st.checkbox(
-                    "正则匹配",
+                    "使用正则匹配",
                     value=False,
                     key=f"regex_{key_suffix}",
                     help="默认按字面量匹配，防止 GIR 中括号等符号触发正则语法错误",
                 )
 
-        display_df = df
+        filtered_df = df
         if search_term:
             target_cols = search_cols if search_cols else df.columns
             regex_ok = True
@@ -1053,24 +1368,75 @@ class Render:
                         .astype(str)
                         .str.contains(search_term, case=False, na=False, regex=use_regex)
                     )
-                display_df = df[mask]
-                st.caption(
-                    f"命中 **{len(display_df)}** / {len(df)} 行（共 {len(df.columns)} 列）"
-                )
+                filtered_df = df[mask]
 
-        st.dataframe(display_df, width="stretch", height=DATAFRAME_HEIGHT)
+        if custom_cols:
+            visible_cols = [c for c in custom_cols if c in filtered_df.columns]
+            hidden_empty_count = 0
+        elif hide_empty_cols:
+            visible_cols = [
+                col for col in filtered_df.columns if self._is_non_empty_column(filtered_df[col])
+            ]
+            if not visible_cols:
+                visible_cols = list(filtered_df.columns)
+            hidden_empty_count = len(filtered_df.columns) - len(visible_cols)
+        else:
+            visible_cols = list(filtered_df.columns)
+            hidden_empty_count = 0
 
-        dl_col1, _ = st.columns([1, 4])
-        with dl_col1:
-            st.download_button(
-                label="导出当前表 CSV",
-                icon=":material/download:",
-                data=display_df.to_csv(index=False).encode("utf-8"),
-                file_name=f"{file_path.name}.csv",
-                mime="text/csv",
-                key=f"csv_{key_suffix}",
-                width="stretch",
+        visible_df = filtered_df[visible_cols]
+        with header_slot:
+            self._render_file_header_bar(
+                file_path,
+                workspace_path,
+                size_str,
+                file_names,
+                key_suffix,
+                dl_label="导出 CSV",
+                dl_data=visible_df.to_csv(index=False).encode("utf-8"),
+                dl_file_name=f"{file_path.name}.csv",
+                dl_mime="text/csv",
             )
+
+        hidden_note = (
+            f"（已隐藏 {hidden_empty_count} 个全空列）" if hidden_empty_count > 0 else ""
+        )
+        st.markdown(
+            f'<div class="lian-meta-strip">'
+            f'<span>显示 <strong>{len(visible_df):,}</strong> / {len(df):,} 行 · '
+            f'展示 <strong>{len(visible_cols)}</strong> / {len(df.columns)} 列{hidden_note}</span>'
+            f"<span>点击任意行可在下方查看非空字段详情</span>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+        if visible_df.empty:
+            st.info("未找到匹配当前过滤条件的数据行。")
+            return
+
+        pinned_cols = [c for c in KEY_PINNED_COLS if c in visible_cols][:2]
+        column_config = (
+            {col: st.column_config.Column(pinned=True) for col in pinned_cols}
+            if pinned_cols
+            else None
+        )
+        table_height = min(DATAFRAME_HEIGHT, max(76, 38 + 35 * len(visible_df)))
+        row_event = st.dataframe(
+            visible_df,
+            width="stretch",
+            height=table_height,
+            column_config=column_config,
+            on_select="rerun",
+            selection_mode="single-row",
+            key=f"df_view_{key_suffix}",
+        )
+        selected_rows = (
+            row_event.selection.rows if row_event and getattr(row_event, "selection", None) else []
+        )
+        if selected_rows:
+            idx = selected_rows[0]
+            if 0 <= idx < len(filtered_df):
+                self._render_row_detail_card(filtered_df.iloc[idx], filtered_df.index[idx])
 
     def _read_text_file(self, file_path: Path) -> str | None:
         try:
@@ -1080,51 +1446,84 @@ class Render:
             st.error(f"无法读取文件：{e}")
             return None
 
-    def display_as_text(self, file_path: Path, key_suffix: str):
+    def display_as_text(
+        self,
+        file_path: Path,
+        workspace_path: Path,
+        size_str: str,
+        file_names: list[str],
+        key_suffix: str,
+    ):
         content = self._read_text_file(file_path)
+        self._render_file_header_bar(
+            file_path,
+            workspace_path,
+            size_str,
+            file_names,
+            key_suffix,
+            dl_label="下载文本" if content is not None else None,
+            dl_data=content.encode("utf-8") if content is not None else None,
+            dl_file_name=file_path.name,
+            dl_mime="text/plain",
+        )
         if content is None:
             return
-        st.code(content, language="text")
-        st.download_button(
-            label="下载文本文件",
-            icon=":material/download:",
-            data=content.encode("utf-8"),
-            file_name=file_path.name,
-            mime="text/plain",
-            key=f"txt_{key_suffix}",
-        )
+        st.code(content, language="text", height=360)
 
-    def display_dot_file(self, file_path: Path, key_suffix: str):
+    def display_dot_file(
+        self,
+        file_path: Path,
+        workspace_path: Path,
+        size_str: str,
+        file_names: list[str],
+        key_suffix: str,
+    ):
         content = self._read_text_file(file_path)
+        self._render_file_header_bar(
+            file_path,
+            workspace_path,
+            size_str,
+            file_names,
+            key_suffix,
+            dl_label="下载 DOT" if content is not None else None,
+            dl_data=content.encode("utf-8") if content is not None else None,
+            dl_file_name=file_path.name,
+            dl_mime="text/vnd.graphviz",
+        )
         if content is None:
             return
 
         file_size = file_path.stat().st_size
         default_view = "DOT 源码" if file_size > MAX_INLINE_DOT_BYTES else "图表预览"
-        view_mode = st.radio(
-            "SFG 视图模式",
-            options=["图表预览", "DOT 源码"],
-            index=0 if default_view == "图表预览" else 1,
-            horizontal=True,
-            key=f"dot_view_{key_suffix}",
-        )
+        if hasattr(st, "segmented_control"):
+            view_mode = st.segmented_control(
+                "视图模式",
+                options=["图表预览", "DOT 源码"],
+                default=default_view,
+                selection_mode="single",
+                label_visibility="collapsed",
+                key=f"dot_view_{key_suffix}",
+            )
+            if view_mode not in ("图表预览", "DOT 源码"):
+                view_mode = default_view
+        else:
+            view_mode = st.radio(
+                "视图模式",
+                options=["图表预览", "DOT 源码"],
+                index=0 if default_view == "图表预览" else 1,
+                horizontal=True,
+                label_visibility="collapsed",
+                key=f"dot_view_{key_suffix}",
+            )
         if view_mode == "图表预览":
             if file_size > MAX_INLINE_DOT_BYTES:
                 st.warning(
                     f"该 `.dot` 文件较大（{format_file_size(file_size)}），浏览器渲染可能较慢。"
                 )
-            st.graphviz_chart(content, width="stretch")
+            with st.container(border=True):
+                st.graphviz_chart(content, width="stretch")
         else:
-            st.code(content, language="dot")
-
-        st.download_button(
-            label="下载 DOT 文件",
-            icon=":material/download:",
-            data=content.encode("utf-8"),
-            file_name=file_path.name,
-            mime="text/vnd.graphviz",
-            key=f"dot_dl_{key_suffix}",
-        )
+            st.code(content, language="dot", height=360)
 
     def _render_kpi_strip(
         self,
@@ -1323,7 +1722,7 @@ class Render:
             dir_files = result_dirs_map[dir_path]
             files_with_names = {f.name: f for f in dir_files}
             file_names = sorted(files_with_names.keys())
-            options_list = ["选择要预览的产物文件..."] + file_names
+            options_list = [DEFAULT_FILE_OPTION] + file_names
             pending_file = st.session_state.pop("_pending_file_select", None)
             if pending_file in options_list:
                 st.session_state["file_select"] = pending_file
@@ -1366,17 +1765,16 @@ class Render:
 
             file_size_str = format_file_size(selected_path.stat().st_size)
             suffix = selected_path.suffix.lower()
+            detail_key = f"{selected_tab}_{selected_path.name}"
 
             if suffix == ".dot":
                 with kpi_container:
                     self._render_kpi_strip(len(tab_keys), total_files, len(file_names), f"DOT · {file_size_str}")
-                self._render_file_path_bar(selected_path, file_size_str)
-                self.display_dot_file(selected_path, f"{selected_tab}_{selected_path.name}")
+                self.display_dot_file(selected_path, workspace_path, file_size_str, file_names, detail_key)
             elif suffix in TXT_EXTENSIONS:
                 with kpi_container:
                     self._render_kpi_strip(len(tab_keys), total_files, len(file_names), f"文本 · {file_size_str}")
-                self._render_file_path_bar(selected_path, file_size_str)
-                self.display_as_text(selected_path, f"{selected_tab}_{selected_path.name}")
+                self.display_as_text(selected_path, workspace_path, file_size_str, file_names, detail_key)
             else:
                 try:
                     df = self.read_dataframe(selected_path)
@@ -1387,25 +1785,13 @@ class Render:
                             len(file_names),
                             f"{len(df):,} 行 × {len(df.columns)} 列",
                         )
-                    self._render_file_path_bar(selected_path, file_size_str)
-                    self.render_dataframe_with_search(df, selected_path, f"{selected_tab}_{selected_path.name}")
+                    self.render_dataframe_with_search(
+                        df, selected_path, workspace_path, file_size_str, file_names, detail_key
+                    )
                 except Exception:
                     with kpi_container:
                         self._render_kpi_strip(len(tab_keys), total_files, len(file_names), f"文本 · {file_size_str}")
-                    self._render_file_path_bar(selected_path, file_size_str)
-                    self.display_as_text(selected_path, f"{selected_tab}_{selected_path.name}")
-
-    @staticmethod
-    def _render_file_path_bar(file_path: Path, size_str: str):
-        st.markdown(
-            f"""
-            <div class="lian-path-bar">
-                <span><strong>文件路径：</strong><code>{html.escape(str(file_path))}</code></span>
-                <span class="lian-badge lian-badge-ready">{html.escape(size_str)}</span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+                    self.display_as_text(selected_path, workspace_path, file_size_str, file_names, detail_key)
 
 
 def main():
@@ -1422,14 +1808,7 @@ def main():
     from_btn_flag = render.build_sidebar()
 
     preview_cmd = render.build_command()
-    if st.session_state.get("last_cmd"):
-        with st.expander("最近执行命令", expanded=False, icon=":material/terminal:"):
-            st.code(" ".join(st.session_state.last_cmd), language="bash")
-    elif render.lang and render.in_path:
-        with st.expander("待执行命令预览", expanded=False, icon=":material/terminal:"):
-            st.code(" ".join(preview_cmd), language="bash")
-
-    render.create_log_container_with_result(from_btn_flag)
+    render.create_log_container_with_result(preview_cmd, from_btn_flag)
     render.render_results()
 
 
