@@ -599,7 +599,7 @@ class StmtStatesBase:
             self.sfg.add_edge(
                 self.make_state_sfg_node(state_index),
                 self.make_state_sfg_node(index),
-                self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_COPY, name=stmt.operation)
+                self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_COPY, name=stmt.operation if stmt is not None else "")
             )
 
         status.defined_states.discard(state_index)

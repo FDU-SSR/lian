@@ -810,7 +810,8 @@ class StmtDefUseAnalysis:
         if util.is_empty(alias):
             alias = stmt.name
 
-        name = stmt.name.split(".")[-1]
+        raw_name = stmt.name
+        name = raw_name.split(".")[-1] if isinstance(raw_name, str) and raw_name else ""
 
         defined_symbol_index = self.create_symbol_and_add_space(stmt_id, alias)
         status = StmtStatus(

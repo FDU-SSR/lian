@@ -106,7 +106,10 @@ class ControlFlowAnalysis:
         self.cfg.graph = new_graph
 
     def read_block(self, block_id):
-        return self.method_body.read_block(block_id)
+        res = self.method_body.read_block(block_id) if self.method_body is not None else None
+        if res is None and self.parameter_decls is not None:
+            res = self.parameter_decls.read_block(block_id)
+        return res
 
     def boundary_of_multi_blocks(self, block: GIRBlockViewer, block_ids):
         return block.boundary_of_multi_blocks(block_ids)
@@ -392,25 +395,25 @@ class ControlFlowAnalysis:
         static_init_id = current_stmt.static_init
         if not util.isna(static_init_id):
             static_init_body = self.read_block(static_init_id)
-            if len(static_init_body) != 0:
+            if static_init_body and len(static_init_body) != 0:
                 last_stmts = self.analyze_block(static_init_body, [current_stmt], global_special_stmts)
 
         init_id = current_stmt.init
         if not util.isna(init_id):
             init_body = self.read_block(init_id)
-            if len(init_body) != 0:
+            if init_body and len(init_body) != 0:
                 last_stmts = self.analyze_block(init_body, last_stmts, global_special_stmts)
 
         methods_id = current_stmt.methods
         if not util.isna(methods_id):
             methods_body = self.read_block(methods_id)
-            if len(methods_body) != 0:
+            if methods_body and len(methods_body) != 0:
                 last_stmts = self.analyze_block(methods_body, last_stmts, global_special_stmts)
 
         nested_id = current_stmt.nested
         if not util.isna(nested_id):
             nested_body = self.read_block(nested_id)
-            if len(nested_body) != 0:
+            if nested_body and len(nested_body) != 0:
                 last_stmts = self.analyze_block(nested_body, last_stmts, global_special_stmts)
 
         return (last_stmts, boundary)

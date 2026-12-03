@@ -647,6 +647,9 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 continue
 
             stmt = frame.unit_gir.get_stmt_by_id(stmt_id)
+            if stmt is None:
+                frame.stmt_worklist.pop()
+                continue
             if stmt_id in frame.loop_total_rounds:
                 if frame.stmt_counters[stmt_id] <= frame.loop_total_rounds[stmt_id]:
                     frame.stmt_worklist.add(util.graph_successors(frame.cfg, stmt_id))

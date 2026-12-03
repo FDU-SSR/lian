@@ -187,7 +187,9 @@ class SummaryBuilderMixin:
 
         for stmt_id in util.find_cfg_last_nodes(frame.cfg):
             stmt = frame.unit_gir.get_stmt_by_id(stmt_id)
-            status = frame.stmt_id_to_status[stmt_id]
+            status = frame.stmt_id_to_status.get(stmt_id)
+            if status is None:
+                continue
             last_exit_info = (stmt_id, stmt, status)
             current_symbol_bits = status.out_symbol_bits
             current_state_bits = status.out_state_bits
@@ -195,7 +197,7 @@ class SummaryBuilderMixin:
             # obtain target symbol_ids
             returned_states = set()
             current_symbol_ids = basic_target_symbol_ids.copy()
-            if stmt.operation in RETURN_STMT_OPERATION and len(status.used_symbols) != 0: # 说明该语句有return_symbol
+            if stmt is not None and stmt.operation in RETURN_STMT_OPERATION and len(status.used_symbols) != 0: # 说明该语句有return_symbol
                 returned_symbol_index = status.used_symbols[0]
                 returned_symbol = symbol_state_space[returned_symbol_index]
                 if isinstance(returned_symbol, Symbol):
@@ -381,7 +383,7 @@ class SummaryBuilderMixin:
                 traceback.print_exc()
 
     def collect_defined_states_amount_for_debug(self, stmt_id, stmt, new_out_states_len, in_states):
-        op = stmt.operation
+        op = stmt.operation if stmt is not None else ""
 
         if stmt_id not in self.count_stmt_defined_states_for_debug:
             self.count_stmt_defined_states_for_debug[stmt_id] = CountStmtDefStateNode(stmt_id, op, in_states)
