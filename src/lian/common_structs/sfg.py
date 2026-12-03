@@ -5,6 +5,7 @@ from collections import defaultdict
 
 from lian.config.constants import SFG_NODE_KIND
 from lian.util import readable_gir, util
+from lian.util.data_model import Row
 from lian.common_structs.call_path import CallSite
 from lian.common_structs.dataflow import SymbolGraph
 
@@ -105,8 +106,14 @@ class SFGNode:
             if len(name) == 0:
                 self.name = stmt.operation
 
-            # if config.COMPLETE_SFG_DUMP_FLAG:
-            self.operation = readable_gir.get_gir_str(stmt)
+            if type(stmt) is Row:
+                cached = stmt._gir_str
+                if cached is None:
+                    cached = readable_gir.get_gir_str(stmt)
+                    object.__setattr__(stmt, "_gir_str", cached)
+                self.operation = cached
+            else:
+                self.operation = readable_gir.get_gir_str(stmt)
 
         self._hash = hash((self.node_type, self.def_stmt_id, self.index, self.node_id, self.context_id))
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
-import os,sys
+import os, sys
+import time
 import pprint
 import copy
 from os.path import commonprefix
@@ -64,6 +65,24 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         self.caller_unknown_callee_edge = {}
         self.call_site_analyze_counter = {}
         self.context_analyze_counter = {}
+        self.entry_summary_instances = {}
+        self.entry_last_summary = {}
+        self._entry_start_time = 0.0
+        self._entry_budget_reported = False
+
+    def _entry_budget_exhausted(self, entry_point, global_space):
+        if config.MAX_ENTRY_SECONDS <= 0 or self._entry_start_time <= 0.0:
+            return False
+        elapsed = time.monotonic() - self._entry_start_time
+        if elapsed <= config.MAX_ENTRY_SECONDS:
+            return False
+        if not self._entry_budget_reported:
+            self._entry_budget_reported = True
+            util.warn(
+                f"[EntryCap] entry={entry_point} exceeded {config.MAX_ENTRY_SECONDS}s, "
+                f"truncating remaining frames ({len(global_space)} space items produced so far)"
+            )
+        return True
 
     def _describe_method_context(self, method_id):
         method_name = "<unknown>"
@@ -294,6 +313,8 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 path_manager = self.path_manager,
                 caller_unknown_callee_edge = self.caller_unknown_callee_edge,
                 complete_graph=self.options.complete_graph,
+                entry_summary_instances=self.entry_summary_instances,
+                entry_last_summary=self.entry_last_summary,
             )
 
             self.adjust_index_of_status_space(
@@ -333,6 +354,8 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             path_manager = self.path_manager,
             caller_unknown_callee_edge = self.caller_unknown_callee_edge,
             complete_graph=self.options.complete_graph,
+            entry_summary_instances=self.entry_summary_instances,
+            entry_last_summary=self.entry_last_summary,
         )
 
         frame.stmt_worklist = SimpleWorkList(graph = frame.cfg)
@@ -468,7 +491,12 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
     #     last_frame.summary_collection[key] = summary_data
 
     def analyze_frame_stack(self, frame_stack: ComputeFrameStack, global_space, sfg: StateFlowGraph):
+        if getattr(self, "_entry_start_time", 0.0) <= 0.0:
+            self._entry_start_time = time.monotonic()
+        entry_point = frame_stack[1].method_id if len(frame_stack) >= 2 and frame_stack[1] is not None else -1
         while len(frame_stack) >= 2:
+            if self._entry_budget_exhausted(entry_point, global_space):
+                break
             # get current compute frame
             frame: ComputeFrame = frame_stack.peek()
             if frame.is_meta_frame:
@@ -534,7 +562,8 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             # summary_data = self.generate_analysis_summary_and_s2space(frame)
             # self.save_result_to_last_frame_v3(frame_stack, frame, summary_data)
             summary = self.generate_and_save_analysis_summary(frame, frame.method_summary_instance)
-            # TODO: if there is already a summary for this context, we need to merge the two summaries
+            self.entry_summary_instances[context_id] = summary
+            self.entry_last_summary[frame.method_id] = summary
             self.loader.save_method_summary_instance(context_id, summary)
             self.loader.save_stmt_status_p3(context_id, frame.stmt_id_to_status)
             self.loader.save_method_defined_symbols_p3(context_id, frame.defined_symbols)
@@ -578,12 +607,18 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             global_space = SymbolStateSpace()
             self.call_site_analyze_counter = {}
             self.context_analyze_counter = {}
+            self.entry_summary_instances = {}
+            self.entry_last_summary = {}
+            self._entry_start_time = time.monotonic()
+            self._entry_budget_reported = False
             sfg = StateFlowGraph(entry_point)
             frame_stack = self.init_frame_stack(entry_point, global_space, sfg)
             self.analyze_frame_stack(frame_stack, global_space, sfg)
             self.loader.save_global_sfg_by_entry_point(entry_point, sfg)
             self.save_graph_to_dot(sfg.graph, entry_point, self.analysis_phase_id, global_space)
             self.loader.save_symbol_state_space_p3(entry_point, global_space)
+            self.entry_summary_instances.clear()
+            self.entry_last_summary.clear()
             if not self.options.quiet:
                 print(f"[P3] entry {entry_index}/{entry_count} completed: {entry_point}")
 

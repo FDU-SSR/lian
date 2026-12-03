@@ -23,21 +23,34 @@ class StateResolutionMixin:
         space = frame.symbol_state_space
         defined_states = frame.defined_states
         check_ceiling = old_index_ceiling > 0
+        sid_cache = {} if len(state_index_set) > 1 else None
         for index in state_index_set:
             if check_ceiling and index >= old_index_ceiling:
                 result.add(index)
                 continue
             state_id = space.convert_state_index_to_state_id(index)
+            if sid_cache is not None and state_id in sid_cache:
+                cached = sid_cache[state_id]
+                if cached is not None:
+                    result.update(cached)
+                else:
+                    result.add(index)
+                continue
             defs = defined_states.get(state_id)
             if defs is not None:
                 state_defs = available_state_defs & defs
                 if state_defs:
-                    for each_def in state_defs:
-                        if each_def.index != -1:
-                            result.add(each_def.index)
+                    resolved = [each_def.index for each_def in state_defs if each_def.index != -1]
+                    if sid_cache is not None:
+                        sid_cache[state_id] = resolved
+                    result.update(resolved)
                 else:
+                    if sid_cache is not None:
+                        sid_cache[state_id] = None
                     result.add(index)
             else:
+                if sid_cache is not None:
+                    sid_cache[state_id] = None
                 result.add(index)
 
         return result

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import ast
+from collections import deque
 
 import numpy as np
 
@@ -316,7 +317,7 @@ class CallStmtsMixin:
         elif self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
             self.loader.save_parameter_mapping_p3(call_site, parameter_mapping_list)
 
-    def fuse_states_to_one_state(self, state_indexes: set, stmt_id, stmt, status: StmtStatus, _memo=None):
+    def fuse_states_to_one_state(self, state_indexes: set, stmt_id, stmt, status: StmtStatus, _memo=None, _worklist=None):
         if util.is_empty(state_indexes) or len(state_indexes) == 1:
             return state_indexes
         state_list = [int(i) if isinstance(i, np.integer) else i for i in state_indexes]
@@ -325,8 +326,12 @@ class CallStmtsMixin:
         if template_idx is None:
             return state_indexes
 
-        first_state = space[template_idx]
-        memo_key = first_state.state_id if first_state.state_id != -1 else ("neg", frozenset(state_list))
+        sids = {space[idx].state_id for idx in state_list if isinstance(space[idx], State)}
+        if len(sids) == 1:
+            sole_sid = next(iter(sids))
+            memo_key = sole_sid if sole_sid != -1 else ("neg", frozenset(state_list))
+        else:
+            memo_key = ("widen", frozenset(state_list))
         if _memo is None:
             _memo = {}
 
@@ -336,7 +341,6 @@ class CallStmtsMixin:
             if not to_merge:
                 return {fused_idx}
             merged_inputs.update(to_merge)
-            fused_state: State = space[fused_idx]
         else:
             # 以集合中的任一个元素作为模板，创建一个fusion_state。create_copy过程中会自动将fusion_state加入status.defined_states中。
             fused_idx = self.create_copy_of_state_and_add_space(status, stmt_id, template_idx, stmt)
@@ -348,43 +352,73 @@ class CallStmtsMixin:
             _memo[memo_key] = (fused_idx, set(state_list))
             to_merge = state_list
 
-        touched_fields = set()
-        touched_arrays = set()
-        for each_state_index in to_merge:
-            each_state = space[each_state_index]
-            if not isinstance(each_state, State):
-                continue
-            for index, arr_vals in enumerate(each_state.array):
-                util.add_to_list_with_default_set(fused_state.array, index, arr_vals)
-                if len(fused_state.array[index]) > 1:
-                    touched_arrays.add(index)
-            for field_name, field_vals in each_state.fields.items():
-                util.add_to_dict_with_default_set(fused_state.fields, field_name, field_vals)
-                if len(fused_state.fields[field_name]) > 1:
-                    touched_fields.add(field_name)
-            fused_state.tangping_flag |= each_state.tangping_flag
-            fused_state.tangping_elements.update(each_state.tangping_elements)
+        if _worklist is not None:
+            if to_merge:
+                _worklist.append((fused_idx, to_merge))
+            return {fused_idx}
 
-        if not fused_state.tangping_flag:
-            for fname in touched_fields:
-                if fused_state.tangping_flag:
-                    break
-                field_set = fused_state.fields.get(fname)
-                if field_set and len(field_set) > 1:
-                    fused_state.fields[fname] = self._dedup_state_indexes_by_state_id(
-                        field_set, stmt_id, stmt, status, memo=_memo
-                    )
-            for arr_idx in sorted(touched_arrays):
-                if fused_state.tangping_flag:
-                    break
-                if arr_idx < len(fused_state.array) and len(fused_state.array[arr_idx]) > 1:
-                    fused_state.array[arr_idx] = self._dedup_state_indexes_by_state_id(
-                        fused_state.array[arr_idx], stmt_id, stmt, status, memo=_memo
-                    )
+        worklist = deque([(fused_idx, to_merge)])
+        while worklist:
+            cur_fused_idx, cur_to_merge = worklist.popleft()
+            cur_fused: State = space[cur_fused_idx]
+            touched_fields = set()
+            touched_arrays = set()
+            seen_field_sets = {}
+            seen_array_sets = {}
+            seen_tangping_ids = set()
+            for each_state_index in cur_to_merge:
+                each_state = space[each_state_index]
+                if not isinstance(each_state, State):
+                    continue
+                for index, arr_vals in enumerate(each_state.array):
+                    if arr_vals:
+                        seen_ids = seen_array_sets.setdefault(index, set())
+                        arr_id = id(arr_vals)
+                        if arr_id in seen_ids:
+                            continue
+                        seen_ids.add(arr_id)
+                        util.add_to_list_with_default_set(cur_fused.array, index, arr_vals)
+                        if len(cur_fused.array[index]) > 1:
+                            touched_arrays.add(index)
+                for field_name, field_vals in each_state.fields.items():
+                    if field_vals:
+                        seen_ids = seen_field_sets.setdefault(field_name, set())
+                        fld_id = id(field_vals)
+                        if fld_id in seen_ids:
+                            continue
+                        seen_ids.add(fld_id)
+                        util.add_to_dict_with_default_set(cur_fused.fields, field_name, field_vals)
+                        if len(cur_fused.fields[field_name]) > 1:
+                            touched_fields.add(field_name)
+                cur_fused.tangping_flag |= each_state.tangping_flag
+                if each_state.tangping_elements:
+                    tp_id = id(each_state.tangping_elements)
+                    if tp_id not in seen_tangping_ids:
+                        seen_tangping_ids.add(tp_id)
+                        cur_fused.tangping_elements.update(each_state.tangping_elements)
 
-        fused_state.tangping_elements = self._cap_tangping_elements(fused_state.tangping_elements)
-        if fused_state.tangping_flag:
-            self.make_state_tangping(fused_state)
+            if not cur_fused.tangping_flag:
+                for fname in touched_fields:
+                    if cur_fused.tangping_flag:
+                        break
+                    field_set = cur_fused.fields.get(fname)
+                    if field_set and len(field_set) > 1:
+                        cur_fused.fields[fname] = self._dedup_state_indexes_by_state_id(
+                            field_set, stmt_id, stmt, status, memo=_memo, _worklist=worklist
+                        )
+                for arr_idx in sorted(touched_arrays):
+                    if cur_fused.tangping_flag:
+                        break
+                    if arr_idx < len(cur_fused.array) and len(cur_fused.array[arr_idx]) > 1:
+                        cur_fused.array[arr_idx] = self._dedup_state_indexes_by_state_id(
+                            cur_fused.array[arr_idx], stmt_id, stmt, status, memo=_memo, _worklist=worklist
+                        )
+
+            cur_fused.tangping_elements = self.widen_state_indexes(
+                cur_fused.tangping_elements, config.MAX_TANGPING_ELEMENTS, stmt_id, stmt, status, memo=_memo
+            )
+            if cur_fused.tangping_flag:
+                self.make_state_tangping(cur_fused)
         return {fused_idx}
 
     def recursively_collect_children_fields(

@@ -103,6 +103,7 @@ class P1BasicSemanticAnalysis:
         parameter_decl_block = GIRBlockViewer(parameter_decls)
         method_body_block = GIRBlockViewer(method_body)
         frame.unit_gir = GIRBlockViewer.from_parts(parameter_decl_block, method_body_block)
+        self.loader._method_gir_viewer_cache.put(method_id, frame.unit_gir)
 
         self.analyze_and_save_method_decl_format(method_id, method_decl_stmt, parameter_decl_block)
 

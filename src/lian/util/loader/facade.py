@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import os
+import numpy as np
 
 from lian.config import config, schema
 from lian.config.constants import GIR_COLUMNS_TO_BE_ADDED, LIAN_INTERNAL
@@ -565,7 +566,7 @@ class Loader(LoaderQueryMixin):
             config.METHOD_HEADER_CACHE_CAPACITY
         )
         self.method_body_cache = util.LRUCache(config.METHOD_BODY_CACHE_CAPACITY)
-        self._method_gir_viewer_cache = util.LRUCache(config.P2_DECODED_CACHE_CAPACITY)
+        self._method_gir_viewer_cache = util.LRUCache(config.METHOD_HEADER_CACHE_CAPACITY)
         self.stmt_scope_cache = util.LRUCache(config.STMT_SCOPE_CACHE_CAPACITY)
 
         self._all_loaders = self.init_loading()
@@ -607,7 +608,7 @@ class Loader(LoaderQueryMixin):
                     pass
 
     def get_method_header(self, method_id):
-        if method_id <= 0:
+        if isinstance(method_id, bool) or not isinstance(method_id, (int, np.integer)) or method_id <= 0:
             return (None, None)
 
         if self.method_header_cache.contain(method_id):

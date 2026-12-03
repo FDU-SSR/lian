@@ -2,15 +2,20 @@
 
 from collections import namedtuple
 import json
+import math
 import os
+import re
 import types
+
+
+_JSON_ESCAPE_RE = re.compile(r'[^\x20-\x21\x23-\x5b\x5d-\x7e]')
 
 import networkx as nx
 import numpy
 
 from lian.config.constants import IMPORT_GRAPH_EDGE_KIND
 from lian.util import util
-from lian.util.data_model import DataModel
+from lian.util.data_model import DataModel, Row
 from lian.common_structs import (
     AccessPoint,
     BasicGraph,
@@ -473,7 +478,6 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._stmt_json_cache = util.LRUCache(4096)
-        self._str_json_cache = {}
 
     def export(self):
         super().export()
@@ -484,14 +488,11 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         self._stmt_json_cache.clean()
 
     def _encode_str(self, s: str) -> str:
-        if s == "":
+        if not s:
             return '""'
-        cached = self._str_json_cache.get(s)
-        if cached is None:
-            cached = json.dumps(s)
-            if len(self._str_json_cache) < 4096:
-                self._str_json_cache[s] = cached
-        return cached
+        if _JSON_ESCAPE_RE.search(s) is None:
+            return f'"{s}"'
+        return json.dumps(s)
 
     def _json_default(self, item):
         if hasattr(item, "to_dict"):
@@ -510,23 +511,63 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
     def _is_int_like(v):
         return type(v) is int or (isinstance(v, numpy.integer) and not isinstance(v, bool))
 
+    @staticmethod
+    def _format_num(v):
+        if type(v) is int or (isinstance(v, numpy.integer) and not isinstance(v, bool)):
+            return str(int(v))
+        if isinstance(v, (float, numpy.floating)):
+            fv = float(v)
+            if math.isfinite(fv):
+                return str(fv)
+        return None
+
+    def _serialize_row_stmt(self, stmt: Row):
+        row = stmt._row
+        parts = []
+        encode_str = self._encode_str
+        is_int_like = self._is_int_like
+        for k, pos in stmt._schema.items():
+            if type(k) is not str:
+                return None
+            v = row[pos]
+            if v is None:
+                v_json = "null"
+            elif type(v) is bool:
+                v_json = "true" if v else "false"
+            elif is_int_like(v):
+                v_json = str(int(v))
+            elif type(v) is str:
+                v_json = encode_str(v)
+            elif isinstance(v, (float, numpy.floating)):
+                fv = float(v)
+                if not math.isfinite(fv):
+                    return None
+                v_json = str(fv)
+            else:
+                return None
+            parts.append(f"{encode_str(k)}: {v_json}")
+        return "{" + ", ".join(parts) + "}"
+
     def _serialize_stmt(self, stmt):
         sid = id(stmt)
         entry = self._stmt_json_cache.get(sid)
         if entry is not None and entry[0] is stmt:
             return entry[1]
-        s = json.dumps(stmt, default=self._json_default)
+        s = self._serialize_row_stmt(stmt) if type(stmt) is Row else None
+        if s is None:
+            s = json.dumps(stmt, default=self._json_default)
         self._stmt_json_cache.put(sid, (stmt, s))
         return s
 
     def _serialize_node(self, node: SFGNode):
-        if isinstance(node, SFGNode) and (
-            self._is_int_like(node.node_type)
+        line_no_json = self._format_num(node.line_no) if isinstance(node, SFGNode) else None
+        if (
+            line_no_json is not None
+            and self._is_int_like(node.node_type)
             and self._is_int_like(node.def_stmt_id)
             and self._is_int_like(node.index)
             and self._is_int_like(node.node_id)
             and self._is_int_like(node.context_id)
-            and self._is_int_like(node.line_no)
             and (type(node.name) is str or node.name is None or self._is_int_like(node.name))
             and (type(node.operation) is str or node.operation is None)
             and isinstance(node.access_path, list)
@@ -568,7 +609,7 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
                 return (
                     f"[{int(node.node_type)}, {int(node.def_stmt_id)}, {int(node.index)}, "
                     f"{int(node.node_id)}, {int(node.context_id)}, {name_json}, "
-                    f"{stmt_json}, {int(node.line_no)}, {op_json}, {ap_json}]"
+                    f"{stmt_json}, {line_no_json}, {op_json}, {ap_json}]"
                 )
         return json.dumps(node.to_tuple(), default=self._json_default)
 
@@ -605,7 +646,7 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
             and self._is_int_like(edge.pos)
             and type(edge.name) is str
         ):
-            name_json = '""' if edge.name == "" else json.dumps(edge.name)
+            name_json = self._encode_str(edge.name)
             return f"[{int(edge.edge_type)}, {int(edge.stmt_id)}, {int(edge.round)}, {int(edge.pos)}, {name_json}]"
         return json.dumps(edge.to_tuple(), default=self._json_default)
 

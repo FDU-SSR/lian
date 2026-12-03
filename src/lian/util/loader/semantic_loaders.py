@@ -451,10 +451,12 @@ class MethodStateToDefinedLoader(MethodLevelAnalysisResultLoader):
 
 
 class MethodSymbolToUsedLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
         stmt_to_use = {}
-        for row in flattened_item:
-            stmt_to_use[row.symbol_id] = set(row.used)
+        for symbol_id, used in _iter_loader_columns(flattened_item, ("symbol_id", "used")):
+            stmt_to_use[symbol_id] = set(used)
         return stmt_to_use
 
     def flatten_item_when_saving(self, method_id, used_symbols):

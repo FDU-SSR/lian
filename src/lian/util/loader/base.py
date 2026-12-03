@@ -20,18 +20,17 @@ def json_dict_value_list_to_set_hook(d):
 
 def _iter_loader_columns(flattened_item, col_names):
     if isinstance(flattened_item, DataModel):
-        df = flattened_item._data
-        if df is None or len(df) == 0:
+        if flattened_item._raw_data is None and flattened_item._lazy_slice is None:
+            return ()
+        n = len(flattened_item)
+        if n == 0:
             return ()
         schema = flattened_item._schema
-        indices = [schema.get(name, -1) for name in col_names]
-        arr = df.to_numpy(dtype=object)
-        if -1 not in indices:
-            return map(operator.itemgetter(*indices), arr)
-        return (
-            tuple(raw[i] if i != -1 else None for i in indices)
-            for raw in arr
-        )
+        col_arrays = flattened_item._ensure_col_arrays()
+        return zip(*(
+            col_arrays[pos].tolist() if (pos := schema.get(name, -1)) != -1 else [None] * n
+            for name in col_names
+        ))
     if isinstance(flattened_item, list):
         if not flattened_item:
             return ()
@@ -264,6 +263,11 @@ class GeneralLoader:
             bundle_path = f"{self.bundle_path_summary}.bundle{new_bundle_id}"
             saved = bundle_df.save(bundle_path)
             if saved is None or not os.path.exists(bundle_path):
+                util.error(f"Failed to export bundle to {bundle_path}; clearing corrupted active bundle.")
+                self.active_bundle = {}
+                self.active_bundle_length = 0
+                self.active_bundle_bytes = 0
+                self.active_item_bytes = {}
                 return
 
             if self.cache_on_export:

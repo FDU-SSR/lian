@@ -54,7 +54,8 @@ from lian.common_structs import (
 class GlobalStmtStates(StmtStates):
     def __init__(
         self, analysis_phase_id, event_manager, loader: Loader, resolver: Resolver, compute_frame: ComputeFrame,
-        path_manager: PathManager, caller_unknown_callee_edge: dict, complete_graph=None
+        path_manager: PathManager, caller_unknown_callee_edge: dict, complete_graph=None,
+        entry_summary_instances=None, entry_last_summary=None,
     ):
         super().__init__(
             analysis_phase_id=analysis_phase_id,
@@ -67,6 +68,39 @@ class GlobalStmtStates(StmtStates):
         )
         self.path_manager = path_manager
         self.caller_unknown_callee_edge = caller_unknown_callee_edge
+        self.entry_summary_instances = entry_summary_instances
+        self.entry_last_summary = entry_last_summary
+
+    def _is_callable_state_index(self, idx):
+        if not hasattr(idx, "__index__") or isinstance(idx, bool):
+            return False
+        i = int(idx)
+        space = self.frame.symbol_state_space
+        if i < 0 or i >= len(space):
+            return False
+        state = space[i]
+        return isinstance(state, State) and self.is_state_a_method_decl(state)
+
+    def _contains_callable_arg(self, obj):
+        if isinstance(obj, Argument):
+            if self._is_callable_state_index(obj.index_in_space):
+                return True
+            if obj.states:
+                return any(self._is_callable_state_index(s) for s in obj.states)
+            return False
+        if isinstance(obj, (list, tuple, set, frozenset)):
+            return any(self._contains_callable_arg(item) for item in obj)
+        return False
+
+    def _has_callable_argument(self, args):
+        if args is None:
+            return False
+        if self._contains_callable_arg(getattr(args, "positional_args", None)):
+            return True
+        named = getattr(args, "named_args", None)
+        if isinstance(named, dict):
+            return any(self._contains_callable_arg(v) for v in named.values())
+        return False
 
     # def get_method_summary(self, method_id):
     #     pass
@@ -101,6 +135,7 @@ class GlobalStmtStates(StmtStates):
             util.debug(f"callee_method_ids: {callee_method_ids}")
 
         parameter_mapping_list = []
+        reused_summaries = {}
 
         if len(callee_method_ids) == 0:
             callee_name = self.resolver.recover_callee_name(stmt, status, self.frame.symbol_state_space)
@@ -112,11 +147,15 @@ class GlobalStmtStates(StmtStates):
             new_call_site = CallSite(caller_id, stmt_id, each_callee_id)
             callee_path = self.frame.call_path.add_callsite(new_call_site)
 
-            # 精度取舍: 上下文预算。仅 --enable-context-budget 开启时生效。
+            # 精度取舍: 上下文预算（仅 --enable-context-budget 开启，且对含回调实参的调用豁免）。
             total_analyzed = self.frame.context_analyze_counter.get(("__total__",), 0)
-            budget_exceeded = config.ENABLE_CONTEXT_BUDGET and (
-                self.frame.context_analyze_counter.get(each_callee_id, 0) >= config.MAX_METHOD_CONTEXT
-                or total_analyzed >= config.MAX_TOTAL_CONTEXT
+            budget_exceeded = (
+                config.ENABLE_CONTEXT_BUDGET
+                and not self._has_callable_argument(args)
+                and (
+                    self.frame.context_analyze_counter.get(each_callee_id, 0) >= config.MAX_METHOD_CONTEXT
+                    or total_analyzed >= config.MAX_TOTAL_CONTEXT
+                )
             )
 
             if(
@@ -129,9 +168,15 @@ class GlobalStmtStates(StmtStates):
                 continue
             self.frame.call_site_analyze_counter[new_call_site] = self.frame.call_site_analyze_counter.get(new_call_site, 0) + 1
             if budget_exceeded:
-                # 预算拦截: 标记为已处理, 不展开; 有摘要则在第二循环应用。
+                # 预算拦截: 标记为已处理, 仅复用同入口最近摘要，禁止回落读取跨入口历史缓存。
                 self.frame.content_already_analyzed[new_call_site] = True
+                cached = self.entry_last_summary.get(each_callee_id) if self.entry_last_summary is not None else None
+                if cached is not None:
+                    parameters = self.prepare_parameters(each_callee_id)
+                    self.map_arguments(args, parameters, [], new_call_site)
+                    reused_summaries[new_call_site] = cached
                 continue
+
             self.frame.context_analyze_counter[each_callee_id] = self.frame.context_analyze_counter.get(each_callee_id, 0) + 1
             self.frame.context_analyze_counter[("__total__",)] = total_analyzed + 1
 
@@ -183,7 +228,12 @@ class GlobalStmtStates(StmtStates):
                 new_path = self.frame.call_path.add_callsite(new_call_site)
                 self.path_manager.add_path(new_path)
             # prepare callee summary instance and compact space
-            callee_summary = self.loader.get_method_summary_instance(new_call_site.hash())
+            callee_summary = reused_summaries.get(new_call_site)
+            if callee_summary is None:
+                if self.entry_summary_instances is not None:
+                    callee_summary = self.entry_summary_instances.get(new_call_site.hash())
+                else:
+                    callee_summary = self.loader.get_method_summary_instance(new_call_site.hash())
             if callee_summary:
                 callee_summary = callee_summary.copy()
                 self.apply_callee_semantic_summary(

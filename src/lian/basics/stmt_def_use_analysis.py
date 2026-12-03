@@ -5,6 +5,28 @@ import pdb
 import pprint
 import traceback
 from datetime import datetime
+
+
+_GIR_LITERAL_CACHE = {}
+_GIR_LITERAL_CACHE_LIMIT = 4096
+
+
+def _eval_gir_literal(raw):
+    if raw == "[]":
+        return []
+    if raw == "{}":
+        return {}
+    cached = _GIR_LITERAL_CACHE.get(raw)
+    if cached is not None:
+        kind, payload = cached
+        return list(payload) if kind is list else dict(payload)
+    val = ast.literal_eval(raw)
+    if len(_GIR_LITERAL_CACHE) < _GIR_LITERAL_CACHE_LIMIT:
+        if isinstance(val, list):
+            _GIR_LITERAL_CACHE[raw] = (list, tuple(val))
+        elif isinstance(val, dict):
+            _GIR_LITERAL_CACHE[raw] = (dict, tuple(val.items()))
+    return val
 from lian.util import util
 from lian.config import config
 from lian.config import type_table
@@ -453,7 +475,7 @@ class StmtDefUseAnalysis:
         # 1. 解析参数列表
         args_list = []
         if not util.isna(stmt.positional_args):
-            args_list = ast.literal_eval(stmt.positional_args)
+            args_list = _eval_gir_literal(stmt.positional_args)
         elif not util.isna(stmt.packed_positional_args):
             args_list = [stmt.packed_positional_args]
 
@@ -462,7 +484,7 @@ class StmtDefUseAnalysis:
         if not util.isna(stmt.packed_named_args):
             args_list.append(stmt.packed_named_args)
         elif not util.isna(stmt.named_args):
-            args_dict = ast.literal_eval(stmt.named_args)
+            args_dict = _eval_gir_literal(stmt.named_args)
             for key in sorted(args_dict.keys()):
                 args_list.append(args_dict[key])
 

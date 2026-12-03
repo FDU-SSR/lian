@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import json
 import os
 
 from lian.config import config, schema
@@ -12,7 +13,7 @@ from lian.common_structs import (
     SymbolNodeInImportGraph,
     UnitSymbolDeclSummary,
 )
-from lian.util.loader.base import GeneralLoader, OneToManyMapLoader, UnitLevelLoader
+from lian.util.loader.base import GeneralLoader, OneToManyMapLoader, UnitLevelLoader, _iter_loader_columns
 
 
 class ModuleSymbolsLoader:
@@ -219,17 +220,20 @@ class ScopeHierarchyLoader(UnitLevelLoader):
 
 
 class UnitIDToExportSymbolsLoader(UnitLevelLoader):
+    supports_active_unflatten = True
+
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         unit_export_symbol = {}
-        for row in item_df:
+        cols = ("scope_id", "symbol_type", "symbol_id", "symbol_name", "unit_id")
+        for scope_id, symbol_type, symbol_id, symbol_name, unit_id in _iter_loader_columns(item_df, cols):
             node = SymbolNodeInImportGraph(
-                scope_id=row.scope_id,
-                symbol_type=row.symbol_type,
-                symbol_id=row.symbol_id,
-                symbol_name=row.symbol_name,
-                unit_id=row.unit_id,
+                scope_id=scope_id,
+                symbol_type=symbol_type,
+                symbol_id=symbol_id,
+                symbol_name=symbol_name,
+                unit_id=unit_id,
             )
-            unit_export_symbol[row.symbol_name] = node
+            unit_export_symbol[symbol_name] = node
         return unit_export_symbol
 
 
@@ -237,29 +241,46 @@ class ClassIDToMethodInfoLoader(UnitLevelLoader):
     pass
 
 
-class ClassIDToMembersLoader(UnitLevelLoader):
+class ClassIDToMembersLoader(GeneralLoader):
+    supports_active_unflatten = True
+
+    def query_flattened_item_when_loading(self, class_id, bundle_data):
+        return bundle_data.query_index_column_value("class_id", class_id)
+
     def save_all(self, class_id_to_members:dict):
         for class_id in class_id_to_members:
             self.save(class_id, class_id_to_members[class_id])
 
     def flatten_item_when_saving(self, class_id, item_content):
         results = []
-        for field_name in item_content:
+        for field_name, val in item_content.items():
+            encoded = json.dumps(
+                val,
+                default=lambda x: list(x) if isinstance(x, (set, frozenset)) else (
+                    x.item() if hasattr(x, "item") else str(x)
+                ),
+            )
             results.append({
                 "class_id": class_id,
                 "field_name": field_name,
-                "field_states": list(item_content[field_name])
+                "field_states": encoded,
             })
         return results
 
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         field_name_to_states = {}
-        for row in item_df:
-            field_name_to_states[row.field_name] = set(row.field_states)
+        for field_name, field_states in _iter_loader_columns(item_df, ("field_name", "field_states")):
+            if isinstance(field_states, str):
+                decoded = json.loads(field_states)
+                field_name_to_states[field_name] = decoded if isinstance(decoded, dict) else set(decoded)
+            else:
+                field_name_to_states[field_name] = set(field_states)
         return field_name_to_states
 
 
 class SymbolNameToScopeIDsLoader(GeneralLoader):
+    supports_active_unflatten = True
+
     def query_flattened_item_when_loading(self, unit_id, bundle_data):
         flattened_item = bundle_data.query_index_column_value("unit_id", unit_id)
         return flattened_item
@@ -276,12 +297,14 @@ class SymbolNameToScopeIDsLoader(GeneralLoader):
 
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         symbol_name_to_scope_ids = {}
-        for row in item_df:
-            symbol_name_to_scope_ids[row.symbol_name] = set(row.scope_ids)
+        for symbol_name, scope_ids in _iter_loader_columns(item_df, ("symbol_name", "scope_ids")):
+            symbol_name_to_scope_ids[symbol_name] = set(scope_ids)
         return symbol_name_to_scope_ids
 
 
 class ScopeIDToSymbolInfoLoader(GeneralLoader):
+    supports_active_unflatten = True
+
     def query_flattened_item_when_loading(self, unit_id, bundle_data):
         flattened_item = bundle_data.query_index_column_value("unit_id", unit_id)
         return flattened_item
@@ -307,15 +330,15 @@ class ScopeIDToSymbolInfoLoader(GeneralLoader):
 
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         scope_id_to_symbol_info = {}
-        for row in item_df:
-            results = {}
-            for index, name in enumerate(row.symbol_names):
-                results[name] = row.symbol_stmt_ids[index]
-            scope_id_to_symbol_info[row.scope_id] = results
+        cols = ("scope_id", "symbol_names", "symbol_stmt_ids")
+        for scope_id, symbol_names, symbol_stmt_ids in _iter_loader_columns(item_df, cols):
+            scope_id_to_symbol_info[scope_id] = dict(zip(symbol_names, symbol_stmt_ids))
         return scope_id_to_symbol_info
 
 
 class ScopeIDToAvailableScopeIDsLoader(GeneralLoader):
+    supports_active_unflatten = True
+
     def query_flattened_item_when_loading(self, unit_id, bundle_data):
         flattened_item = bundle_data.query_index_column_value("unit_id", unit_id)
         return flattened_item
@@ -332,8 +355,8 @@ class ScopeIDToAvailableScopeIDsLoader(GeneralLoader):
 
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         scope_id_to_available_scope_ids = {}
-        for row in item_df:
-            scope_id_to_available_scope_ids[row.scope_id] = set(row.available_scope_ids)
+        for scope_id, available_scope_ids in _iter_loader_columns(item_df, ("scope_id", "available_scope_ids")):
+            scope_id_to_available_scope_ids[scope_id] = set(available_scope_ids)
         return scope_id_to_available_scope_ids
 
 
@@ -396,6 +419,8 @@ class StmtIDToScopeIDLoader:
 
 
 class SymbolNameToDeclIDsLoader(GeneralLoader):
+    supports_active_unflatten = True
+
     def query_flattened_item_when_loading(self, unit_id, bundle_data):
         flattened_item = bundle_data.query_index_column_value("unit_id", unit_id)
         return flattened_item
@@ -412,8 +437,8 @@ class SymbolNameToDeclIDsLoader(GeneralLoader):
 
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         symbol_name_to_scope_ids = {}
-        for row in item_df:
-            symbol_name_to_scope_ids[row.symbol_name] = set(row.decl_ids)
+        for symbol_name, decl_ids in _iter_loader_columns(item_df, ("symbol_name", "decl_ids")):
+            symbol_name_to_scope_ids[symbol_name] = set(decl_ids)
         return symbol_name_to_scope_ids
 
 

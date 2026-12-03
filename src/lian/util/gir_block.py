@@ -1,6 +1,7 @@
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from lian.util import util
+from lian.util.data_model import Row
 
 @dataclass(frozen=True)
 class _BlockFrame:
@@ -92,10 +93,23 @@ class GIRBlockViewer:
         
         index = -1
         block_stack = []
+        last_schema = None
+        stmt_id_pos = -1
+        op_pos = -1
 
         for stmt in unit_gir:
-            stmt_id = stmt.stmt_id
-            op = stmt.operation
+            if type(stmt) is Row:
+                schema = stmt._schema
+                if schema is not last_schema:
+                    last_schema = schema
+                    stmt_id_pos = schema.get("stmt_id", -1)
+                    op_pos = schema.get("operation", -1)
+                raw = stmt._row
+                stmt_id = raw[stmt_id_pos] if stmt_id_pos != -1 else None
+                op = raw[op_pos] if op_pos != -1 else None
+            else:
+                stmt_id = stmt.stmt_id
+                op = stmt.operation
 
             # --------------------------
             # duplicate 检测（允许 block_start/block_end 成对）

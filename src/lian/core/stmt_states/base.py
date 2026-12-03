@@ -219,7 +219,70 @@ class StmtStatesBase:
                 return -1
         return best_idx
 
-    def _dedup_state_indexes_by_state_id(self, state_indexes, stmt_id, stmt, status: StmtStatus, memo=None):
+    def widen_state_indexes(
+        self, state_indexes, limit: int, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None
+    ):
+        """Semantically widen oversized state sets by scalar value while preserving field/array refs."""
+        if not state_indexes:
+            return set()
+        if limit <= 0 or len(state_indexes) <= limit:
+            if any(isinstance(x, np.integer) for x in state_indexes):
+                return {int(x) if isinstance(x, np.integer) else x for x in state_indexes}
+            return state_indexes
+
+        space = self.frame.symbol_state_space
+        space_len = len(space)
+        passthrough = set()
+        groups = {}
+        for raw_idx in state_indexes:
+            if isinstance(raw_idx, (int, np.integer)):
+                idx = int(raw_idx)
+                state = space[idx] if 0 <= idx < space_len else None
+            else:
+                idx = raw_idx
+                state = None
+            if not isinstance(state, State) or state.data_type in (
+                LIAN_INTERNAL.METHOD_DECL, LIAN_INTERNAL.CLASS_DECL
+            ):
+                passthrough.add(idx)
+                continue
+            val = state.value
+            try:
+                hash(val)
+                val_key = val
+            except TypeError:
+                val_key = repr(val)
+            gkey = (state.state_type, state.data_type, val_key)
+            grp = groups.get(gkey)
+            if grp is None:
+                groups[gkey] = [idx]
+            else:
+                grp.append(idx)
+
+        fused = set()
+        if memo is None:
+            memo = {}
+        for grp in groups.values():
+            if len(grp) == 1:
+                fused.add(grp[0])
+            else:
+                fused.update(
+                    self.fuse_states_to_one_state(
+                        set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist
+                    )
+                )
+
+        if len(passthrough) + len(fused) > limit and len(fused) > 1:
+            fused = self.fuse_states_to_one_state(
+                fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist
+            )
+
+        if len(passthrough) > limit:
+            passthrough = space.cap_state_indexes(passthrough, limit)
+
+        return passthrough | fused
+
+    def _dedup_state_indexes_by_state_id(self, state_indexes, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None):
         if not state_indexes:
             return set()
         space = self.frame.symbol_state_space
@@ -246,7 +309,9 @@ class StmtStatesBase:
                 result.add(idx)
 
         if not has_dup:
-            return space.cap_state_indexes(state_indexes, config.MAX_FIELD_STATES)
+            return self.widen_state_indexes(
+                state_indexes, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist
+            )
 
         if memo is None:
             memo = {}
@@ -256,9 +321,11 @@ class StmtStatesBase:
             elif sid not in memo and (subsuming := self._find_subsuming_state_index(grp)) != -1:
                 result.add(subsuming)
             else:
-                result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo))
+                result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist))
 
-        return space.cap_state_indexes(result, config.MAX_FIELD_STATES)
+        return self.widen_state_indexes(
+            result, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist
+        )
 
     def make_state_tangping(self, new_state):
         new_state.tangping_flag = True

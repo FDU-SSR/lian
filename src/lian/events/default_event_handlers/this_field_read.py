@@ -123,6 +123,58 @@ def resolve_this_field_method(data: EventData):
     return app_return
 
 
+def _rebuild_state_from_snapshot(snap, frame: ComputeFrame, state_analysis: StmtStates, status, stmt_id, rebuilt_by_snap):
+    if not isinstance(snap, dict):
+        return None
+    snap_id = id(snap)
+    if snap_id in rebuilt_by_snap:
+        return rebuilt_by_snap[snap_id]
+
+    access_path = [
+        AccessPoint(kind=k, key=key, state_id=sid)
+        for k, key, sid in snap.get("access_path", ())
+    ]
+    state_index = state_analysis.create_state_and_add_space(
+        status=status,
+        stmt_id=stmt_id,
+        source_symbol_id=snap.get("source_symbol_id", -1),
+        source_state_id=snap.get("source_state_id", -1),
+        value=snap.get("value", ""),
+        data_type=snap.get("data_type", ""),
+        state_type=snap.get("state_type", STATE_TYPE_KIND.REGULAR),
+        access_path=access_path,
+    )
+    state_analysis.update_access_path_state_id(state_index)
+    rebuilt_by_snap[snap_id] = state_index
+    if status is not None and hasattr(status, "defined_states"):
+        status.defined_states.add(state_index)
+
+    rebuilt_state = frame.symbol_state_space[state_index]
+    if isinstance(rebuilt_state, State):
+        dt_ids = snap.get("data_type_ids")
+        if dt_ids:
+            rebuilt_state.data_type_ids = frozenset(dt_ids)
+        rebuilt_state.tangping_flag = bool(snap.get("tangping_flag", False))
+        for fname, child_snaps in snap.get("fields", {}).items():
+            rebuilt_children = set()
+            for child_snap in child_snaps:
+                child_idx = _rebuild_state_from_snapshot(
+                    child_snap, frame, state_analysis, status, stmt_id, rebuilt_by_snap
+                )
+                if child_idx is not None:
+                    rebuilt_children.add(child_idx)
+            if rebuilt_children:
+                rebuilt_state.fields[fname] = rebuilt_children
+        for elem_snap in snap.get("tangping_elements", ()):
+            elem_idx = _rebuild_state_from_snapshot(
+                elem_snap, frame, state_analysis, status, stmt_id, rebuilt_by_snap
+            )
+            if elem_idx is not None:
+                rebuilt_state.tangping_elements.add(elem_idx)
+
+    return state_index
+
+
 def read_from_this_class(data: EventData):
     in_data = data.in_data
     frame: ComputeFrame = in_data.frame
@@ -145,18 +197,35 @@ def read_from_this_class(data: EventData):
         return app_return
 
     result = set()
+    space = frame.symbol_state_space
+    entry_members = getattr(space, "_this_class_members", None)
     class_id = loader.convert_method_id_to_class_id(frame.method_id)
     class_members = loader.convert_class_id_to_members(class_id)
+    rebuilt_by_snap = {}
     for each_field_state_index in field_states:
-        each_field_state = frame.symbol_state_space[each_field_state_index]
+        each_field_state = space[each_field_state_index]
         if not isinstance(each_field_state, State):
             continue
         field_name = str(each_field_state.value)
         if len(field_name) == 0 or each_field_state.state_type == STATE_TYPE_KIND.ANYTHING:
             continue
+        if entry_members is not None and (class_id, field_name) in entry_members:
+            result.update(entry_members[(class_id, field_name)])
+            continue
         if field_name in class_members:
-            index_set = class_members.get(field_name, set())
-            result.update(index_set)
+            stored = class_members.get(field_name)
+            if isinstance(stored, dict) and "__snapshots__" in stored:
+                for snap in stored["__snapshots__"]:
+                    rebuilt_idx = _rebuild_state_from_snapshot(
+                        snap, frame, state_analysis, status, stmt_id, rebuilt_by_snap
+                    )
+                    if rebuilt_idx is not None:
+                        result.add(rebuilt_idx)
+            elif isinstance(stored, (set, list, tuple)):
+                space_len = len(space)
+                for idx in stored:
+                    if isinstance(idx, int) and 0 <= idx < space_len and isinstance(space[idx], State):
+                        result.add(idx)
 
     if not util.is_empty(result):
         defined_symbol.states.update(result)

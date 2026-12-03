@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import re
 import numpy
 
 from lian.config import config
@@ -16,6 +17,80 @@ from lian.common_structs.graph import BasicElement, BasicSpace
 
 global_state_id = config.START_INDEX
 _EMPTY_FROZENSET = frozenset()
+_JSON_ESCAPE_RE = re.compile(r'[^\x20-\x21\x23-\x5b\x5d-\x7e]')
+
+
+def _is_int_like(v):
+    return type(v) is int or (isinstance(v, numpy.integer) and not isinstance(v, bool))
+
+
+def _encode_json_str(s: str) -> str:
+    if not s:
+        return '""'
+    if _JSON_ESCAPE_RE.search(s) is None:
+        return f'"{s}"'
+    return json.dumps(s)
+
+
+def _dump_int_list(items):
+    if not items:
+        return "[]"
+    parts = []
+    for x in items:
+        if _is_int_like(x):
+            parts.append(str(int(x)))
+        else:
+            return None
+    return "[" + ", ".join(parts) + "]"
+
+
+def _dump_fields(fields):
+    parts = []
+    for k, v in fields.items():
+        if type(k) is str:
+            k_json = _encode_json_str(k)
+        elif _is_int_like(k):
+            k_json = f'"{int(k)}"'
+        else:
+            return None
+        if isinstance(v, (set, list, tuple)):
+            v_json = _dump_int_list(v)
+        elif _is_int_like(v):
+            v_json = str(int(v))
+        else:
+            return None
+        if v_json is None:
+            return None
+        parts.append(f"{k_json}: {v_json}")
+    return "{" + ", ".join(parts) + "}"
+
+
+def _dump_array(arr):
+    parts = []
+    for slot in arr:
+        if not isinstance(slot, (set, list, tuple)):
+            return None
+        s_json = _dump_int_list(slot)
+        if s_json is None:
+            return None
+        parts.append(s_json)
+    return "[" + ", ".join(parts) + "]"
+
+
+def _dump_access_path(ap_list):
+    parts = []
+    for ap in ap_list:
+        if type(ap) is not AccessPoint or not _is_int_like(ap.kind) or not _is_int_like(ap.state_id):
+            return None
+        k = ap.key
+        if type(k) is str:
+            k_json = _encode_json_str(k)
+        elif _is_int_like(k):
+            k_json = str(int(k))
+        else:
+            return None
+        parts.append(f'{{"kind": {int(ap.kind)}, "key": {k_json}, "state_id": {int(ap.state_id)}}}')
+    return "[" + ", ".join(parts) + "]"
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class AccessPoint:
@@ -179,6 +254,34 @@ class State(BasicElement):
         if self.fields:
             self._adjust_fields()
 
+        tangping_str = "[]"
+        if self.tangping_elements:
+            fast = _dump_int_list(self.tangping_elements)
+            tangping_str = fast if fast is not None else json.dumps(
+                [x.item() if hasattr(x, "item") else x for x in self.tangping_elements]
+            )
+
+        fields_str = "{}"
+        if self.fields:
+            fast = _dump_fields(self.fields)
+            fields_str = fast if fast is not None else json.dumps(
+                self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)
+            )
+
+        array_str = "[]"
+        if self.array:
+            fast = _dump_array(self.array)
+            array_str = fast if fast is not None else json.dumps(
+                self.array, default=lambda x: x.item() if hasattr(x, "item") else list(x)
+            )
+
+        ap_str = "[]"
+        if self.access_path:
+            fast = _dump_access_path(self.access_path)
+            ap_str = fast if fast is not None else json.dumps(
+                self.access_path, default=lambda x: x.to_dict()
+            )
+
         result = {
             "index"                 : counter,
             "symbol_or_state"       : self.symbol_or_state,
@@ -191,14 +294,14 @@ class State(BasicElement):
 
             "state_type"            : self.state_type,
             "data_type"             : self.data_type,
-            "value"                 : str(self.value), 
+            "value"                 : str(self.value),
             "tangping_flag"         : self.tangping_flag,
-            "tangping_elements"     : "[]" if not self.tangping_elements else json.dumps([x.item() if hasattr(x, "item") else x for x in self.tangping_elements]),
-            "fields"                : "{}" if not self.fields else json.dumps(self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
-            "array"                 : "[]" if not self.array else json.dumps(self.array, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
+            "tangping_elements"     : tangping_str,
+            "fields"                : fields_str,
+            "array"                 : array_str,
             "source_symbol_id"      : self.source_symbol_id,
             "source_state_id"       : self.source_state_id,
-            "access_path"           : "[]" if not self.access_path else json.dumps(self.access_path, default=lambda x: x.to_dict()),
+            "access_path"           : ap_str,
             # "unique_id"              : self.unique_id,
             # "analysis_round_number"  : self.analysis_round_number,
             # "analysis_phase_id"      : self.analysis_phase_id,

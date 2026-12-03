@@ -143,14 +143,17 @@ class Parser(common_parser.Parser):
 
         ret = self.read_node_text(node)
         if replacement:
-            for r in replacement:
-                (expr, value) = r
-                ret = ret.replace(self.read_node_text(expr), value)
+            for expr, value in replacement:
+                if expr is None or value is None:
+                    continue
+                ret = ret.replace(self.read_node_text(expr), str(value))
 
         ret = self.handle_hex_string(ret)
         return self.handle_hex_string(ret)
 
     def string_substitution(self, node: Node, statements: list, replacement: list):
+        if not node.named_children:
+            return ""
         expr = node.named_children[0]
         shadow_expr = self.parse(expr, statements)
         replacement.append((node, shadow_expr))
@@ -232,8 +235,6 @@ class Parser(common_parser.Parser):
         if left.type == "array_pattern":
             index = 0
             for p in left.named_children:
-                if index > config.MAX_INDEX:
-                    break
                 if self.is_comment(p):
                     continue
 
@@ -246,10 +247,7 @@ class Parser(common_parser.Parser):
 
         # 对象解构
         if left.type == "object_pattern":
-            index = 0
             for p in left.named_children:
-                if index > config.MAX_INDEX:
-                    break
                 if self.is_comment(p):
                     continue
 
@@ -265,7 +263,6 @@ class Parser(common_parser.Parser):
                     shadow_right_child = self.parse(right_child, statements)
 
                     self.append_stmts(statements, node, {"field_read": {"target": shadow_right_child, "receiver_object": shadow_right, "field": shadow_left_child}})
-                index += 1
             return shadow_right
 
         shadow_left = self.read_node_text(left)
@@ -515,14 +512,10 @@ class Parser(common_parser.Parser):
     def parse_sequence_expression(self, node: Node, statements: list):
         sub_expressions = node.named_children
         last = ""
-        index = 0
         for sub_expression in sub_expressions:
-            if index > config.MAX_INDEX:
-                break
             if self.is_comment(sub_expression):
                 continue
             last = self.parse(sub_expression, statements)
-            index += 1
         return last
 
     def await_expression(self, node: Node, statements: list):
@@ -629,12 +622,17 @@ class Parser(common_parser.Parser):
         obj_children = node.named_children
         tmp_var = self.tmp_variable()
         self.append_stmts(statements, node, {"new_array": {"target": tmp_var, "data_type": "object"}})
-        for i in range(len(obj_children)):
-            if i > config.MAX_INDEX:
-                break
-            if self.is_comment(obj_children[i]):
+        emitted_count = 0
+        for i, child in enumerate(obj_children):
+            if self.is_comment(child):
                 continue
-            res = self.parse(obj_children[i], statements)
+            if (
+                emitted_count >= config.MAX_STATE_FIELDS
+                and self.is_pure_literal_initializer_node(child)
+            ):
+                continue
+            emitted_count += 1
+            res = self.parse(child, statements)
             self.append_stmts(statements, node, {"array_write": {"array": tmp_var, "index": str(i), "source": res}})
         return tmp_var
 
@@ -748,8 +746,6 @@ class Parser(common_parser.Parser):
             elif name.type == "array_pattern":  # 数组解构
                 index = 0
                 for p in name.named_children:
-                    if index > config.MAX_INDEX:
-                        break
                     if self.is_comment(p):
                         continue
 
@@ -763,10 +759,7 @@ class Parser(common_parser.Parser):
                         self.append_stmts(statements, node, {"array_read": {"target": pattern, "array": shadow_value, "index": str(index)}})
                     index += 1
             elif name.type == "object_pattern": # 对象解构
-                index = 0
                 for p in name.named_children:
-                    if index > config.MAX_INDEX:
-                        break
                     if self.is_comment(p):
                         continue
 
@@ -794,7 +787,6 @@ class Parser(common_parser.Parser):
 
                         if has_init:
                             self.append_stmts(statements, node, {"field_read": {"target": shadow_right_child, "receiver_object": shadow_value, "field": shadow_left_child}})
-                    index += 1
         return return_vals
 
     CLASS_TYPE_MAP = {
@@ -1190,8 +1182,6 @@ class Parser(common_parser.Parser):
             shadow_name = self.tmp_variable()
             index = 0
             for p in left.named_children:
-                if index > config.MAX_INDEX:
-                    break
                 if self.is_comment(p):
                     continue
 
@@ -1395,7 +1385,7 @@ class Parser(common_parser.Parser):
             self.export_clause(child, statements, export_stmt)
 
         child = self.find_child_by_type(node,"namespace_export")
-        if child:
+        if child and len(child.children) > 2:
             export_stmt["name"] = "*"
             als = self.read_node_text(child.children[2])
             export_stmt["alias"] = als
@@ -1404,13 +1394,13 @@ class Parser(common_parser.Parser):
             if self.read_node_text(node.children[1]) == "*":
                 export_stmt["name"] = "*"
 
-            elif self.read_node_text(node.children[1]) == "=":
+            elif self.read_node_text(node.children[1]) == "=" and len(node.children) > 2:
                 name = self.read_node_text(node.children[2])
                 export_stmt["name"] = name
 
         if len(node.children) > 2:
             als = self.read_node_text(node.children[2])
-            if als == "namespace":
+            if als == "namespace" and len(node.children) > 3:
                 name = self.read_node_text(node.children[3])
                 export_stmt["name"] = name
                 export_stmt["alias"] = als

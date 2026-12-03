@@ -11,6 +11,16 @@ from lian.common_structs import (
 )
 from lian.config.constants import LIAN_INTERNAL
 
+
+def _parse_method_id(value):
+    if isinstance(value, bool) or value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def js_call(data: EventData):
     in_data = data.in_data
     stmt_id = in_data.stmt_id
@@ -47,8 +57,9 @@ def js_call(data: EventData):
             continue
 
         if state_analysis.is_state_a_method_decl(each_state):
-            if each_state.value:
-                callee_method_ids.add(int(each_state.value))
+            method_id = _parse_method_id(each_state.value)
+            if method_id is not None:
+                callee_method_ids.add(method_id)
 
     return state_analysis.compute_target_method_states(
         stmt_id, stmt, status, in_states, callee_method_ids, defined_symbol, args, this_states
@@ -115,7 +126,9 @@ def js_then(data: EventData):
         for arg in arg_set:
             arg_state = frame.symbol_state_space[arg.index_in_space]
             if hasattr(arg_state, 'data_type') and arg_state.data_type == LIAN_INTERNAL.METHOD_DECL:
-                real_method_ids.add(arg_state.value)
+                method_id = _parse_method_id(arg_state.value)
+                if method_id is not None:
+                    real_method_ids.add(method_id)
 
     data.out_data = state_analysis.compute_target_method_states(
         stmt_id, stmt, status, in_states, real_method_ids, defined_symbol, real_args, this_states

@@ -625,12 +625,13 @@ class Parser(common_parser.Parser):
                 self._emit_use_clause(sub, prefix_parts, attrs, statements)
             return
         if ctype == "use_wildcard":
-            _, parts, _, _ = self._resolve_scoped_path(clause_node, statements)
-            src_parts = prefix_parts + [p for p in parts if p != "*"]
+            parts = []
+            if clause_node.named_children:
+                _, parts, _, _ = self._resolve_scoped_path(clause_node.named_children[0], statements)
+            src_parts = prefix_parts + [p for p in parts if p and p != "*"]
             if src_parts:
                 self.append_stmts(statements, clause_node, {"from_import_stmt": {"attrs": attrs, "source": ".".join(src_parts), "name": "*"}})
-            else:
-                self.append_stmts(statements, clause_node, {"import_stmt": {"attrs": attrs, "name": "*"}})
+            return
 
     def use_declaration(self, node: Node, statements: list):
         attrs = self._collect_attrs(node)

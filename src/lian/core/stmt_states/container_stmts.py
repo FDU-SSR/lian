@@ -224,10 +224,7 @@ class ContainerStmtsMixin:
                 array_state = self.frame.symbol_state_space[each_array_state_index]
                 if not isinstance(array_state, State):
                     continue
-                if array_state.tangping_flag and (
-                    source_states.issubset(array_state.tangping_elements)
-                    or len(array_state.tangping_elements) >= config.MAX_TANGPING_ELEMENTS
-                ):
+                if array_state.tangping_flag and source_states.issubset(array_state.tangping_elements):
                     defined_states.add(each_array_state_index)
                     continue
                 new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, each_array_state_index, stmt, array_override=array_state.array)
@@ -235,7 +232,9 @@ class ContainerStmtsMixin:
 
                 self.make_state_tangping(new_array_state)
                 new_array_state.tangping_elements.update(source_states)
-                new_array_state.tangping_elements = self._cap_tangping_elements(new_array_state.tangping_elements)
+                new_array_state.tangping_elements = self.widen_state_indexes(
+                    new_array_state.tangping_elements, config.MAX_TANGPING_ELEMENTS, stmt_id, stmt, status
+                )
                 defined_states.add(new_array_state_index)
         else:
             for array_state_index in array_states:
@@ -271,10 +270,7 @@ class ContainerStmtsMixin:
                             tangping_flag = True
 
                 if tangping_flag or self.is_non_regular_array_empty(array_state):
-                    if array_state.tangping_flag and (
-                        source_states.issubset(array_state.tangping_elements)
-                        or len(array_state.tangping_elements) >= config.MAX_TANGPING_ELEMENTS
-                    ):
+                    if array_state.tangping_flag and source_states.issubset(array_state.tangping_elements):
                         defined_states.add(array_state_index)
                         continue
                     new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, array_state_index, stmt, array_override=array_state.array)
@@ -282,7 +278,9 @@ class ContainerStmtsMixin:
 
                     self.make_state_tangping(new_array_state)
                     new_array_state.tangping_elements.update(source_states)
-                    new_array_state.tangping_elements = self._cap_tangping_elements(new_array_state.tangping_elements)
+                    new_array_state.tangping_elements = self.widen_state_indexes(
+                        new_array_state.tangping_elements, config.MAX_TANGPING_ELEMENTS, stmt_id, stmt, status
+                    )
                     for source_state in source_states:
                         self.sfg.add_edge(
                             self.make_state_sfg_node(new_array_state_index),
@@ -509,8 +507,8 @@ class ContainerStmtsMixin:
                 for each_field in each_source_state.fields:
                     util.add_to_dict_with_default_set(new_receiver_state.fields, each_field,
                                                       each_source_state.fields[each_field])
-                    new_receiver_state.fields[each_field] = self.frame.symbol_state_space.cap_state_indexes(
-                        new_receiver_state.fields[each_field], config.MAX_FIELD_STATES
+                    new_receiver_state.fields[each_field] = self.widen_state_indexes(
+                        new_receiver_state.fields[each_field], config.MAX_FIELD_STATES, stmt_id, stmt, status
                     )
                 defined_symbol.states.add(new_receiver_state_index)
 
@@ -1058,17 +1056,16 @@ class ContainerStmtsMixin:
     def field_write_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
 
         def tangping():
-            if receiver_state.tangping_flag and (
-                source_states.issubset(receiver_state.tangping_elements)
-                or len(receiver_state.tangping_elements) >= config.MAX_TANGPING_ELEMENTS
-            ):
+            if receiver_state.tangping_flag and source_states.issubset(receiver_state.tangping_elements):
                 defined_symbol_states.add(receiver_state_index)
                 return receiver_state
             new_receiver_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, receiver_state_index, stmt)
             new_receiver_state: State = self.frame.symbol_state_space[new_receiver_state_index]
             self.make_state_tangping(new_receiver_state)
             new_receiver_state.tangping_elements.update(source_states)
-            new_receiver_state.tangping_elements = self._cap_tangping_elements(new_receiver_state.tangping_elements)
+            new_receiver_state.tangping_elements = self.widen_state_indexes(
+                new_receiver_state.tangping_elements, config.MAX_TANGPING_ELEMENTS, stmt_id, stmt, status
+            )
             status.defined_states.discard(receiver_state_index)
             defined_symbol_states.discard(receiver_state_index)
             defined_symbol_states.add(new_receiver_state_index)
@@ -1140,8 +1137,8 @@ class ContainerStmtsMixin:
                         self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=each_field_state.value)
                     )
 
-                new_receiver_state.fields[field_key] = self.frame.symbol_state_space.cap_state_indexes(
-                    source_states, config.MAX_FIELD_STATES
+                new_receiver_state.fields[field_key] = self.widen_state_indexes(
+                    source_states, config.MAX_FIELD_STATES, stmt_id, stmt, status
                 )
                 defined_symbol_states.add(new_receiver_state_index)
 

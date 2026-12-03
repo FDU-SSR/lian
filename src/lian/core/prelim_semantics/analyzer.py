@@ -273,6 +273,14 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 fusion_state = frame.stmt_state_analysis.fuse_states_to_one_state(states_with_same_id, stmt_id, stmt, status)
                 each_symbol_in_states -= states_with_same_id
                 each_symbol_in_states |= fusion_state
+            if (
+                config.MAX_FIELD_STATES > 0
+                and len(each_symbol_in_states) > config.MAX_FIELD_STATES
+                and hasattr(frame.stmt_state_analysis, "widen_state_indexes")
+            ):
+                symbol_id_to_state_index[symbol_id] = frame.stmt_state_analysis.widen_state_indexes(
+                    each_symbol_in_states, config.MAX_FIELD_STATES, stmt_id, stmt, status
+                )
         return symbol_id_to_state_index
 
     def generate_external_symbol_states(self, frame: ComputeFrame, stmt_id, symbol_id, used_symbol, method_summary):

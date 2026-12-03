@@ -188,9 +188,10 @@ class Parser(common_parser.Parser):
         ret = self.read_node_text(node).replace('`', '"')
         if replacement:
             # 逐个进行替换，为了防止在字符串中的多个地方出现expr而发生误替换，因此将${expr}整体替换为${value}
-            for r in replacement:
-                (expr, value) = r
-                ret = ret.replace("${" + self.read_node_text(expr) + "}", "${" + value + "}")
+            for expr, value in replacement:
+                if expr is None or value is None:
+                    continue
+                ret = ret.replace("${" + self.read_node_text(expr) + "}", "${" + str(value) + "}")
 
         ret = self.handle_hex_string(ret)
         return self.escape_string(ret)
@@ -216,6 +217,8 @@ class Parser(common_parser.Parser):
                 return tmp_var
 
     def template_substitution(self, node: Node, statements: list, replacement: list):
+        if not node.named_children:
+            return ""
         expr = node.named_children[0]
         shadow_expr = self.parse(expr, statements)
         replacement.append((expr, shadow_expr))
@@ -1181,6 +1184,7 @@ class Parser(common_parser.Parser):
         export_source = self.find_child_by_field(node, "source")
 
         if export_source:   # 带有from字句
+            namespace_export = None
             source_str = self.parse(export_source, statements)
             if source_str is not None:
                 source_str = os.path.normpath(source_str)
@@ -1196,7 +1200,7 @@ class Parser(common_parser.Parser):
                         source_str = source_str[1:]
                 namespace_export = self.find_child_by_type(node, "namespace_export")
 
-            if namespace_export:
+            if namespace_export and namespace_export.named_children:
                 # 格式为：export * as ... from ...
                 alias = namespace_export.named_children[-1]    # 索引取-1可以将comment过滤掉
                 shadow_alias = self.parse(alias, statements)
