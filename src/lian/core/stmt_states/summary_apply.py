@@ -301,6 +301,8 @@ class SummaryApplyMixin:
             instance_state_indexes, stmt_id, stmt, status
         )
         old_to_new_arg_state = {}
+        old_to_latest_old_arg_state = {}
+        available_state_indexes_cache = {}
         this_symbols = callee_summary.this_symbols
         # 收集callee_summary中this_symbols的last_states，并应用到实际传入的instance_state中。
         for this_symbol_id in this_symbols:
@@ -316,6 +318,8 @@ class SummaryApplyMixin:
                 self.apply_parameter_summary_to_args_states(
                     stmt_id, stmt, status, last_state_indexes, instance_state_index_in_space,
                     old_to_new_arg_state, callee_id = callee_id, deferred_index_updates = deferred_index_updates,
+                    old_to_latest_old_arg_state = old_to_latest_old_arg_state,
+                    available_state_indexes_cache = available_state_indexes_cache,
                     callee_effects = callee_effects
                 )
 

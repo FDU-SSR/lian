@@ -3,7 +3,6 @@
 import dataclasses
 import heapq
 from collections import deque
-import matplotlib.pyplot as plt
 import networkx as nx
 import numpy
 
@@ -124,6 +123,7 @@ class BasicGraph:
         plt.show()
 
     def draw_graph(self):
+        import matplotlib.pyplot as plt
         plt.clf()
         pos = nx.circular_layout(self.graph)
         nx.draw(
@@ -134,6 +134,7 @@ class BasicGraph:
         nx.draw_networkx_edge_labels(self.graph, pos, edge_labels=edge_labels)
 
     def save_png(self, path):
+        import matplotlib.pyplot as plt
         self.draw_graph()
         plt.savefig(path)
 

@@ -202,7 +202,7 @@ class TypeGraphEdge:
     def __eq__(self, other) -> bool:
         if not isinstance(other, TypeGraphEdge):
             return False
-        return self.parent_name and self.name == other.name and self.parent_pos == other.parent_pos
+        return self.parent_name == other.parent_name and self.name == other.name and self.parent_pos == other.parent_pos
 
     def to_dict(self):
         return {

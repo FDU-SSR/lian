@@ -80,18 +80,22 @@ def remove_unnecessary_tmp_variables_in_list(stmts: list):
         "field_read", "asm_stmt", "mem_read", "type_cast_stmt", "new_object"
     }
     
-    # Traverse backwards so element deletion does not affect previous indices
+    # Traverse backwards; mark removed slots None and compact in a single pass.
+    removed = False
     for i in range(len(stmts) - 1, 0, -1):
-        curr_op, curr_content = extract_stmt_info(stmts[i])
-        if (curr_op != "assign_stmt" 
-            or not curr_content 
-            or curr_content.get("operand2") 
+        curr_item = stmts[i]
+        if curr_item is None:
+            continue
+        curr_op, curr_content = extract_stmt_info(curr_item)
+        if (curr_op != "assign_stmt"
+            or not curr_content
+            or curr_content.get("operand2")
             or curr_content.get("operator")):
             continue
-        
+
         final_target = curr_content.get("target")
         temp_var = curr_content.get("operand")
-        
+
         if (not temp_var or not temp_var.startswith(LIAN_INTERNAL.VARIABLE_DECL_PREF)):
             continue
 
@@ -100,23 +104,30 @@ def remove_unnecessary_tmp_variables_in_list(stmts: list):
         目前通过实验发现冗余赋值语句之间都是0条语句或者1条语句隔开的，为了避免存在更复杂的情况并考虑到性能，将回溯的步数设为3。
         """
         LOOKBACK_LIMIT = 3
-        search_limit = max(-1, i - 1 - LOOKBACK_LIMIT)
-        found_optimization = False
-        
-        for k in range(i - 1, search_limit, -1):
-            prev_op, prev_content = extract_stmt_info(stmts[k])
+        found_count = 0
+        for k in range(i - 1, -1, -1):
+            prev_item = stmts[k]
+            if prev_item is None:
+                continue
+            found_count += 1
+            if found_count > LOOKBACK_LIMIT:
+                break
+            prev_op, prev_content = extract_stmt_info(prev_item)
             if not prev_op:
-                break 
+                break
             if prev_op == "variable_decl":
                 continue
             prev_target = prev_content.get("target")
-            if (prev_target == temp_var 
+            if (prev_target == temp_var
                 and prev_op in CAN_OPTIMIZE_OPS):
                 prev_content["target"] = final_target
-                del stmts[i]
-                found_optimization = True
+                stmts[i] = None
+                removed = True
                 break
             break #Stop searching upon encountering non-definition and non-redundant statements, indicating data flow disruption.
+
+    if removed:
+        stmts[:] = [s for s in stmts if s is not None]
 
 
 def adjust_variable_decls(data: EventData):
@@ -208,8 +219,8 @@ def adjust_variable_decls(data: EventData):
                 stack.append(sub_frame)
 
     # Insert global variables
-    for stmt in global_stmts_to_insert:
-        out_data.insert(0, stmt)
+    if global_stmts_to_insert:
+        out_data[:0] = reversed(global_stmts_to_insert)
 
     data.out_data = out_data
     return er.EventHandlerReturnKind.SUCCESS
@@ -257,24 +268,19 @@ def process_variable_decl(frame: StackFrame, value: dict, index: int, is_python_
 def finalize_frame(frame: StackFrame, is_python_like: bool):
     """Cleanup function invoked after traversal of current level ends"""
     stmts = frame.stmts
-    
-    # 1. Execute deletion
-    for idx in sorted(frame.to_delete_indices, reverse=True):
-        if idx < len(stmts):
-            stmts.pop(idx)
 
-    # 2. Variable hoisting
+    delete_set = set(frame.to_delete_indices)
+    prefix = []
     if is_python_like:
-        # Python/ABC: Insert only when returning to a non-block state (function/class top level)
         if not frame.in_block and frame.hoist_collector:
-            for stmt in frame.hoist_collector:
-                stmts.insert(0, stmt)
+            prefix = list(reversed(frame.hoist_collector))
             frame.hoist_collector.clear()
-    else:
-        # Other: Insert after each layer (implementing per-block hoisting)
-        if frame.hoist_collector:
-            for stmt in frame.hoist_collector:
-                stmts.insert(0, stmt)
+    elif frame.hoist_collector:
+        prefix = list(reversed(frame.hoist_collector))
+
+    if delete_set or prefix:
+        kept = [stmt for idx, stmt in enumerate(stmts) if idx not in delete_set] if delete_set else stmts
+        stmts[:] = prefix + kept
     
     # 3. block  ends; perform let/const cleanup
     if not is_python_like and frame.in_block:

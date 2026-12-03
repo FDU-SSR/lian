@@ -17,7 +17,7 @@ class Parser(common_parser.Parser):
         self.current_func_path = ""
         self.module_literals_by_id = {}
         self.module_records_by_path = {}
-        self.ananymous_func_to_scope = {}
+        self.anonymous_func_to_scope = {}
         self.DECLARATION_HANDLER_MAP = {
             "function_declaration": self.function_declaration,
             # "variable_declaration"          : self.variable_declaration
@@ -306,7 +306,7 @@ class Parser(common_parser.Parser):
                 or self.is_anonymous_raw_name(raw_name)):
             name = self.get_or_create_anon_tmp_name(full_raw_name)
 
-        self.ananymous_func_to_scope[name] = self.current_func
+        self.anonymous_func_to_scope[name] = self.current_func
 
         self.original_name_to_tmp_name[raw_name] = name
         self.original_name_to_tmp_name[full_raw_name] = name

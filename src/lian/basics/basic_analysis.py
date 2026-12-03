@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from collections import deque
 import pprint
 import sys
 import traceback
@@ -82,8 +83,7 @@ class P1BasicSemanticAnalysis:
         self.loader.save_method_id_to_method_decl_format(method_id, method_format)
 
     def add_condition_prebody_stmt_ids(self, frame, stmt_ids):
-        for stmt_id in frame.unit_gir.get_all_stmt_ids():
-            stmt = frame.unit_gir.get_stmt_by_id(stmt_id)
+        for stmt in frame.unit_gir:
             condition_prebody_id = getattr(stmt, "condition_prebody", None)
             if util.is_empty(condition_prebody_id):
                 continue
@@ -102,9 +102,7 @@ class P1BasicSemanticAnalysis:
 
         parameter_decl_block = GIRBlockViewer(parameter_decls)
         method_body_block = GIRBlockViewer(method_body)
-
-        frame.unit_gir.append_other(parameter_decl_block)
-        frame.unit_gir.append_other(method_body_block)
+        frame.unit_gir = GIRBlockViewer.from_parts(parameter_decl_block, method_body_block)
 
         self.analyze_and_save_method_decl_format(method_id, method_decl_stmt, parameter_decl_block)
 
@@ -127,9 +125,10 @@ class P1BasicSemanticAnalysis:
             unit_symbol_decl_summary = self.unit_symbol_decl_summary
         )
 
-        for stmt_id in frame.unit_gir.get_all_stmt_ids(): 
+        for stmt in frame.unit_gir:
+            stmt_id = stmt.stmt_id
             if stmt_id in all_cfg_nodes:
-                frame.stmt_def_use_analysis.analyze_stmt(stmt_id, frame.unit_gir.get_stmt_by_id(stmt_id))
+                frame.stmt_def_use_analysis.analyze_stmt(stmt_id, stmt)
 
         self.loader.save_stmt_status_p1(method_id, frame.stmt_id_to_status)
         self.loader.save_symbol_state_space_p1(method_id, frame.symbol_state_space)
@@ -144,15 +143,15 @@ class P1BasicSemanticAnalysis:
             return set()
 
         results = set()
-        worklist = SimpleWorkList(node)
-        while len(worklist) != 0:
-            node = worklist.pop()
-            if node in results:
+        worklist = deque([node])
+        while worklist:
+            cur_node = worklist.popleft()
+            if cur_node in results:
                 continue
-            results.add(node)
-            for tmp_node in util.graph_predecessors(graph, node):
+            results.add(cur_node)
+            for tmp_node in util.graph_predecessors(graph, cur_node):
                 if tmp_node not in results:
-                    worklist.add(tmp_node)
+                    worklist.append(tmp_node)
         return results
 
     def group_methods_by_callee_types(self):
@@ -237,6 +236,7 @@ class P1BasicSemanticAnalysis:
             if not self.options.nomock:
                 self.extern_system.install_mock_code_file(unit_info, unit_scope)
 
+        self.entry_points.save_results()
         self.loader.export_scope_hierarchy()
         self.loader.export_entry_points()
 

@@ -15,6 +15,8 @@ class DataModel:
 
         self._need_refresh_rows = True
         self._rows = None
+        self._iter_rows = None
+        self._iter_indices = None
         self._column_indexer = {}
 
         if data is None:
@@ -29,6 +31,8 @@ class DataModel:
         elif isinstance(data, DataModel):
             self._data = data._data
             self._rows = data._rows
+            self._iter_rows = data._iter_rows
+            self._iter_indices = data._iter_indices
             self._column_indexer = data._column_indexer
 
         else:
@@ -51,6 +55,8 @@ class DataModel:
 
     def set_refresh_flag(self):
         self._need_refresh_rows = True
+        self._iter_rows = None
+        self._iter_indices = None
         if self._data is not None:
             self.refresh_schema()
 
@@ -64,13 +70,22 @@ class DataModel:
     def __getattr__(self, column_name):
         return self.access_column(column_name)
 
+    def _ensure_iter_rows(self):
+        if self._iter_rows is None:
+            self._iter_rows = self._data.to_numpy(dtype=object)
+
+    def _ensure_iter_cache(self):
+        self._ensure_iter_rows()
+        if self._iter_indices is None:
+            self._iter_indices = self._data.index.tolist()
+
     def __iter__(self):
         df = self._data
         if df is None or len(df) == 0:
             return
+        self._ensure_iter_cache()
         schema = self._schema
-        rows = df.to_numpy(dtype=object)
-        for index, row in zip(df.index.tolist(), rows):
+        for index, row in zip(self._iter_indices, self._iter_rows):
             yield Row(row, schema, index)
 
     def __len__(self):
@@ -246,38 +261,42 @@ class DataModel:
         row = self._rows[index]
         return Row(row, self._schema, index)
     
-    def query_index_column_value_indices(self, column_name, value) -> list:
+    def _get_index_column_positions(self, column_name, value):
         if util.isna(value):
             return []
-        
+
         if column_name not in self._schema:
             util.error_and_quit(f"Failed to find column \"{column_name}\"")
-        
+
         if column_name not in self._column_indexer:
             self._indexing_column(column_name)
 
-        return sorted(self._column_indexer[column_name].get(value, set()))
+        return self._column_indexer[column_name].get(value, [])
 
-    def query_index_column_value(self, column_name, value) -> "DataModel":  
-        index_list = self.query_index_column_value_indices(column_name, value)
+    def query_index_column_value_indices(self, column_name, value) -> list:
+        positions = self._get_index_column_positions(column_name, value)
+        return list(positions) if positions else []
+
+    def query_index_column_value(self, column_name, value) -> "DataModel":
+        index_list = self._get_index_column_positions(column_name, value)
         if len(index_list) == 0:
             if self._data is not None:
                 return DataModel(self._data.iloc[0:0].copy(), columns=self._schema)
             return DataModel([], columns=list(self._schema.keys()) if self._schema else None)
         df = self._data.iloc[index_list]
-        return DataModel(df, columns = self._schema) 
+        return DataModel(df, columns = self._schema)
 
     def query_index_column_value_first(self, column_name, value) -> "Row":
-        #self.refresh_rows()
-        index_list = self.query_index_column_value_indices(column_name, value)
+        index_list = self._get_index_column_positions(column_name, value)
         if len(index_list) == 0:
             return None
         pos = index_list[0]  # 这就是位置！
-        row_data = self._data.iloc[pos].values
-        return Row(row_data, self._schema, index_list[0])
+        self._ensure_iter_rows()
+        return Row(self._iter_rows[pos], self._schema, pos)
 
     def fillna(self, value):
         self._data.fillna(value, inplace = True)
+        self._iter_rows = None
 
     def reset_index(self, move_index_to_column = False, directly_modify_current_dataframe = True):
         new_data = self._data.reset_index(
@@ -286,6 +305,7 @@ class DataModel:
         )
         if not directly_modify_current_dataframe:
             self._data = new_data
+        self._iter_indices = None
         return self
 
     def _indexing_column(self, column_name, column_data = None):
@@ -302,19 +322,19 @@ class DataModel:
             if not util.isna(value)
         }
 
-    def search_block_start_end_indics(self, block_id):
+    def search_block_start_end_indices(self, block_id):
         if util.isna(block_id):
             return None
 
         if isinstance(block_id, str) and block_id.isdigit():
             block_id = int(block_id)
-        
-        indices = self.query_index_column_value_indices("stmt_id", block_id)
-        
-        return sorted(indices)
+
+        return list(self._get_index_column_positions("stmt_id", block_id))
+
+    search_block_start_end_indics = search_block_start_end_indices
 
     def read_block(self, block_id, reset_index = False):
-        block_start_end = self.search_block_start_end_indics(block_id)
+        block_start_end = self.search_block_start_end_indices(block_id)
         if block_start_end is None:
             return []
         if len(block_start_end) != 2:
@@ -327,7 +347,7 @@ class DataModel:
         return block
 
     def read_block_with_block_stmts(self, block_id, reset_index = False):
-        block_start_end = self.search_block_start_end_indics(block_id)
+        block_start_end = self.search_block_start_end_indices(block_id)
         if block_start_end is None:
             return []
         if len(block_start_end) < 2:
@@ -342,7 +362,7 @@ class DataModel:
         ids = [-1]
         for block_id in multi_block_ids:
             if not util.isna(block_id):
-                block_start_end = self.search_block_start_end_indics(block_id)
+                block_start_end = self.search_block_start_end_indices(block_id)
                 if block_start_end is not None:
                     ids.extend(block_start_end)
         return max(ids)

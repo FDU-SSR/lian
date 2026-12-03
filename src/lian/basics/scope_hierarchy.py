@@ -158,7 +158,7 @@ class UnitScopeHierarchyAnalysis:
                     parent_stmt_id = row.parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.VARIABLE_DECL,
                     name = util.read_stmt_field(row.name),
-                    attrs = util.read_stmt_field(row.alias)
+                    attrs = util.read_stmt_field(row.attrs)
                 )
                 self.scope_space.add(variable_decl_scope)
                 util.add_to_dict_with_default_set(
@@ -369,10 +369,6 @@ class UnitScopeHierarchyAnalysis:
                     item.scope_id = stmt_id
                     self.stmt_id_to_scope_id_cache[class_decl.stmt_id] = stmt_id
 
-                    util.add_to_dict_with_default_set(
-                        self.class_id_to_class_method_ids, stmt_id, class_decl.stmt_id
-                    )
-
 
         for stmt_id in self.method_stmt_ids:
             parameter_ids = set()
@@ -468,16 +464,19 @@ class UnitScopeHierarchyAnalysis:
         visited_set = set()
         for scope_id in scope_id_to_available_scope_ids:
             wl = SimpleWorkList().add(scope_id_to_available_scope_ids[scope_id])
+            seen = {scope_id}
             while len(wl) != 0:
                 tmp_id = wl.pop()
-                if tmp_id <= 0:
+                if tmp_id <= 0 or tmp_id in seen:
                     continue
+                seen.add(tmp_id)
                 if tmp_id in scope_id_to_available_scope_ids:
-                    scope_id_to_available_scope_ids[scope_id] |= scope_id_to_available_scope_ids[tmp_id]
-
-                    for _id in scope_id_to_available_scope_ids[tmp_id]:
-                        if _id not in visited_set:
-                            wl.add(_id)
+                    child_scopes = scope_id_to_available_scope_ids[tmp_id]
+                    scope_id_to_available_scope_ids[scope_id] |= child_scopes
+                    if tmp_id not in visited_set:
+                        for _id in child_scopes:
+                            if _id not in seen:
+                                wl.add(_id)
 
             visited_set.add(scope_id)
 

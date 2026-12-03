@@ -358,10 +358,10 @@ class LoaderQueryMixin:
 
     def _get_source_code_from_start_to_end(self, lines, start, end):
         """获取给定行数区间的source_code"""
-        start_line = int(start) if not util.isna(start) else 0
+        start_line = max(0, int(start)) if not util.isna(start) else 0
         end_line = int(end) + 1 if not util.isna(end) else -1
 
-        if start_line > 0 and end_line < len(lines):
+        if end_line >= 0 and end_line <= len(lines):
             stmt_source_code = lines[start_line: end_line]
         else:
             stmt_source_code = lines[start_line:]
@@ -519,8 +519,12 @@ class LoaderQueryMixin:
         module_symbol_table = self.get_module_symbol_table()
 
         for module_symbol in module_symbol_table:
-            if self.is_unit_id(module_symbol.unit_id) and module_symbol.unit_path.endwith(unit_name)  :
-                method_ids = method_ids | self.convert_unit_id_to_method_ids(module_symbol.unit_id)
+            if (
+                self.is_unit_id(module_symbol.module_id)
+                and util.is_available(module_symbol.unit_path)
+                and module_symbol.unit_path.endswith(unit_name)
+            ):
+                method_ids = method_ids | self.convert_unit_id_to_method_ids(module_symbol.module_id)
 
         return method_ids
 
@@ -583,7 +587,7 @@ class LoaderQueryMixin:
         if rule.unit_path:
             for module_symbol in module_symbol_table:
                 if module_symbol.original_path == rule.unit_path:
-                    unit_id = module_symbol.unit_id
+                    unit_id = module_symbol.module_id
                     method_ids = self.convert_unit_id_to_method_ids(unit_id)
         elif rule.unit_name:
             for module_symbol in module_symbol_table:
@@ -592,7 +596,7 @@ class LoaderQueryMixin:
                 if not os.path.isfile(module_symbol.original_path):
                     continue
                 if os.path.basename(module_symbol.original_path) == rule.unit_name:
-                    unit_id = module_symbol.unit_id
+                    unit_id = module_symbol.module_id
                     method_ids.update(self.convert_unit_id_to_method_ids(unit_id))
         for method_id in method_ids:
             method_stmt = self.get_stmt_gir(method_id)
@@ -618,6 +622,8 @@ class LoaderQueryMixin:
 
     def _is_stmt_source_or_sink(self, stmt, unit_path, rules):
         gir_str = readable_gir.get_gir_str(stmt)
+        if not gir_str:
+            return False
         for rule in rules:
             if rule.line_num:
                 if util.is_empty(stmt.start_row):

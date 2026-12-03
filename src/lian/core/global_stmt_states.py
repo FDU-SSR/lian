@@ -224,13 +224,14 @@ class GlobalStmtStates(StmtStates):
         return P2ResultFlag()
 
     def is_used_in_call_stmt(self, sfg_node):
-        children = list(self.sfg.graph.successors(sfg_node))
-        for child in children:
-            if (
-                child.node_type == SFG_NODE_KIND.STMT
-                and self.loader.get_stmt_gir(child.def_stmt_id).operation in ["call_stmt", "object_call_stmt"]
-            ):
-                return True
+        for child in self.sfg.graph.successors(sfg_node):
+            if child.node_type == SFG_NODE_KIND.STMT:
+                op = child.name
+                if not op:
+                    stmt = self.loader.get_stmt_gir(child.def_stmt_id)
+                    op = stmt.operation if stmt else ""
+                if op in ("call_stmt", "object_call_stmt"):
+                    return True
         return False
 
     def add_arg_to_param_edge(self, each_pair, status, parameter_name_symbol):

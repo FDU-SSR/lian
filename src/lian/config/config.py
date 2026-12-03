@@ -76,9 +76,12 @@ IMPLICIT_ROOT_SCOPES_CACHE_CAPACITY                          = 10
 IMPORT_GRAPH_NODE_CACHE_CAPACITY                             = 10
 
 GIR_CACHE_CAPACITY                                           = 1000
-METHOD_HEADER_CACHE_CAPABILITY                               = 1024
-METHOD_BODY_CACHE_CAPABILITY                                 = 256
-STMT_SCOPE_CACHE_CAPABILITY                                  = 1000
+METHOD_HEADER_CACHE_CAPACITY                                 = 1024
+METHOD_BODY_CACHE_CAPACITY                                   = 256
+STMT_SCOPE_CACHE_CAPACITY                                    = 1000
+METHOD_HEADER_CACHE_CAPABILITY                               = METHOD_HEADER_CACHE_CAPACITY
+METHOD_BODY_CACHE_CAPABILITY                                 = METHOD_BODY_CACHE_CAPACITY
+STMT_SCOPE_CACHE_CAPABILITY                                  = STMT_SCOPE_CACHE_CAPACITY
 MAX_STMT_CACHE_CAPACITY                                      = 1000
 
 UNSOLVED_SYMBOL_NAME                                         = "%%%%unsolved_symbols"

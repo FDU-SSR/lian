@@ -12,12 +12,27 @@ from lian.common_structs import (
 from lian.config.constants import LIAN_INTERNAL
 import lian.events.event_return as er
 
+_DISPATCH_CALL_NAMES = frozenset(
+    {"apply_async", "submit", "_call_with_config", "cls", "executor_class"}
+)
+
+
 def dispatch(data: EventData):
     in_data = data.in_data
+    app_return = er.config_event_unprocessed()
+    stmt = getattr(in_data, "stmt", None)
+    op = getattr(stmt, "operation", None)
+    if op == "object_call_stmt":
+        if getattr(stmt, "field", None) not in _DISPATCH_CALL_NAMES:
+            return er.config_continue_event_processing(app_return)
+    elif op == "call_stmt":
+        name = getattr(stmt, "name", None)
+        if name not in _DISPATCH_CALL_NAMES and not (isinstance(name, str) and name.startswith("%")):
+            return er.config_continue_event_processing(app_return)
+
     stmt_id = in_data.stmt_id
     state_analysis = in_data.state_analysis
     loader = state_analysis.loader
-    app_return = er.config_event_unprocessed()
     stmt_src_code = "\n".join(loader.get_stmt_source_code_with_comment(stmt_id))
     if "cls.executor.apply_async" in stmt_src_code:
         apply_async(data)

@@ -65,6 +65,8 @@ class BasicStmtsMixin:
         return P2ResultFlag()
 
     def control_flow_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
+        if not status.used_symbols:
+            return P2ResultFlag()
         condition_index = status.used_symbols[0]
         condition_states = self.read_used_states(condition_index, in_states)
 
@@ -408,7 +410,7 @@ class BasicStmtsMixin:
         if not isinstance(target_symbol, Symbol):
             return P2ResultFlag()
 
-        target_symbol.states = []
+        target_symbol.states = set()
         return P2ResultFlag()
 
     def global_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
@@ -837,18 +839,6 @@ class BasicStmtsMixin:
             if not isinstance(symbol_id_state, State):
                 continue
 
-            if symbol_id_state.value in self.frame.defined_symbols:
-                index = self.create_state_and_add_space(
-                    status,
-                    stmt_id,
-                    source_symbol_id=stmt_id,
-                    state_type=STATE_TYPE_KIND.UNSOLVED,
-                    parent_state=symbol_id_state,
-                    parent_state_index=symbol_id_index
-                )
-                target_states.add(index)
-                continue
-
             if symbol_id_state.state_type == STATE_TYPE_KIND.ANYTHING:
                 index = self.create_state_and_add_space(
                     status,
@@ -868,7 +858,7 @@ class BasicStmtsMixin:
                 continue
 
             symbol_id = symbol_id_state.value
-            if symbol_id not in self.frame.defined_symbols:
+            if not isinstance(symbol_id, int) or symbol_id not in self.frame.defined_symbols:
                 index = self.create_state_and_add_space(
                     status,
                     stmt_id,

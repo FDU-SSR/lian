@@ -71,8 +71,8 @@ class Lian:
 
         if not hasattr(self.options, "default_settings") or len(self.options.default_settings) == 0:
             self.options.default_settings = config.DEFAULT_SETTINGS
-        if not hasattr(self.options, "addition_settings") or len(self.options.addition_settings) == 0:
-            self.options.addition_settings = ""
+        if not hasattr(self.options, "additional_settings") or len(self.options.additional_settings) == 0:
+            self.options.additional_settings = ""
 
         if util.is_available(custom_options):
             if isinstance(self.options, dict):

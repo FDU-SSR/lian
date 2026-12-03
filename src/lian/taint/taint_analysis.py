@@ -7,7 +7,6 @@ from collections import deque
 import lian.config.config as config
 import networkx as nx
 
-from lian.events.default_event_handlers.this_field_write import access_path_formatter
 from lian.util import util
 from lian.util.readable_gir import get_gir_str
 from lian.taint.rule_manager import RuleManager, Rule
@@ -33,6 +32,26 @@ class PathFinder:
 
     def __init__(self, taint_analysis):
         self.ta = taint_analysis
+        self._node_id_index = {}
+        self._indexed_sfg_key = None
+
+    def invalidate_index(self):
+        self._node_id_index = {}
+        self._indexed_sfg_key = None
+
+    def _ensure_node_id_index(self):
+        sfg = self.sfg
+        key = None if sfg is None else (id(sfg), sfg.number_of_nodes())
+        if self._indexed_sfg_key == key:
+            return
+        index = {}
+        if sfg is not None:
+            for node in sfg.nodes():
+                node_id = getattr(node, "node_id", None)
+                if node_id is not None:
+                    index.setdefault(node_id, []).append(node)
+        self._node_id_index = index
+        self._indexed_sfg_key = key
 
     @property
     def sfg(self):
@@ -225,12 +244,7 @@ class PathFinder:
         # 建立 node_id -> 节点实例列表 的索引：SFG 中同一符号/状态可能存在
         # 带 context_id 与不带 context_id 的两个实例，出边只挂在其中一个实例上，
         # 遍历时需按 node_id 聚合才能不漏边（详见 _node_family）。
-        self._node_id_index = {}
-        for node in self.sfg.nodes():
-            node_id = getattr(node, "node_id", None)
-            if node_id is None:
-                continue
-            self._node_id_index.setdefault(node_id, []).append(node)
+        self._ensure_node_id_index()
         self._init_source_contamination(source, tag, worklist, in_worklist)
 
         # BFS 传播
@@ -361,7 +375,7 @@ class TaintRuleApplier:
 
             for state_node in state_nodes:
                 # 格式化访问路径
-                access_path = access_path_formatter(state_node.access_path)
+                access_path = util.access_path_formatter(state_node.access_path)
                 if access_path in [rule.name, rule.target]:
                     return True
 
@@ -395,7 +409,7 @@ class TaintRuleApplier:
                 state_access_path = state_node.access_path
                 if isinstance(state_access_path, str):
                     continue
-                access_path = access_path_formatter(state_access_path)
+                access_path = util.access_path_formatter(state_access_path)
 
                 if len(access_path) == 0:
                     access_path = method_symbol_node.name
@@ -615,7 +629,7 @@ class TaintRuleApplier:
                 symbol_node, state_nodes = self.taint_analysis.get_stmt_define_symbol_and_states_node(node)
                 if state_nodes:
                     for state_node in state_nodes:
-                        access_path = access_path_formatter(state_node.access_path)
+                        access_path = util.access_path_formatter(state_node.access_path)
                         if access_path == rule.target:
                             return True
                 # 3. 简单的 src/dst 规则 (如 src: receiver)
@@ -670,7 +684,7 @@ class TaintRuleApplier:
             if util.is_available(stmt.receiver_object) and util.is_available(stmt.field):
                 name1 = str(stmt.receiver_object) + '.' + str(stmt.field)
             for rule in self.rule_manager.all_sinks:
-                if rule.name in [name, name1, stmt.field]:
+                if rule.name is not None and rule.name in (name, name1, stmt.field):
                     matching_rules.append(rule)
         elif operation == "new_object":
             data_type = util.read_stmt_field(stmt.data_type)
@@ -684,14 +698,14 @@ class TaintRuleApplier:
             for rule in self.rule_manager.all_sinks:
                 if rule.operation != "field_write":
                     continue
-                if rule.name in node.operation:
+                if rule.name and rule.name in node.operation:
                     matching_rules.append(rule)
-        elif operation == "field_write":
+        elif operation == "record_write":
             used_symbol_nodes, used_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node)
             for rule in self.rule_manager.all_sinks:
-                if rule.operation != "field_write":
+                if rule.operation != "record_write":
                     continue
-                if rule.name in node.operation:
+                if (rule.key and rule.key == stmt.key) or (rule.name and rule.name in node.operation):
                     matching_rules.append(rule)
 
         # 2. 根据规则检查对应的 symbol 和 state
@@ -762,6 +776,7 @@ class TaintAnalysis:
         self.sfg = sfg
         self.rule_applier.sfg = sfg
         self.path_finder.ta = self
+        self.path_finder.invalidate_index()
 
     def read_rules(self, operation, source_rules):
         """从src.yaml文件中获取field_read语句类型的规则, 并根据每条规则创建taint_bv"""
@@ -844,18 +859,6 @@ class TaintAnalysis:
 
         return node_list
 
-    def access_path_formatter(self, state_access_path):
-        key_list = []
-        for item in state_access_path:
-            key = item.key
-            key = key if isinstance(key, str) else str(key)
-            if key != "":
-                key_list.append(key)
-
-        # Concatenate all key values using dot notation
-        access_path = '.'.join(key_list)
-        return access_path
-
     def find_sinks(self):
         # 找到所有的sink函数或者语句
         # 这里应该应用sink的规则
@@ -929,22 +932,16 @@ class TaintAnalysis:
 
     def find_flows(self, sources, sinks):
         # 找到所有的taint flow
-        # 每次处理一个 source 和 一个 sink 的组合
         flow_list = []
         dumped_sources = set()
 
         for source in sources:
-            for sink in sinks:
-                # 1. 污点传播 (针对单一 Source)
-                # 为每一次 (source, sink) 组合使用独立的污点管理器，确保隔离
-                original_manager = self.taint_manager
-                self.taint_manager = TaintEnv()
-
-                # 执行污点传播并获取该 source 的 tag
+            # 1. 污点传播 (针对单一 Source；同一 source 的传播结果不依赖 sink)
+            original_manager = self.taint_manager
+            self.taint_manager = TaintEnv()
+            try:
                 tag = self.path_finder.propagate_taint(source)
 
-                # 传播完成后，taint_manager 已包含污染的 SYMBOL/STATE；
-                # 导出标色后的 SFG（同一个 source 的传播结果不依赖 sink，避免重复导出）。
                 source_key = (self.current_entry_point, source.node_type, source.node_id, source.def_stmt_id)
                 if source_key not in dumped_sources:
                     dumped_sources.add(source_key)
@@ -959,15 +956,15 @@ class TaintAnalysis:
                         phase_id=ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS,
                         taint_manager=self.taint_manager
                     )
-                # 2. Sink 检查 (针对单一 Sink)
-                sink_tag, vuln_type = self.rule_applier.get_sink_tag_by_rules(sink)
 
-                if (sink_tag & tag) != 0:
-                    flow = self.path_finder.reconstruct_define_use_path(source, sink)
-                    flow.vuln_type = vuln_type
-                    flow_list.append(flow)
-
-                # 恢复管理器
+                # 2. Sink 检查 (针对当前 source 的每个 Sink)
+                for sink in sinks:
+                    sink_tag, vuln_type = self.rule_applier.get_sink_tag_by_rules(sink)
+                    if (sink_tag & tag) != 0:
+                        flow = self.path_finder.reconstruct_define_use_path(source, sink)
+                        flow.vuln_type = vuln_type
+                        flow_list.append(flow)
+            finally:
                 self.taint_manager = original_manager
 
         return flow_list
@@ -1167,7 +1164,9 @@ class TaintAnalysis:
         return visited
 
     def print_and_write_flows(self, flows):
-        print(f"Found {len(flows)} taint flows.")
+        quiet = getattr(self.options, "quiet", False)
+        if not quiet:
+            print(f"Found {len(flows)} taint flows.")
         flow_json = []
         # 打印所有的污点流
         for each_flow in flows:
@@ -1186,8 +1185,9 @@ class TaintAnalysis:
             sink_unit_id = self.loader.convert_stmt_id_to_unit_id(each_flow.sink_stmt_id)
             sink_file_path = self.loader.convert_unit_id_to_unit_path(sink_unit_id)
 
-            print(f"Found a flow to sink {sink_gir} on line {sink_line_no + 1}")
-            print("\tSource :", source_gir, f"(in {source_method_name})")
+            if not quiet:
+                print(f"Found a flow to sink {sink_gir} on line {sink_line_no + 1}")
+                print("\tSource :", source_gir, f"(in {source_method_name})")
 
             line_no = -1
             path_parent_source_node_list = []
@@ -1250,7 +1250,8 @@ class TaintAnalysis:
                 path_parent_sink_node_list = path_parent_source_node_list + path_parent_sink_node_list
             if not self.is_sublist(path_parent_source_file_node_list, path_parent_sink_file_node_list):
                 path_parent_sink_file_node_list = path_parent_source_file_node_list + path_parent_sink_file_node_list
-            print("\t\tData Flow:", path_parent_sink_node_list)
+            if not quiet:
+                print("\t\tData Flow:", path_parent_sink_node_list)
 
             flow_json.append({
                 "source_stmt_id": int(each_flow.source_stmt_id),
@@ -1270,7 +1271,8 @@ class TaintAnalysis:
         output_file = os.path.join(output_dir, "taint_data_flow.json")
         with open(output_file, "w", encoding="utf-8") as f:
             json.dump(flow_json, f, ensure_ascii=False, indent=2)
-        print(f"Wrote taint data flows to {output_file}")
+        if not quiet:
+            print(f"Wrote taint data flows to {output_file}")
 
     def is_sublist(self, sub, lst):
         return str(sub)[1:-1] in str(lst)[1:-1]
@@ -1300,10 +1302,10 @@ class TaintAnalysis:
             all_flows.extend(flows)
 
         if len(all_flows) == 0:
-            print("No taint flows found.")
-        else:
             if not self.options.quiet:
-                self.print_and_write_flows(all_flows)
+                print("No taint flows found.")
+        else:
+            self.print_and_write_flows(all_flows)
 
         if skipped_entry_points:
             print(f"Skipped {len(skipped_entry_points)} entry points due to unreadable SFG bundles.")

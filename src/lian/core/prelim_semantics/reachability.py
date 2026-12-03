@@ -275,13 +275,24 @@ class ReachabilityMixin:
             if state_current_bits is status.in_state_bits:
                 state_current_bits = state_current_bits.copy()
             stale_by_state_id = {}
-            for each_bit in state_current_bits:
-                if (
-                    isinstance(each_bit, StateDefNode)
-                    and each_bit.state_id in target_state_ids
-                    and each_bit.index not in new_defined_state_set
-                ):
-                    stale_by_state_id.setdefault(each_bit.state_id, []).append(each_bit)
+            defined_states_map = frame.defined_states
+            side_cost = sum(len(defined_states_map.get(sid, ())) for sid in target_state_ids)
+            if side_cost < len(state_current_bits):
+                for sid in target_state_ids:
+                    defs = defined_states_map.get(sid)
+                    if not defs:
+                        continue
+                    for each_bit in defs:
+                        if each_bit.index not in new_defined_state_set and each_bit in state_current_bits:
+                            stale_by_state_id.setdefault(sid, []).append(each_bit)
+            else:
+                for each_bit in state_current_bits:
+                    if (
+                        isinstance(each_bit, StateDefNode)
+                        and each_bit.state_id in target_state_ids
+                        and each_bit.index not in new_defined_state_set
+                    ):
+                        stale_by_state_id.setdefault(each_bit.state_id, []).append(each_bit)
 
             # 为每个defined_state创建一个StateDefNode，并更新out_state_bits
             for defined_state_index, state_id in defined_state_pairs:
@@ -572,7 +583,7 @@ class ReachabilityMixin:
                 reachable_defs = self.check_reachable_symbol_defs(stmt_id, frame, status, used_symbol_index, used_content, available_defs)
                 edge_type = SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND.IMPLICITLY_USED
                 if not only_implicitly_used_symbols:
-                    if used_symbol_index < len(status.used_symbols):
+                    if pos < len(status.used_symbols):
                         edge_type = SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND.EXPLICITLY_USED
 
                 for tmp_key in reachable_defs:

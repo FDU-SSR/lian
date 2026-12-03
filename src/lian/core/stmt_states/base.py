@@ -33,6 +33,104 @@ from lian.common_structs import (
 
 
 class StmtStatesBase:
+    _STATE_ANALYSIS_HANDLER_NAMES = {
+        "comment_stmt": "regular_stmt_state",
+        "package_stmt": "regular_stmt_state",
+        "echo_stmt": "regular_stmt_state",
+        "exit_stmt": "regular_stmt_state",
+        "return_stmt": "regular_stmt_state",
+        "yield_stmt": "regular_stmt_state",
+        "sync_stmt": "regular_stmt_state",
+        "label_stmt": "regular_stmt_state",
+        "throw_stmt": "regular_stmt_state",
+        "try_stmt": "regular_stmt_state",
+        "catch_stmt": "regular_stmt_state",
+        "asm_stmt": "regular_stmt_state",
+        "assert_stmt": "regular_stmt_state",
+        "pass_stmt": "regular_stmt_state",
+        "with_stmt": "regular_stmt_state",
+        "await_stmt": "regular_stmt_state",
+        "catch_clause": "regular_stmt_state",
+        "unsafe_block": "regular_stmt_state",
+
+        "if_stmt": "control_flow_stmt_state",
+        "dowhile_stmt": "control_flow_stmt_state",
+        "while_stmt": "control_flow_stmt_state",
+        "for_stmt": "control_flow_stmt_state",
+        "switch_stmt": "control_flow_stmt_state",
+        "case_stmt": "control_flow_stmt_state",
+        "default_stmt": "control_flow_stmt_state",
+        "switch_type_stmt": "control_flow_stmt_state",
+        "break_stmt": "regular_stmt_state",
+        "continue_stmt": "regular_stmt_state",
+        "goto_stmt": "control_flow_stmt_state",
+        "block": "control_flow_stmt_state",
+        "block_start": "regular_stmt_state",
+
+        "forin_stmt": "forin_stmt_state",
+        "for_value_stmt": "forin_stmt_state",
+
+        "import_stmt": "import_stmt_state",
+        "from_import_stmt": "from_import_stmt_state",
+        "export_stmt": "export_stmt_state",
+        "export_from_stmt": "export_from_stmt_state",
+        "require_stmt": "require_stmt_state",
+
+        "assign_stmt": "assign_stmt_state",
+        "call_stmt": "call_stmt_state",
+        "object_call_stmt": "object_call_state",
+        "global_stmt": "global_stmt_state",
+        "nonlocal_stmt": "nonlocal_stmt_state",
+        "type_cast_stmt": "type_cast_stmt_state",
+        "type_alias_decl": "type_alias_decl_state",
+        "phi_stmt": "phi_stmt_state",
+
+        "namespace_decl": "namespace_decl_stmt_state",
+        "class_decl": "class_decl_stmt_state",
+        "record_decl": "class_decl_stmt_state",
+        "interface_decl": "class_decl_stmt_state",
+        "enum_decl": "class_decl_stmt_state",
+        "struct_decl": "class_decl_stmt_state",
+        "enum_constants": "regular_stmt_state",
+        "annotation_type_decl": "regular_stmt_state",
+        "annotation_type_elements_decl": "regular_stmt_state",
+
+        "parameter_decl": "parameter_decl_stmt_state",
+        "variable_decl": "variable_decl_stmt_state",
+        "method_decl": "method_decl_stmt_state",
+
+        "new_array": "new_array_stmt_state",
+        "new_object": "new_object_stmt_state",
+        "new_record": "new_record_stmt_state",
+        "new_set": "new_set_stmt_state",
+        "new_struct": "new_object_stmt_state",
+
+        "addr_of": "addr_of_stmt_state",
+        "mem_read": "mem_read_stmt_state",
+        "mem_write": "mem_write_stmt_state",
+        "array_write": "common_element_write_stmt_state",
+        "array_read": "common_element_read_stmt_state",
+        "array_insert": "array_insert_stmt_state",
+        "array_append": "array_append_stmt_state",
+        "array_extend": "array_extend_stmt_state",
+        "record_extend": "record_extend_stmt_state",
+        "record_write": "field_write_stmt_state",
+        "field_write": "field_write_stmt_state",
+        "field_read": "field_read_stmt_state",
+        "field_addr": "field_addr_stmt_state",
+        "slice_write": "slice_write_stmt_state",
+        "slice_read": "slice_read_stmt_state",
+        "del_stmt": "del_stmt_state",
+        "unset_stmt": "unset_stmt_state",
+    }
+    _STATE_ANALYSIS_HANDLERS = None
+
+    @classmethod
+    def _build_state_analysis_handlers(cls):
+        table = {op: getattr(cls, name) for op, name in cls._STATE_ANALYSIS_HANDLER_NAMES.items()}
+        cls._STATE_ANALYSIS_HANDLERS = table
+        return table
+
     def __init__(
         self, analysis_phase_id, event_manager, loader: Loader, resolver: Resolver,
         compute_frame: ComputeFrame, call_graph: CallGraph, analyzed_method_list=[], complete_graph=False
@@ -58,105 +156,17 @@ class StmtStatesBase:
         if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
             self.context = self.frame.get_context()
 
-        self.state_analysis_handlers = {
-            "comment_stmt": self.regular_stmt_state,
-            "package_stmt": self.regular_stmt_state,
-            "echo_stmt": self.regular_stmt_state,
-            "exit_stmt": self.regular_stmt_state,
-            "return_stmt": self.regular_stmt_state,
-            "yield_stmt": self.regular_stmt_state,
-            "sync_stmt": self.regular_stmt_state,
-            "label_stmt": self.regular_stmt_state,
-            "throw_stmt": self.regular_stmt_state,
-            "try_stmt": self.regular_stmt_state,
-            "catch_stmt": self.regular_stmt_state,
-            "asm_stmt": self.regular_stmt_state,
-            "assert_stmt": self.regular_stmt_state,
-            "pass_stmt": self.regular_stmt_state,
-            "with_stmt": self.regular_stmt_state,
-            "await_stmt": self.regular_stmt_state,
-            "catch_clause": self.regular_stmt_state,
-            "unsafe_block": self.regular_stmt_state,
-
-            "if_stmt": self.control_flow_stmt_state,
-            "dowhile_stmt": self.control_flow_stmt_state,
-            "while_stmt": self.control_flow_stmt_state,
-            "for_stmt": self.control_flow_stmt_state,
-            "switch_stmt": self.control_flow_stmt_state,
-            "case_stmt": self.control_flow_stmt_state,
-            "default_stmt": self.control_flow_stmt_state,
-            "switch_type_stmt": self.control_flow_stmt_state,
-            "break_stmt": self.regular_stmt_state,
-            "continue_stmt": self.regular_stmt_state,
-            "goto_stmt": self.control_flow_stmt_state,
-            "block": self.control_flow_stmt_state,
-            "block_start": self.regular_stmt_state,
-
-            "forin_stmt": self.forin_stmt_state,
-            "for_value_stmt": self.forin_stmt_state,
-
-            "import_stmt": self.import_stmt_state,
-            "from_import_stmt": self.from_import_stmt_state,
-            "export_stmt": self.export_stmt_state,
-            "export_from_stmt": self.export_from_stmt_state,
-            "require_stmt": self.require_stmt_state,
-
-            "assign_stmt": self.assign_stmt_state,
-            "call_stmt": self.call_stmt_state,
-            "object_call_stmt":self.object_call_state,
-            "global_stmt": self.global_stmt_state,
-            "nonlocal_stmt": self.nonlocal_stmt_state,
-            "type_cast_stmt": self.type_cast_stmt_state,
-            "type_alias_decl": self.type_alias_decl_state,
-            "phi_stmt": self.phi_stmt_state,
-
-            "namespace_decl": self.namespace_decl_stmt_state,
-            "class_decl": self.class_decl_stmt_state,
-            "record_decl": self.class_decl_stmt_state,
-            "interface_decl": self.class_decl_stmt_state,
-            "enum_decl": self.class_decl_stmt_state,
-            "struct_decl": self.class_decl_stmt_state,
-            "enum_constants": self.regular_stmt_state,
-            "annotation_type_decl": self.regular_stmt_state,
-            "annotation_type_elements_decl": self.regular_stmt_state,
-
-            "parameter_decl": self.parameter_decl_stmt_state,
-            "variable_decl": self.variable_decl_stmt_state,
-            "method_decl": self.method_decl_stmt_state,
-
-            "new_array": self.new_array_stmt_state,
-            "new_object": self.new_object_stmt_state,
-            "new_record": self.new_record_stmt_state,
-            "new_set": self.new_set_stmt_state,
-            "new_struct": self.new_object_stmt_state,
-
-            "addr_of": self.addr_of_stmt_state,
-            "mem_read": self.mem_read_stmt_state,
-            "mem_write": self.mem_write_stmt_state,
-            "array_write": self.common_element_write_stmt_state,
-            "array_read": self.common_element_read_stmt_state,
-            "array_insert": self.array_insert_stmt_state,
-            "array_append": self.array_append_stmt_state,
-            "array_extend": self.array_extend_stmt_state,
-            "record_extend": self.record_extend_stmt_state,
-            "record_write": self.field_write_stmt_state,
-            "field_write": self.field_write_stmt_state,
-            "field_read": self.field_read_stmt_state,
-            "field_addr": self.field_addr_stmt_state,
-            "slice_write": self.slice_write_stmt_state,
-            "slice_read": self.slice_read_stmt_state,
-            "del_stmt": self.del_stmt_state,
-            "unset_stmt": self.unset_stmt_state,
-        }
-
     def run(self, stmt_id, stmt, status: StmtStatus, in_states, used_symbol_id_to_indexes):
         self.used_symbol_id_to_indexes = used_symbol_id_to_indexes
-        handler = self.state_analysis_handlers.get(stmt.operation, None)
-        result = None
+        cls = type(self)
+        handlers = cls.__dict__.get("_STATE_ANALYSIS_HANDLERS")
+        if handlers is None:
+            handlers = cls._build_state_analysis_handlers()
+        handler = handlers.get(stmt.operation)
         if handler is None:
             result = self.regular_stmt_state(stmt_id, stmt, status, in_states)
         else:
-            result = handler(stmt_id, stmt, status, in_states)
+            result = handler(self, stmt_id, stmt, status, in_states)
         self.used_symbol_id_to_indexes = {}
         return result
 

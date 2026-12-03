@@ -67,12 +67,15 @@ class ControlFlowAnalysis:
         # - eliminate goto edge
         # - search label;
         # - connect new edge
-        for goto in self.goto:
-            if goto.stmt_id in self.cfg.graph:  # 检查节点是否存在
-                self.cfg.graph.remove_edges_from(list(self.cfg.graph.out_edges(goto.stmt_id)))
+        if self.goto:
+            label_by_name = {}
             for label in self.label:
-                if goto.name == label.name:
-                    self.cfg.graph.add_edge(goto.stmt_id, label.stmt_id)
+                label_by_name.setdefault(label.name, []).append(label)
+            for goto in self.goto:
+                if goto.stmt_id in self.cfg.graph:  # 检查节点是否存在
+                    self.cfg.graph.remove_edges_from(list(self.cfg.graph.out_edges(goto.stmt_id)))
+                for label in label_by_name.get(goto.name, ()):
+                    self.cfg.graph.add_edge(goto.stmt_id, label.stmt_id, weight = CONTROL_FLOW_KIND.EMPTY)
 
 
         self.loader.save_method_cfg(self.method_id, self.cfg.graph)
@@ -428,7 +431,7 @@ class ControlFlowAnalysis:
         return ([], -1)
 
     def analyze_yield_stmt(self, current_block, current_stmt, parent_stmts, global_special_stmts):
-        self.link_parent_stmts_to_current_stmt([parent_stmts], current_stmt)
+        self.link_parent_stmts_to_current_stmt(parent_stmts, current_stmt)
         self.link_parent_stmts_to_current_stmt([current_stmt], -1)
         boundary = current_stmt._index
         return ([current_stmt], boundary)
@@ -442,7 +445,11 @@ class ControlFlowAnalysis:
                 # Links non-CFGNode items
                 self.cfg.add_edge(node, current_stmt, CONTROL_FLOW_KIND.EMPTY)
 
-    def analyze_init_block(self, current_block, parent_stmts = [], special_stmts = []):
+    def analyze_init_block(self, current_block, parent_stmts = None, special_stmts = None):
+        if parent_stmts is None:
+            parent_stmts = []
+        if special_stmts is None:
+            special_stmts = []
         counter = 0
         previous = parent_stmts
         last_parameter_decl_stmts = []
@@ -479,11 +486,15 @@ class ControlFlowAnalysis:
                     last_parameter_init_stmts.extend(previous)
         return last_parameter_decl_stmts + last_parameter_init_stmts
 
-    def analyze_block(self, current_block: GIRBlockViewer, parent_stmts = [], special_stmts = []):
+    def analyze_block(self, current_block: GIRBlockViewer, parent_stmts = None, special_stmts = None):
         """
         This function is going to deal with current block and extract its control flow graph.
         It returns the last statements inside this block.
         """
+        if parent_stmts is None:
+            parent_stmts = []
+        if special_stmts is None:
+            special_stmts = []
 
         previous = parent_stmts
 

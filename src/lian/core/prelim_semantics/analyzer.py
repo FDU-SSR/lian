@@ -172,6 +172,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
     def group_in_states(self, stmt_id, stmt, in_symbol_indexes, frame: ComputeFrame, status):
         stmt_sfg_node = None
         stmt_in_symbol_indexes = None
+        symbol_id_to_used_positions = None
 
         # all_in_states are all states of used symbols
         # all_in_states -> align -> status.used_symbols
@@ -247,21 +248,23 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                             if each_node.node_type == SFG_NODE_KIND.SYMBOL
                         }
                     if each_in_symbol_index not in stmt_in_symbol_indexes:
-                        for tmp_pos, tmp_used_symbol_index in enumerate(status.used_symbols + status.implicitly_used_symbols):
-                            tmp_used_symbol = frame.symbol_state_space[tmp_used_symbol_index]
-                            if not isinstance(tmp_used_symbol, Symbol):
-                                continue
-                            if tmp_used_symbol.symbol_id == used_symbol_node.node_id:
-                                frame.state_flow_graph.add_edge(
-                                    used_symbol_node,
-                                    stmt_sfg_node,
-                                    SFGEdge(
-                                        edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED,
-                                        stmt_id=stmt_id,
-                                        pos=tmp_pos,
-                                    )
+                        if symbol_id_to_used_positions is None:
+                            symbol_id_to_used_positions = {}
+                            for tmp_pos, tmp_used_symbol_index in enumerate(status.used_symbols + status.implicitly_used_symbols):
+                                tmp_used_symbol = frame.symbol_state_space[tmp_used_symbol_index]
+                                if isinstance(tmp_used_symbol, Symbol):
+                                    symbol_id_to_used_positions.setdefault(tmp_used_symbol.symbol_id, []).append(tmp_pos)
+                        for tmp_pos in symbol_id_to_used_positions.get(used_symbol_node.node_id, ()):
+                            frame.state_flow_graph.add_edge(
+                                used_symbol_node,
+                                stmt_sfg_node,
+                                SFGEdge(
+                                    edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED,
+                                    stmt_id=stmt_id,
+                                    pos=tmp_pos,
                                 )
-                                stmt_in_symbol_indexes.add(each_in_symbol_index)
+                            )
+                            stmt_in_symbol_indexes.add(each_in_symbol_index)
 
         for symbol_id, each_symbol_in_states in symbol_id_to_state_index.items():
             # 对每个symbol的in_states按state_id合并一次，并将fusion_state添加到status.defined_states中

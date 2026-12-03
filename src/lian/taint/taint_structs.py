@@ -60,6 +60,16 @@ class TaintEnv:
         # 存储为 node.to_tuple() 的结果，避免直接持有图节点对象导致跨图/跨进程不一致。
         self.processed_nodes = set()
 
+    @staticmethod
+    def _node_key(node):
+        return (
+            getattr(node, "node_type", None),
+            getattr(node, "def_stmt_id", None),
+            getattr(node, "index", None),
+            getattr(node, "node_id", None),
+            getattr(node, "context_id", None),
+        )
+
     def mark_processed_node(self, node):
         """
         标记一个 SFGNode 在传播过程中被处理过（出队并执行传播逻辑）。
@@ -67,41 +77,12 @@ class TaintEnv:
         """
         if node is None:
             return
-        try:
-            if hasattr(node, "to_tuple"):
-                self.processed_nodes.add(node.to_tuple())
-                return
-        except Exception:
-            pass
-        # fallback：尽量构造稳定 key
-        self.processed_nodes.add(
-            (
-                getattr(node, "node_type", None),
-                getattr(node, "def_stmt_id", None),
-                getattr(node, "index", None),
-                getattr(node, "node_id", None),
-                getattr(node, "context_id", None),
-            )
-        )
+        self.processed_nodes.add(self._node_key(node))
 
     def is_processed_node(self, node) -> bool:
         if node is None:
             return False
-        try:
-            if hasattr(node, "to_tuple"):
-                return node.to_tuple() in self.processed_nodes
-        except Exception:
-            return False
-        return (
-            (
-                getattr(node, "node_type", None),
-                getattr(node, "def_stmt_id", None),
-                getattr(node, "index", None),
-                getattr(node, "node_id", None),
-                getattr(node, "context_id", None),
-            )
-            in self.processed_nodes
-        )
+        return self._node_key(node) in self.processed_nodes
 
     def add_and_update_tag_bv(self, tag_info, current_taint):
         """添加一位新tag到tag_bv, 并更新当前bv"""
@@ -113,7 +94,7 @@ class TaintEnv:
            return self.bit_vector_manager.gen(current_taint, [new_bit_pos])
 
     def remove_tag_info(self, tag_info):
-        del self.tag_info_hash_to_data[hash(tag_info)]
+        self.tag_info_hash_to_data.pop(hash(str(tag_info.to_dict())), None)
 
     def set_symbols_tag(self, symbol_ids, tag):
         if tag != config.NO_TAINT:
@@ -149,9 +130,7 @@ class TaintEnv:
         for arg_to_param in parameter_list:
             arg_id = arg_to_param.arg_state_id
             param_id = arg_to_param.parameter_symbol_id
-            print(f"arg_id: {arg_id}, param_id: {param_id}")
             arg_tag = self.states_to_bv.get(arg_id, 0)
-            print(f"arg_id: {arg_id},arg_tag: {arg_tag} param_id: {param_id}")
             if arg_tag != config.NO_TAINT:
                 self.symbols_to_bv[param_id] = arg_tag
 

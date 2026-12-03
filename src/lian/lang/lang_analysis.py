@@ -292,7 +292,7 @@ class GIRParser:
         self.output_path = output_path
         self.max_rows = config.MAX_ROWS
         self.count = 0
-        self.ananymous_func_to_scope = {}
+        self.anonymous_func_to_scope = {}
         self._ast_parser_cache = {}
 
     def obtain_ast_parser(self, lang: lang_config.LangConfig):
@@ -339,7 +339,7 @@ class GIRParser:
                 lang = language
                 break
         if not lang:
-            util.error_and_quit("Unsupported language: " + self.options.lang)
+            util.error_and_quit("Unsupported language: " + str(lang_option))
 
         ast_parser = self.obtain_ast_parser(lang)
         if not ast_parser:
@@ -377,7 +377,7 @@ class GIRParser:
         parser = lang.parser(self.options, unit_info)
         parser.ast_parser = ast_parser
         parser.parse_gir(tree.root_node, gir_statements)
-        self.ananymous_func_to_scope = getattr(parser, "ananymous_func_to_scope", {})
+        self.anonymous_func_to_scope = getattr(parser, "anonymous_func_to_scope", {})
         return gir_statements
 
     def parse_unit_to_unflattened_gir(self, unit_info, file_unit, lang_option, lang_table):
@@ -390,7 +390,7 @@ class GIRParser:
         event = EventData(lang_option, EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED, gir_statements)
         self.event_manager.notify(event)
         if lang_option == "abc":
-            event.out_data = prepare_code(self.ananymous_func_to_scope).run(event.out_data)
+            event.out_data = prepare_code(self.anonymous_func_to_scope).run(event.out_data)
         return event.out_data
 
     def flatten_unit_gir(self, current_node_id, lang_option, unflattened_gir):
@@ -552,8 +552,8 @@ class LangAnalysis:
                 else:
                     units_to_analyze.append(unit_info)
 
-        workers = self._resolve_parallel_workers(len(units_to_analyze))
-        if workers <= 1:
+        def _parse_sequential():
+            nonlocal current_node_id
             for unit_info in units_to_analyze:
                 unit_path = self.options.strict_parse_mode and unit_info.original_path or unit_info.unit_path
                 current_node_id, gir = gir_parser.deal_with_file_unit(
@@ -561,10 +561,15 @@ class LangAnalysis:
                 )
                 gir_parser.add_unit_gir(unit_info, gir)
                 current_node_id = self.adjust_node_id(current_node_id)
+
+        workers = self._resolve_parallel_workers(len(units_to_analyze))
+        if workers <= 1:
+            _parse_sequential()
         else:
             max_in_flight = workers * 2
             pending = deque()
             ctx = multiprocessing.get_context("spawn")
+            started_any = False
 
             def _drain_one():
                 nonlocal current_node_id
@@ -578,30 +583,36 @@ class LangAnalysis:
                 gir_parser.add_unit_gir(unit_info, gir)
                 current_node_id = self.adjust_node_id(current_node_id)
 
-            with ProcessPoolExecutor(
-                max_workers=workers,
-                mp_context=ctx,
-                initializer=_init_parse_worker,
-                initargs=(self.options, self.lang_table),
-            ) as executor:
-                for unit_info in units_to_analyze:
-                    unit_path = self.options.strict_parse_mode and unit_info.original_path or unit_info.unit_path
-                    lang_option = determine_lang_by_path(unit_path)
-                    future = (
-                        executor.submit(
-                            _parse_unit_worker,
-                            unit_path,
-                            unit_info.original_path,
-                            unit_info.module_id,
-                            lang_option,
+            try:
+                with ProcessPoolExecutor(
+                    max_workers=workers,
+                    mp_context=ctx,
+                    initializer=_init_parse_worker,
+                    initargs=(self.options, self.lang_table),
+                ) as executor:
+                    for unit_info in units_to_analyze:
+                        unit_path = self.options.strict_parse_mode and unit_info.original_path or unit_info.unit_path
+                        lang_option = determine_lang_by_path(unit_path)
+                        future = (
+                            executor.submit(
+                                _parse_unit_worker,
+                                unit_path,
+                                unit_info.original_path,
+                                unit_info.module_id,
+                                lang_option,
+                            )
+                            if lang_option is not None
+                            else None
                         )
-                        if lang_option is not None
-                        else None
-                    )
-                    pending.append((unit_info, unit_path, lang_option, future))
-                    if len(pending) >= max_in_flight:
+                        started_any = True
+                        pending.append((unit_info, unit_path, lang_option, future))
+                        if len(pending) >= max_in_flight:
+                            _drain_one()
+                    while pending:
                         _drain_one()
-                while pending:
-                    _drain_one()
+            except OSError:
+                if started_any:
+                    raise
+                _parse_sequential()
 
         self.loader.save_max_gir_id(current_node_id)

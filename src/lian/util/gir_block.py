@@ -1,3 +1,4 @@
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from lian.util import util
 
@@ -289,12 +290,15 @@ class GIRBlockViewer:
         基于预建索引的 operation 查询。
         返回结果保持 IR 原始顺序。
         """
-        result = []
-        for i in self._operation_to_indices.get(operation, []):
-            if self._range.contains_index(i):
-                result.append(self._stmt_collection[i])
-
-        return result
+        indices = self._operation_to_indices.get(operation)
+        if not indices:
+            return []
+        lo = bisect_left(indices, self._range.start + 1)
+        hi = bisect_right(indices, self._range.end - 1)
+        if lo >= hi:
+            return []
+        stmt_collection = self._stmt_collection
+        return [stmt_collection[indices[k]] for k in range(lo, hi)]
 
     def query_field(self, field, value):
         """

@@ -760,7 +760,7 @@ class Parser(common_parser.Parser):
         for expr in init:
             self.append_stmts(statements, node, expr)
         for target in returns:
-            self.append_stmts(statements, node, {"return": {"target": target}})
+            self.append_stmts(statements, node, {"return_stmt": {"name": target}})
 
     def expression_list(self, node, statements):
         tmp_var_list = []

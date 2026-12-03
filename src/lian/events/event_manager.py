@@ -68,6 +68,7 @@ class EventManager:
             EVENT_KIND.P2STATE_RETURN_STMT_AFTER                     : self.p2state_return_stmt_after_handlers,
         }
 
+        self._dispatch_cache = {}
         self.register_default_event_handlers()
         self.register_optional_event_handlers()
 
@@ -91,49 +92,46 @@ class EventManager:
 
     def add_handler(self, handler_list:list, func, langs):
         handler_list.append((langs, func))
+        self._dispatch_cache.clear()
+
+    def _get_handlers(self, event, lang):
+        key = (event, lang)
+        cached = self._dispatch_cache.get(key)
+        if cached is not None:
+            return cached
+        all_handlers = self.event_handlers.get(event)
+        if not all_handlers:
+            matched = ()
+        else:
+            matched = tuple(
+                handler
+                for langs, handler in all_handlers
+                if lang in langs or config.ANY_LANG in langs
+            )
+        self._dispatch_cache[key] = matched
+        return matched
+
+    def has_handlers(self, event, lang):
+        return bool(self._get_handlers(event, lang))
 
     def notify(self, data:EventData):
         event_return = er.config_event_unprocessed()
-        all_handlers = self.event_handlers.get(data.event, None)
+        handlers = self._get_handlers(data.event, data.lang)
         data.out_data = data.in_data
 
-        if all_handlers is None:
+        if not handlers:
             return event_return
 
-        for langs, handler in all_handlers:
-            if data.lang in langs or config.ANY_LANG in langs:
-                if self.options.debug:
-                    util.debug("Handling the event: ", EVENT_KIND[data.event], " with the handler: ", handler)
-                current_return = handler(data)
-                event_return = er.sync_event_return(current_return, event_return)
-                if er.should_block_other_event_handlers(event_return):
-                    return event_return
-                if er.is_event_successfully_processed(current_return):
-                    data.in_data = data.out_data
-
-        # if data.lang in all_handlers:
-        #     for handler in all_handlers[data.lang]:
-        #         if self.options.debug:
-        #             util.debug("Handling the event: ", EventKind[data.event], " with the handler: ", handler)
-
-        #         current_return = handler(data)
-        #         event_return = er.sync_event_return(current_return, event_return)
-        #         if er.should_block_other_event_handlers(event_return):
-        #             return event_return
-        #         if er.is_event_successfully_processed(current_return):
-        #             data.in_data = data.out_data
-
-        # for handler in all_handlers.get(config.ANY_LANG, []):
-        #     if self.options.debug:
-        #         util.debug("Handling the event: ", EventKind[data.event], " with the handler: ", handler)
-
-        #     current_return = handler(data)
-
-        #     event_return = er.sync_event_return(current_return, event_return)
-        #     if er.should_block_other_event_handlers(event_return):
-        #         return event_return
-        #     if er.is_event_successfully_processed(current_return):
-        #         data.in_data = data.out_data
+        debug = self.options.debug
+        for handler in handlers:
+            if debug:
+                util.debug("Handling the event: ", EVENT_KIND[data.event], " with the handler: ", handler)
+            current_return = handler(data)
+            event_return = er.sync_event_return(current_return, event_return)
+            if er.should_block_other_event_handlers(event_return):
+                return event_return
+            if er.is_event_successfully_processed(current_return):
+                data.in_data = data.out_data
 
         return event_return
 

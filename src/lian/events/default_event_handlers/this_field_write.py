@@ -11,21 +11,12 @@ from lian.config.constants import (
     ACCESS_POINT_KIND
 )
 import lian.events.event_return as er
+from lian.events.default_event_handlers.this_field_read import is_this_receiver
 from lian.util import util
 from lian.util.loader import Loader
-from lian.config.constants import LIAN_INTERNAL
 
-def check_this_write(receiver_symbol, receiver_states, frame):
-    this_flag = False
-    if len(receiver_states) != 0:
-        for each_receiver_state_index in receiver_states:
-            each_receiver_state : State = frame.symbol_state_space[each_receiver_state_index]
-            if hasattr(each_receiver_state, "data_type") and each_receiver_state.data_type == LIAN_INTERNAL.THIS:
-                this_flag = True
-                break
-    if receiver_symbol.name != LIAN_INTERNAL.THIS and this_flag == False:
-        return False
-    return True
+check_this_write = is_this_receiver
+access_path_formatter = util.access_path_formatter
 
 def write_to_this_class(data: EventData):
     in_data = data.in_data
@@ -49,7 +40,7 @@ def write_to_this_class(data: EventData):
     class_members = loader.convert_class_id_to_members(class_id)
     for each_field_state_index in field_states:
         each_field_state = frame.symbol_state_space[each_field_state_index]
-        if not isinstance(each_field_state, State):
+        if not isinstance(each_field_state, State) or each_field_state.value is None:
             continue
         field_name = str(each_field_state.value)
         if len(field_name) == 0:
@@ -87,27 +78,12 @@ def appstorage_read_and_write(data: EventData):
         if access_path == "AppStorage.SetOrCreate(key, value)":
             class_members[arg0_access_path] = positional_args[1]
             loader.save_class_id_to_members(1000086, class_members)
-            app_return = er.config_block_event_requester
+            app_return = er.config_block_event_requester(app_return)
             break
         elif access_path == "AppStorage.Get":
             read_members = loader.convert_class_id_to_members(1000086)
             if read_members and read_members != set():
                 defined_symbol.states = read_members
-                app_return = er.config_block_event_requester()
+                app_return = er.config_block_event_requester(app_return)
             break
     return app_return
-
-
-def access_path_formatter(state_access_path):
-    key_list = []
-    if not state_access_path:
-        return ""
-    for item in state_access_path:
-        key = item.key
-        key = key if isinstance(key, str) else str(key)
-        if key != "":
-            key_list.append(key)
-
-    # Concatenate all key values using dot notation
-    access_path = '.'.join(key_list)
-    return access_path

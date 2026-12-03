@@ -44,8 +44,10 @@ class MetaComputeFrame:
     is_meta_frame:bool = True
 
 class ComputeFrame(MetaComputeFrame):
-    def __init__(self, method_id, caller_id = -1, call_stmt_id = -1, loader = None, space = None, params_list = None, classes_of_method = [], this_class_ids = [], state_flow_graph = None, call_site_analyze_counter=None, context_analyze_counter=None):
+    def __init__(self, method_id, caller_id = -1, call_stmt_id = -1, loader = None, space = None, params_list = None, classes_of_method = None, this_class_ids = None, state_flow_graph = None, call_site_analyze_counter=None, context_analyze_counter=None):
         super().__init__(method_id)
+        if classes_of_method is None:
+            classes_of_method = []
         if this_class_ids is None:
             this_class_ids = []
         self.is_meta_frame = False

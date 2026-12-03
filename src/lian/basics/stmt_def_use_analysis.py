@@ -436,7 +436,7 @@ class StmtDefUseAnalysis:
             "method_id": self.method_id,
             "stmt_id": stmt_id,
             "target_name": stmt.target,
-            "target_symbol_id": defined_symbol.symbol_id,
+            "target_symbol_id": defined_symbol.symbol_id if isinstance(defined_symbol, Symbol) else -1,
             "callee_name": stmt.name,
             "callee_symbol_id": callee_symbol_id,
             "positional_args": str(positional_args_info),
@@ -742,7 +742,7 @@ class StmtDefUseAnalysis:
             stmt_id, 
             stmt,
             StmtStatus(
-                stmt,
+                stmt_id,
                 defined_symbol = defined_symbol,
                 used_symbols = used_symbol_list
             )
@@ -1119,9 +1119,9 @@ class StmtDefUseAnalysis:
         defined_symbol = self.symbol_state_space[status.defined_symbol]
         default_value_symbol_id = -1
         if status.used_symbols:
-            defalut_value_symbol = self.symbol_state_space[status.used_symbols[0]]
-            if isinstance(defalut_value_symbol, Symbol):
-                default_value_symbol_id = defalut_value_symbol.symbol_id
+            default_value_symbol = self.symbol_state_space[status.used_symbols[0]]
+            if isinstance(default_value_symbol, Symbol):
+                default_value_symbol_id = default_value_symbol.symbol_id
         if isinstance(defined_symbol, Symbol):
             self.frame.method_def_use_summary.parameter_symbol_ids.add((defined_symbol.symbol_id, default_value_symbol_id))
             self.frame.method_def_use_summary.local_symbol_ids.add(defined_symbol.symbol_id)

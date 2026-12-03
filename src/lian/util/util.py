@@ -10,7 +10,7 @@ import networkx as nx
 import math
 import keyword
 import hashlib
-import dis
+import operator
 import yaml
 
 from lian.config import config
@@ -54,13 +54,62 @@ def hex_to_decimal(hex_str):
     except ValueError:
         return hex_str
 
-def strict_eval(content):
-    bytecode =compile(content, "", "eval")
-    for insn in dis.get_instructions(bytecode):
-        if "CALL" in insn.opname:
-            error_and_quit(f"Found dangerous content to be evaluated: f{content}")
+_STRICT_EVAL_UNARY_OPS = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+    ast.Invert: operator.invert,
+    ast.Not: operator.not_,
+}
+_STRICT_EVAL_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.LShift: operator.lshift,
+    ast.RShift: operator.rshift,
+    ast.BitOr: operator.or_,
+    ast.BitAnd: operator.and_,
+    ast.BitXor: operator.xor,
+    ast.Pow: operator.pow,
+}
 
-    return ast.literal_eval(content, {}, {}).encode('utf-8', errors='ignore').decode('utf-8')
+def _eval_const_ast(node):
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (int, float, bool, str, bytes)) or node.value is None:
+            return node.value
+        raise ValueError(f"Unsupported constant type: {type(node.value).__name__}")
+    if isinstance(node, ast.UnaryOp):
+        fn = _STRICT_EVAL_UNARY_OPS.get(type(node.op))
+        if fn is None:
+            raise ValueError(f"Unsupported unary op: {type(node.op).__name__}")
+        return fn(_eval_const_ast(node.operand))
+    if isinstance(node, ast.BinOp):
+        fn = _STRICT_EVAL_BIN_OPS.get(type(node.op))
+        if fn is None:
+            raise ValueError(f"Unsupported binary op: {type(node.op).__name__}")
+        left = _eval_const_ast(node.left)
+        right = _eval_const_ast(node.right)
+        if isinstance(node.op, ast.Pow):
+            if not isinstance(left, (int, float)) or not isinstance(right, int) or right < 0 or right > 64 or abs(left) > 10**6:
+                raise ValueError("Exponentiation out of safe bounds")
+        elif isinstance(node.op, ast.LShift):
+            if not isinstance(right, int) or right < 0 or right > 64:
+                raise ValueError("Shift out of safe bounds")
+        elif isinstance(node.op, ast.Mult):
+            if isinstance(left, (str, bytes)) and isinstance(right, int) and len(left) * right > config.STRING_MAX_LEN:
+                raise ValueError("Repeated sequence exceeds STRING_MAX_LEN")
+            if isinstance(right, (str, bytes)) and isinstance(left, int) and len(right) * left > config.STRING_MAX_LEN:
+                raise ValueError("Repeated sequence exceeds STRING_MAX_LEN")
+        return fn(left, right)
+    raise ValueError(f"Unsupported AST node: {type(node).__name__}")
+
+def strict_eval(content):
+    if not isinstance(content, str):
+        raise ValueError("strict_eval expects a string")
+    tree = ast.parse(content, mode="eval")
+    return _eval_const_ast(tree.body)
 
 class EmptyObject:
     pass
@@ -496,7 +545,6 @@ def add_to_dict_with_default_list(d, key, value):
     if isinstance(value, (set, list)):
         d[key].extend(value)
     else:
-        print(d, key, d[key])
         d[key].append(value)
 
 def add_to_list_with_default_set(l: list, index, value, max_len=None):
@@ -629,12 +677,21 @@ def replace_weight_to_label_in_dot(file_name):
     with open(file_name, 'w') as file:
         file.writelines(lines)
 
-def access_path_formatter(access_path):
+def access_path_formatter(access_path, skip_temp_call=False):
+    if not access_path:
+        return ""
     if isinstance(access_path, str):
         return access_path
 
     parts = []
     for p in access_path:
         key_value = getattr(p, 'key', p)
-        parts.append(str(key_value))
+        key_str = key_value if isinstance(key_value, str) else str(key_value)
+        if not key_str:
+            continue
+        if skip_temp_call and key_str.startswith("%vv"):
+            if getattr(p, "kind", None) == 13 and parts:
+                parts[-1] += "()"
+            continue
+        parts.append(key_str)
     return ".".join(parts)

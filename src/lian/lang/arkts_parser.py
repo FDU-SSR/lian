@@ -4,39 +4,22 @@ from tree_sitter import Node
 from lian.lang import common_parser
 
 class Parser(common_parser.Parser):
-    def is_comment(self, node):
-        return node.type in ["line_comment", "block_comment"]
-
-    def is_identifier(self, node):
-        return node.type == "identifier"
-
-    def obtain_literal_handler(self, node):
-        LITERAL_MAP = {
+    def init(self):
+        self._literal_map = {
             "null": self.regular_literal,
             "true": self.regular_literal,
             "false": self.regular_literal,
             "identifier": self.regular_literal,
             "number": self.regular_number_literal,
             "string": self.string_literal,
-            "summary_string": self.string_literal,
-            "summary_substitution": self.string_substitution,
+            "template_string": self.string_literal,
+            "template_substitution": self.string_substitution,
             "this": self.this_literal,
             "super": self.super_literal,
             "private_property_identifier": self.regular_literal,
             "property_identifier": self.regular_literal
         }
-
-        return LITERAL_MAP.get(node.type, None)
-
-    def is_literal(self, node):
-        return self.obtain_literal_handler(node) is not None
-
-    def literal(self, node: Node, statements: list, replacement: list):
-        handler = self.obtain_literal_handler(node)
-        return handler(node, statements, replacement)
-
-    def check_declaration_handler(self, node):
-        DECLARATION_HANDLER_MAP = {
+        self._declaration_map = {
             "function_declaration": self.method_declaration,
             "class_declaration": self.class_declaration,
             "interface_declaration": self.interface_declaration,
@@ -55,19 +38,9 @@ class Parser(common_parser.Parser):
             "variable_declaration":self.variable_declaration,
             "lexical_declaration":self.variable_declaration,
         }
-        return DECLARATION_HANDLER_MAP.get(node.type, None)
-
-    def is_declaration(self, node):
-        return self.check_declaration_handler(node) is not None
-
-    def declaration(self, node: Node, statements: list):
-        handler = self.check_declaration_handler(node)
-        return handler(node, statements)
-
-    def check_expression_handler(self, node):
-        EXPRESSION_HANDLER_MAP = {
+        self._expression_map = {
             "assignment_expression": self.assignment_expression,
-            "assignment_pattern": self.assignment_expression,  # "assignment_pattern" is a special case of "assignment_expression
+            "assignment_pattern": self.assignment_expression,
             "pattern": self.pattern,
             "rest_pattern": self.pattern,
             "binary_expression": self.binary_expression,
@@ -95,21 +68,8 @@ class Parser(common_parser.Parser):
             "spread_element": self.pattern,
             "arrow_function": self.arrow_function,
             "function_expression": self.method_declaration,
-            # "required_parameter": self.formal_parameter,
-            # "optional_parameter": self.formal_parameter,
         }
-
-        return EXPRESSION_HANDLER_MAP.get(node.type, None)
-
-    def is_expression(self, node):
-        return self.check_expression_handler(node) is not None
-
-    def expression(self, node: Node, statements: list):
-        handler = self.check_expression_handler(node)
-        return handler(node, statements)
-
-    def check_statement_handler(self, node):
-        STATEMENT_HANDLER_MAP = {
+        self._statement_map = {
             "statement_block": self.statement_block,
             "for_statement": self.for_statement,
             "for_in_statement": self.for_in_statement,
@@ -129,7 +89,45 @@ class Parser(common_parser.Parser):
             "with_statement": self.with_statement,
             "empty_statement": self.empty_statement,
         }
-        return STATEMENT_HANDLER_MAP.get(node.type, None)
+
+    def is_comment(self, node):
+        return node.type in ["line_comment", "block_comment"]
+
+    def is_identifier(self, node):
+        return node.type == "identifier"
+
+    def obtain_literal_handler(self, node):
+        return self._literal_map.get(node.type, None)
+
+    def is_literal(self, node):
+        return self.obtain_literal_handler(node) is not None
+
+    def literal(self, node: Node, statements: list, replacement: list):
+        handler = self.obtain_literal_handler(node)
+        return handler(node, statements, replacement)
+
+    def check_declaration_handler(self, node):
+        return self._declaration_map.get(node.type, None)
+
+    def is_declaration(self, node):
+        return self.check_declaration_handler(node) is not None
+
+    def declaration(self, node: Node, statements: list):
+        handler = self.check_declaration_handler(node)
+        return handler(node, statements)
+
+    def check_expression_handler(self, node):
+        return self._expression_map.get(node.type, None)
+
+    def is_expression(self, node):
+        return self.check_expression_handler(node) is not None
+
+    def expression(self, node: Node, statements: list):
+        handler = self.check_expression_handler(node)
+        return handler(node, statements)
+
+    def check_statement_handler(self, node):
+        return self._statement_map.get(node.type, None)
 
     def is_statement(self, node):
         return self.check_statement_handler(node) is not None
@@ -765,7 +763,6 @@ class Parser(common_parser.Parser):
         gir_node["init"] = []
         gir_node["static_init"] = []
         gir_node["fields"] = []
-        gir_node["member_methods"] = []
         gir_node["nested"] = []
         gir_node["methods"] = []
         body = self.find_child_by_field(node, "body")
@@ -826,7 +823,7 @@ class Parser(common_parser.Parser):
                 continue
 
             for child in children:
-                self.parse(child, gir_node["member_methods"])
+                self.parse(child, gir_node["methods"])
 
         children = self.find_children_by_type(node, "public_field_definition")
         if children:
@@ -858,7 +855,7 @@ class Parser(common_parser.Parser):
                         extra.append({"field_write": {"receiver_object": self.global_this(),
                                                             "field": field["target"], "source": field["operand"]}})
                     elif 'method_decl' in stmt:
-                        gir_node["member_methods"].append(stmt)
+                        gir_node["methods"].append(stmt)
                     else:
                         gir_node["nested"].append(stmt)
 
@@ -909,7 +906,7 @@ class Parser(common_parser.Parser):
         gir_node["init"] = []
         gir_node["static_init"] = []
         gir_node["fields"] = []
-        gir_node["member_methods"] = []
+        gir_node["methods"] = []
         gir_node["nested"] = []
 
         if node.type in self.CLASS_TYPE_MAP:
@@ -945,12 +942,12 @@ class Parser(common_parser.Parser):
                 continue
 
             for child in children:
-                self.method_declaration(child, gir_node["member_methods"])
+                self.method_declaration(child, gir_node["methods"])
 
         children = self.find_children_by_type(node, "call_signature")
         if children:
             for child in children:
-                self.arrow_function(child, gir_node["member_methods"])
+                self.arrow_function(child, gir_node["methods"])
 
         children = self.find_children_by_type(node, "property_signature")
         if children:
@@ -970,7 +967,7 @@ class Parser(common_parser.Parser):
         gir_node["init"] = []
         gir_node["static_init"] = []
         gir_node["fields"] = []
-        gir_node["member_methods"] = []
+        gir_node["methods"] = []
         gir_node["enum_constants"] = []
         gir_node["nested"] = []
 
@@ -1057,10 +1054,10 @@ class Parser(common_parser.Parser):
 
                     shadow_expr = self.parse(stmt, new_body)
                     if stmt == body.named_children[-1]:
-                        new_body.append({"return": {"target": shadow_expr}})
+                        new_body.append({"return_stmt": {"name": shadow_expr}})
             else:
                 shadow_expr = self.parse(body, new_body)
-                new_body.append({"return": {"target": shadow_expr}})
+                new_body.append({"return_stmt": {"name": shadow_expr}})
 
         self.append_stmts(statements, node, {"method_decl": {"name": tmp_func, "parameters": new_parameters, "body": new_body,"data_type": return_type}})
 

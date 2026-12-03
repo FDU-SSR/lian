@@ -289,7 +289,7 @@ class Symbol(BasicElement):
             stmt_id = self.stmt_id
 
         return Symbol(
-            stmt_id = self.stmt_id,
+            stmt_id = stmt_id,
             name = self.name,
             default_data_type = self.default_data_type,
             states = self.states.copy(),

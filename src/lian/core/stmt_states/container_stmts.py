@@ -39,8 +39,8 @@ class ContainerStmtsMixin:
         field_states = self.read_used_states(field_index, in_states)
         is_array_operation = False
 
-        for field_state_id in field_states:
-            field_state = self.frame.symbol_state_space[field_state_id]
+        for field_state_index in field_states:
+            field_state = self.frame.symbol_state_space[field_state_index]
             if not isinstance(field_state, State):
                 continue
 
@@ -71,7 +71,7 @@ class ContainerStmtsMixin:
             return self.array_write_stmt_state(stmt_id, stmt, status, in_states)
         return self.field_write_stmt_state(stmt_id, stmt, status, in_states)
 
-    def is_state_array_empty(self, state: State):
+    def is_non_regular_array_empty(self, state: State):
         if state.state_type == STATE_TYPE_KIND.REGULAR:
             return False
         return not any(state.array)
@@ -96,13 +96,18 @@ class ContainerStmtsMixin:
         index_state_indexes = self.read_used_states(index_symbol_index, in_states)
         index_values = set()
 
-        for index_state_id in index_state_indexes:
-            index_state = self.frame.symbol_state_space[index_state_id]
+        for index_state_index in index_state_indexes:
+            index_state = self.frame.symbol_state_space[index_state_index]
             if not isinstance(index_state, State):
                 continue
 
             this_value = index_state.value
-            if this_value and len(str(this_value)) > 0 and re.match(r'^-?\d+$', (str(this_value))):
+            if (
+                this_value is not None
+                and not isinstance(this_value, bool)
+                and len(str(this_value)) > 0
+                and re.match(r'^-?\d+$', str(this_value))
+            ):
                 index_values.add(int(this_value))
             else:
                 index_values = set()
@@ -135,7 +140,7 @@ class ContainerStmtsMixin:
                 if array_state.tangping_flag:
                     defined_states.update(array_state.tangping_elements)
                     continue
-                if self.is_state_array_empty(array_state):
+                if self.is_non_regular_array_empty(array_state):
                     self.make_state_index_tangping_and_ensure_not_empty(each_array_state_index, status, stmt_id, stmt)
                     defined_states.update(array_state.tangping_elements)
                     continue
@@ -195,13 +200,18 @@ class ContainerStmtsMixin:
 
         defined_states = set()
         index_values = set()
-        for index_state_id in index_states:
-            index_state = self.frame.symbol_state_space[index_state_id]
+        for index_state_index in index_states:
+            index_state = self.frame.symbol_state_space[index_state_index]
             if not isinstance(index_state, State):
                 continue
 
             this_value = index_state.value
-            if this_value and  re.match(r'^-?\d+$', (str(this_value))) and this_value != '':
+            if (
+                this_value is not None
+                and not isinstance(this_value, bool)
+                and len(str(this_value)) > 0
+                and re.match(r'^-?\d+$', str(this_value))
+            ):
                 index_values.add(int(this_value))
             else:
                 index_values = set()
@@ -228,8 +238,8 @@ class ContainerStmtsMixin:
                 new_array_state.tangping_elements = self._cap_tangping_elements(new_array_state.tangping_elements)
                 defined_states.add(new_array_state_index)
         else:
-            for array_state_id in array_states:
-                array_state = self.frame.symbol_state_space[array_state_id]
+            for array_state_index in array_states:
+                array_state = self.frame.symbol_state_space[array_state_index]
                 if not isinstance(array_state, State):
                     continue
 
@@ -260,14 +270,14 @@ class ContainerStmtsMixin:
                         ):
                             tangping_flag = True
 
-                if tangping_flag or self.is_state_array_empty(array_state):
+                if tangping_flag or self.is_non_regular_array_empty(array_state):
                     if array_state.tangping_flag and (
                         source_states.issubset(array_state.tangping_elements)
                         or len(array_state.tangping_elements) >= config.MAX_TANGPING_ELEMENTS
                     ):
-                        defined_states.add(array_state_id)
+                        defined_states.add(array_state_index)
                         continue
-                    new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, array_state_id, stmt, array_override=array_state.array)
+                    new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, array_state_index, stmt, array_override=array_state.array)
                     new_array_state: State = self.frame.symbol_state_space[new_array_state_index]
 
                     self.make_state_tangping(new_array_state)
@@ -282,7 +292,7 @@ class ContainerStmtsMixin:
                     defined_states.add(new_array_state_index)
 
                 elif tmp_array != array_state.array:
-                    new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, array_state_id, stmt, array_override=tmp_array)
+                    new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, array_state_index, stmt, array_override=tmp_array)
                     new_array_state: State = self.frame.symbol_state_space[new_array_state_index]
                     defined_states.add(new_array_state_index)
 
@@ -312,8 +322,8 @@ class ContainerStmtsMixin:
 
         defined_symbol_states = set()
 
-        for array_state_id in array_states:
-            array_state = self.frame.symbol_state_space[array_state_id]
+        for array_state_index in array_states:
+            array_state = self.frame.symbol_state_space[array_state_index]
             if not (array_state and isinstance(array_state, State)):
                 continue
 
@@ -322,8 +332,8 @@ class ContainerStmtsMixin:
             tangping_flag = array_state.tangping_flag
             if not tangping_flag:
                 tmp_array = array_state.array.copy()
-                for index_state_id in index_states:
-                    index_state = self.frame.symbol_state_space[index_state_id]
+                for index_state_index in index_states:
+                    index_state = self.frame.symbol_state_space[index_state_index]
                     if not (index_state and isinstance(index_state, State)):
                         continue
                     index_value = index_state.value
@@ -350,14 +360,14 @@ class ContainerStmtsMixin:
                         break
 
             if tangping_flag:
-                new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, array_state_id, stmt, array_override=array_state.array)
+                new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, array_state_index, stmt, array_override=array_state.array)
                 new_array_state: State = self.frame.symbol_state_space[new_array_state_index]
                 self.make_state_tangping(new_array_state)
                 new_array_state.tangping_elements.update(source_states)
                 defined_symbol_states.add(new_array_state_index)
 
             elif tmp_array != array_state.array:
-                new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, array_state_id, stmt, array_override=tmp_array)
+                new_array_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, array_state_index, stmt, array_override=tmp_array)
                 new_array_state: State = self.frame.symbol_state_space[new_array_state_index]
                 defined_symbol_states.add(new_array_state_index)
 
@@ -412,7 +422,6 @@ class ContainerStmtsMixin:
         used_array_states: set = self.read_used_states(used_array_index, in_states)
 
         source_index = status.used_symbols[1]
-        source_array = self.frame.symbol_state_space[used_array_index]
         source_states: set = self.read_used_states(source_index, in_states)
 
         defined_array_symbol = self.frame.symbol_state_space[status.defined_symbol]
@@ -422,20 +431,19 @@ class ContainerStmtsMixin:
         defined_symbol_states = set()
 
         array_state_to_extend: list[set] = []
+        for source_state_index in source_states:
+            source_state = self.frame.symbol_state_space[source_state_index]
+            if not (source_state and isinstance(source_state, State)):
+                continue
+
+            tmp_array = source_state.array
+            for index in range(len(tmp_array)):
+                util.add_to_list_with_default_set(array_state_to_extend, index, tmp_array[index])
+
         for target_state_index in used_array_states:
             target_state = self.frame.symbol_state_space[target_state_index]
             if not (target_state and isinstance(target_state, State)):
                 continue
-
-            for source_state_index in source_states:
-                source_state = self.frame.symbol_state_space[source_state_index]
-                if not (source_state and isinstance(source_state, State)):
-                    continue
-
-                tmp_array = source_state.array
-                for index in range(len(tmp_array)):
-                    array_length = len(array_state_to_extend)
-                    util.add_to_list_with_default_set(array_state_to_extend, index, tmp_array[index])
 
             if array_state_to_extend:
                 new_target_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, target_state_index, stmt)
@@ -444,11 +452,10 @@ class ContainerStmtsMixin:
                     for element in array_state_to_extend:
                         new_target_state.tangping_elements.update(element)
                 else:
-                    new_target_state.array.extend(array_state_to_extend)
+                    new_target_state.array.extend(s.copy() for s in array_state_to_extend)
                 defined_symbol_states.add(new_target_state_index)
             else:
                 new_target_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, target_state_index, stmt)
-                new_target_state: State = self.frame.symbol_state_space[new_target_state_index]
                 defined_symbol_states.add(new_target_state_index)
 
         defined_array_symbol.states = defined_symbol_states
@@ -483,7 +490,7 @@ class ContainerStmtsMixin:
                 if each_source_state.tangping_flag:
                     new_receiver_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, each_receiver_state_index, stmt)
                     new_receiver_state: State = self.frame.symbol_state_space[new_receiver_state_index]
-                    if each_receiver_state.tangping_flag:
+                    if not each_receiver_state.tangping_flag:
                         self.make_state_tangping(new_receiver_state)
                     new_receiver_state.tangping_elements.update(each_source_state.tangping_elements)
                     defined_symbol.states.add(new_receiver_state_index)
@@ -573,7 +580,7 @@ class ContainerStmtsMixin:
                     source_states_set.update(array_content)
 
         if not source_states_set:
-            return
+            return P2ResultFlag()
 
         for each_array_state_index in array_state_indexes:
             array_state = self.frame.symbol_state_space[each_array_state_index]
@@ -584,20 +591,20 @@ class ContainerStmtsMixin:
             tangping_flag = array_state.tangping_flag
             if not tangping_flag:
                 tmp_array = array_state.array.copy()
-                for start_state_id in start_state_indexes:
-                    start_state = self.frame.symbol_state_space[start_state_id]
+                for start_state_index in start_state_indexes:
+                    start_state = self.frame.symbol_state_space[start_state_index]
                     if not isinstance(start_state, State) or start_state.state_type == STATE_TYPE_KIND.ANYTHING:
                         tangping_flag = True
                         break
 
-                    for end_state_id in end_state_indexes:
-                        end_state = self.frame.symbol_state_space[end_state_id]
+                    for end_state_index in end_state_indexes:
+                        end_state = self.frame.symbol_state_space[end_state_index]
                         if not isinstance(end_state, State) or end_state.state_type == STATE_TYPE_KIND.ANYTHING:
                             tangping_flag = True
                             break
 
-                        for step_state_id in step_state_indexes:
-                            step_state = self.frame.symbol_state_space[step_state_id]
+                        for step_state_index in step_state_indexes:
+                            step_state = self.frame.symbol_state_space[step_state_index]
                             if not isinstance(step_state, State) or step_state.state_type == STATE_TYPE_KIND.ANYTHING:
                                 tangping_flag = True
                                 break
@@ -702,18 +709,18 @@ class ContainerStmtsMixin:
             tmp_array: list = []
 
             tangping_flag = True
-            for start_state_id in start_state_indexes:
-                start_state = self.frame.symbol_state_space[start_state_id]
+            for start_state_index in start_state_indexes:
+                start_state = self.frame.symbol_state_space[start_state_index]
                 if not isinstance(start_state, State) or start_state.state_type == STATE_TYPE_KIND.ANYTHING:
                     break
 
-                for end_state_id in end_state_indexes:
-                    end_state = self.frame.symbol_state_space[end_state_id]
+                for end_state_index in end_state_indexes:
+                    end_state = self.frame.symbol_state_space[end_state_index]
                     if not isinstance(end_state, State) or end_state.state_type == STATE_TYPE_KIND.ANYTHING:
                         break
 
-                    for step_state_id in step_state_indexes:
-                        step_state = self.frame.symbol_state_space[step_state_id]
+                    for step_state_index in step_state_indexes:
+                        step_state = self.frame.symbol_state_space[step_state_index]
                         if not isinstance(step_state, State) or step_state.state_type == STATE_TYPE_KIND.ANYTHING:
                             break
 

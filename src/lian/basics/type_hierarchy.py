@@ -92,11 +92,14 @@ class TypeHierarchy:
                 )
             )
 
-    def analyze_method_in_class(self, class_decl_stmt, scope_hierarchy):
-        method_decls = scope_hierarchy.slow_query(
-            (scope_hierarchy.scope_id == class_decl_stmt.stmt_id) &
-            ((scope_hierarchy.scope_kind == LIAN_SYMBOL_KIND.METHOD_KIND)|(scope_hierarchy.scope_kind == LIAN_SYMBOL_KIND.CLASS_KIND))
-        )
+    def analyze_method_in_class(self, class_decl_stmt, scope_hierarchy, methods_by_scope=None):
+        if methods_by_scope is not None:
+            method_decls = methods_by_scope.get(class_decl_stmt.stmt_id, ())
+        else:
+            method_decls = scope_hierarchy.slow_query(
+                (scope_hierarchy.scope_id == class_decl_stmt.stmt_id) &
+                ((scope_hierarchy.scope_kind == LIAN_SYMBOL_KIND.METHOD_KIND)|(scope_hierarchy.scope_kind == LIAN_SYMBOL_KIND.CLASS_KIND))
+            )
         all_method_info = []
         for each_method in method_decls:
             all_method_info.append(MethodInClass(
@@ -119,13 +122,21 @@ class TypeHierarchy:
 
         # obtain class decls
         class_decl_stmts = scope_hierarchy.query_index_column_value("scope_kind", LIAN_SYMBOL_KIND.CLASS_KIND)
+        if len(class_decl_stmts) == 0:
+            return
+
+        methods_by_scope = {}
+        target_kinds = (LIAN_SYMBOL_KIND.METHOD_KIND, LIAN_SYMBOL_KIND.CLASS_KIND)
+        for row in scope_hierarchy:
+            if row.scope_kind in target_kinds:
+                methods_by_scope.setdefault(row.scope_id, []).append(row)
 
         for each_stmt in class_decl_stmts:
             # analyze each class decl
             self.analyze_class_decl_and_save_result(unit_id, each_stmt.stmt_id, each_stmt)
 
             # analyze method in class
-            self.analyze_method_in_class(each_stmt, scope_hierarchy)
+            self.analyze_method_in_class(each_stmt, scope_hierarchy, methods_by_scope)
 
     def adjust_method_in_class_and_save(self, class_id):
         if class_id in self.analyzed_class_ids:

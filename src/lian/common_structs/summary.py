@@ -204,7 +204,7 @@ class MethodSummaryTemplate:
         self.raw_to_new_index.update(updated_raw_to_new_index)
 
 @dataclasses.dataclass
-class DeferedIndexUpdate:
+class DeferredIndexUpdate:
     state_index : int
     state_symbol_id : int
     stmt_id : int
@@ -214,7 +214,7 @@ class DeferedIndexUpdate:
 
 
     def __eq__(self, other):
-        if not isinstance(other, DeferedIndexUpdate):
+        if not isinstance(other, DeferredIndexUpdate):
             return False
         return (
             self.state_index == other.state_index and
@@ -226,6 +226,9 @@ class DeferedIndexUpdate:
 
     def __hash__(self):
         return hash((self.state_index, self.state_symbol_id, self.stmt_id))
+
+
+DeferedIndexUpdate = DeferredIndexUpdate
 
 @dataclasses.dataclass
 class MethodSummaryInstance(MethodSummaryTemplate):

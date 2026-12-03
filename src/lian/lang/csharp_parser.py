@@ -4,6 +4,84 @@ from lian.lang import common_parser
 import copy
 
 class Parser(common_parser.Parser):
+    def init(self):
+        self._literal_map = {
+            "null_literal"                      : self.regular_literal,
+            "boolean_literal"                   : self.regular_literal,
+            "character_literal"                 : self.character_literal,
+            "integral_literal"                  : self.regular_number_literal,
+            "integer_literal"                   : self.regular_number_literal,
+            "real_literal"                      : self.regular_number_literal,
+            "string_literal"                    : self.string_literal,
+            "raw_string_literal"                : self.string_literal,
+            "verbatim_string_literal"           : self.string_literal,
+            "this_expression"                   : self.this_literal,
+            "base_expression"                   : self.base_literal,
+            "global"                            : self.regular_literal,
+            "interpolated_string_expression"    : self.string_literal,
+            "interpolation"                     : self.interpolation,
+        }
+        self._declaration_map = {
+            "field_declaration":                self.variable_declaration,
+            "variable_declaration":             self.variable_declaration,
+            "class_declaration":                self.class_declaration,
+            "record_declaration":               self.class_declaration,
+            "interface_declaration":            self.class_declaration,
+            "enum_declaration":                 self.enum_declaration,
+            "constructor_declaration":          self.method_declaration,
+            "method_declaration":               self.method_declaration,
+            "destructor_declaration":           self.destructor_declaration,
+            "property_declaration":             self.property_declaration,
+        }
+        self._statement_map = {
+            "labeled_statement":            self.label_statement,
+            "if_statement":                 self.if_statement,
+            "while_statement":              self.while_statement,
+            "for_statement":                self.for_statement,
+            "for_each_statement":           self.each_statement,
+            "goto_statement":               self.goto_statement,
+            "do_statement":                 self.dowhile_statement,
+            "break_statement":              self.break_statement,
+            "continue_statement":           self.continue_statement,
+            "return_statement":             self.return_statement,
+            "yield_statement":              self.yield_statement,
+            "throw_statement":              self.throw_statement,
+            "try_statement":                self.try_statement,
+            "using_statement":              self.using_statement,
+            "switch_statement":             self.switch_statement,
+            "empty_statement":              self.empty_statement,
+            "checked_statement":            self.checked_statement,
+        }
+        self._expression_map = {
+            "assignment_expression"     : self.assignment_expression,
+            "binary_expression"         : self.binary_expression,
+            "lambda_expression"         : self.lambda_expression,
+            "as_expression"             : self.as_expression,
+            "throw_expression"          : self.throw_expression,
+            "default_expression"        : self.default_expression,
+            "switch_expression "        : self.switch_expression,
+            "switch_expression_arm"     : self.switch_expression_arm,
+            "parenthesized_expression"  : self.parenthesized_expression,
+            "postfix_unary_expression"  : self.postfix_unary_expression,
+            "prefix_unary_expression"   : self.prefix_unary_expression,
+            "size_of_expression"        : self.size_of_expression,
+            "type_of_expression"        : self.type_of_expression,
+            "qualified_name"            : self.member_expression,
+            "member_access_expression"  : self.member_expression,
+            "with_expression"           : self.with_expression,
+            "invocation_expression"     : self.invocation_expression,
+            "cast_expression"           : self.cast_expression,
+            "ref_expression"            : self.ref_expression,
+            "conditional_expression"    : self.conditional_expression,
+            "range_expression"          : self.range_expression,
+            "element_access_expression" : self.element_access_expression,
+            "is_pattern_expression"     : self.is_pattern_expression,
+            "array_creation_expression" : self.new_array,
+            "initializer_expression"    : self.initializer_expression,
+            "object_creation_expression": self.object_creation_expression,
+            "tuple_expression"          : self.tuple_expression,
+        }
+
     def is_comment(self, node):
         return node.type in ["comment"]
 
@@ -32,19 +110,7 @@ class Parser(common_parser.Parser):
         return handler(node, statements)
 
     def check_declaration_handler(self, node):
-        DECLARATION_HANDLER_MAP = {
-            "field_declaration":                self.variable_declaration,
-            "variable_declaration":             self.variable_declaration,
-            "class_declaration":                self.class_declaration,
-            "record_declaration":               self.class_declaration,
-            "interface_declaration":            self.class_declaration,
-            "enum_declaration":                 self.enum_declaration,
-            "constructor_declaration":          self.method_declaration,
-            "method_declaration":               self.method_declaration,
-            "destructor_declaration":           self.destructor_declaration,
-            "property_declaration":             self.property_declaration,
-        }
-        return DECLARATION_HANDLER_MAP.get(node.type, None)
+        return self._declaration_map.get(node.type, None)
 
     def variable_declaration(self, node, statements):
         modifier = self.find_children_by_type(node, "modifier")
@@ -475,27 +541,7 @@ class Parser(common_parser.Parser):
 
 
     def check_statement_handler(self, node):
-        STATEMENT_HANDLER_MAP = {
-            "labeled_statement":            self.label_statement,
-            "if_statement":                 self.if_statement,
-            "while_statement":              self.while_statement,
-            "for_statement":                self.for_statement,
-            "for_each_statement":           self.each_statement,
-            "goto_statement":               self.goto_statement,
-            "do_statement":                 self.dowhile_statement,
-            "break_statement":              self.break_statement,
-            "continue_statement":           self.continue_statement,
-            "return_statement":             self.return_statement,
-            "yield_statement":              self.yield_statement,
-            "throw_statement":              self.throw_statement,
-            "try_statement":                self.try_statement,
-            "using_statement":              self.using_statement,
-            "yield_statement":              self.yield_statement,
-            "switch_statement":             self.switch_statement,
-            "empty_statement":              self.empty_statement,
-            "checked_statement":            self.checked_statement,
-        }
-        return STATEMENT_HANDLER_MAP.get(node.type, None)
+        return self._statement_map.get(node.type, None)
 
     def label_statement(self, node, statements):
         name = node.named_children[0]
@@ -830,58 +876,10 @@ class Parser(common_parser.Parser):
         return shadow_expr
 
     def obtain_literal_handler(self, node):
-        LITERAL_MAP = {
-            "null_literal"                      : self.regular_literal,
-            "boolean_literal"                   : self.regular_literal,
-            "character_literal"                 : self.character_literal,
-            "integral_literal"                  : self.regular_number_literal,
-            "integer_literal"                   : self.regular_number_literal,
-            "real_literal"                      : self.regular_number_literal,
-            "string_literal"                    : self.string_literal,
-            "raw_string_literal"                : self.string_literal,
-            "verbatim_string_literal"           : self.string_literal,
-            "this_expression"                   : self.this_literal,
-            "base_expression"                   : self.base_literal,
-            "global"                            : self.regular_literal,
-            "interpolated_string_expression"    : self.string_literal,
-            "interpolation"                     : self.interpolation
-        }
-        return LITERAL_MAP.get(node.type, None)
-
-
-
+        return self._literal_map.get(node.type, None)
 
     def check_expression_handler(self, node):
-        EXPRESSION_HANDLER_MAP = {
-            "assignment_expression"     : self.assignment_expression,
-            "binary_expression"         : self.binary_expression,
-            "lambda_expression"         : self.lambda_expression,
-            "as_expression"             : self.as_expression,
-            "throw_expression"          : self.throw_expression,
-            "default_expression"        : self.default_expression,
-            "switch_expression "     : self.switch_expression,
-            "switch_expression_arm"     : self.switch_expression_arm,
-            "parenthesized_expression"  : self.parenthesized_expression,
-            "postfix_unary_expression"  : self.postfix_unary_expression,
-            "prefix_unary_expression"   : self.prefix_unary_expression,
-            "size_of_expression"        : self.size_of_expression,
-            "type_of_expression"        : self.type_of_expression,
-            "qualified_name"            : self.member_expression,
-            "member_access_expression"  : self.member_expression,
-            "with_expression"           : self.with_expression,
-            "invocation_expression"     : self.invocation_expression,
-            "cast_expression"           : self.cast_expression,
-            "ref_expression"            : self.ref_expression,
-            "conditional_expression"    : self.conditional_expression,
-            "range_expression"          : self.range_expression,
-            "element_access_expression" : self.element_access_expression,
-            "is_pattern_expression"     : self.is_pattern_expression,
-            "array_creation_expression" : self.new_array,
-            "initializer_expression"    :self.initializer_expression,
-            "object_creation_expression": self.object_creation_expression,
-            "tuple_expression"          : self.tuple_expression,
-        }
-        return EXPRESSION_HANDLER_MAP.get(node.type, None)
+        return self._expression_map.get(node.type, None)
 
     def tuple_expression(self, node, statements):
             tmp_var = self.tmp_variable()
@@ -989,7 +987,7 @@ class Parser(common_parser.Parser):
         body = self.find_child_by_field(node, "body")
         if self.is_expression(body):
             shadow_expr = self.parse(body, new_body)
-            new_body.append({"return": {"target": shadow_expr}})
+            new_body.append({"return_stmt": {"name": shadow_expr}})
         else:
             for stmt in body.named_children:
                 if self.is_comment(stmt):
@@ -997,7 +995,7 @@ class Parser(common_parser.Parser):
 
                 shadow_expr = self.parse(stmt, new_body)
                 if stmt == body.named_children[-1]:
-                    new_body.append({"return": {"target": shadow_expr}})
+                    new_body.append({"return_stmt": {"name": shadow_expr}})
 
         self.append_stmts(statements, node, {"method_decl": {"name": tmp_func, "parameters": parameters, "body": new_body}})
 

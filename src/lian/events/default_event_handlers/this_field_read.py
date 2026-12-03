@@ -12,9 +12,8 @@ from lian.config.constants import (
 import lian.events.event_return as er
 from lian.util import util
 from lian.util.loader import Loader
-from lian.config.constants import LIAN_INTERNAL
 
-def check_this_read(receiver_symbol, receiver_states, frame):
+def is_this_receiver(receiver_symbol, receiver_states, frame):
     this_flag = False
     if len(receiver_states) != 0:
         for each_receiver_state_index in receiver_states:
@@ -25,6 +24,8 @@ def check_this_read(receiver_symbol, receiver_states, frame):
     if receiver_symbol.name != LIAN_INTERNAL.THIS and this_flag == False:
         return False
     return True
+
+check_this_read = is_this_receiver
 
 def resolve_this_field_method(data: EventData):
     in_data = data.in_data
@@ -48,29 +49,34 @@ def resolve_this_field_method(data: EventData):
         return app_return
     # Lazily index methods by name across the class hierarchy without copying MethodInClass objects.
     current_class_id = loader.convert_method_id_to_class_id(frame.method_id)
-    methods_by_name = None
+    cache_key = (current_class_id, tuple(frame.classes_of_method or ()))
+    cache = getattr(frame, "_this_methods_by_name_cache", None)
+    if cache is None:
+        cache = {}
+        frame._this_methods_by_name_cache = cache
 
     def _get_methods_by_name():
-        nonlocal methods_by_name
+        methods_by_name = cache.get(cache_key)
         if methods_by_name is None:
             methods_by_name = {}
             seen_classes = set()
-            for cid in (current_class_id, *(frame.classes_of_method or ())):
+            for cid in (current_class_id, *cache_key[1]):
                 if cid in seen_classes:
                     continue
                 seen_classes.add(cid)
                 for method in loader.get_methods_in_class(cid):
                     methods_by_name.setdefault(method.name, []).append(method.stmt_id)
+            cache[cache_key] = methods_by_name
         return methods_by_name
 
-    for each_receiver_state_index in receiver_states:
+    for each_receiver_state_index in tuple(receiver_states):
         each_receiver_state : State = frame.symbol_state_space[each_receiver_state_index]
         if not isinstance(each_receiver_state, State):
             continue
 
         for each_field_state_index in field_states:
             each_field_state = frame.symbol_state_space[each_field_state_index]
-            if not isinstance(each_field_state, State):
+            if not isinstance(each_field_state, State) or each_field_state.value is None:
                 continue
             field_name = str(each_field_state.value)
             if len(field_name) == 0:

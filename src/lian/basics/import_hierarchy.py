@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from collections import deque
 import pprint
 import re
 import networkx as nx
@@ -90,50 +91,36 @@ class ImportHierarchy:
         return "private" in attrs
 
     def search_public_symbols_from_scope_hierarchy(self, scope_hierarchy):
-        internal_symbols = []
+        target_kinds = (
+            LIAN_SYMBOL_KIND.VARIABLE_DECL,
+            LIAN_SYMBOL_KIND.CLASS_KIND,
+            LIAN_SYMBOL_KIND.METHOD_KIND,
+            LIAN_SYMBOL_KIND.NAMESPACE_KIND,
+        )
+        rows_by_scope = {}
+        for row in scope_hierarchy:
+            if row.scope_kind in target_kinds:
+                rows_by_scope.setdefault(row.scope_id, []).append(row)
 
-        worklist = [0]
+        internal_symbols = []
+        worklist = deque([0])
         visited = set()
-        public_scopes = set([0])
+        public_scopes = {0}
         while worklist:
-            scope_id = worklist.pop(0)
+            scope_id = worklist.popleft()
             if scope_id in visited:
                 continue
             visited.add(scope_id)
 
-            scope_results = []
-            if scope_id in public_scopes:
-                scope_results = scope_hierarchy.slow_query(
-                    (
-                        scope_hierarchy.scope_id == scope_id
-                    ) & (
-                        scope_hierarchy.scope_kind.isin((
-                            LIAN_SYMBOL_KIND.VARIABLE_DECL,
-                            LIAN_SYMBOL_KIND.CLASS_KIND,
-                            LIAN_SYMBOL_KIND.METHOD_KIND,
-                            LIAN_SYMBOL_KIND.NAMESPACE_KIND,
-                        ))
-                    )
-                )
-            else:
-                scope_results = scope_hierarchy.slow_query(
-                    (
-                        scope_hierarchy.scope_id == scope_id
-                    ) & (
-                        scope_hierarchy.scope_kind.isin((
-                            LIAN_SYMBOL_KIND.CLASS_KIND,
-                            LIAN_SYMBOL_KIND.METHOD_KIND,
-                            LIAN_SYMBOL_KIND.NAMESPACE_KIND,
-                        ))
-                    )
-                )
-
-            for row in scope_results:
+            is_public_scope = scope_id in public_scopes
+            for row in rows_by_scope.get(scope_id, ()):
+                if not is_public_scope and row.scope_kind == LIAN_SYMBOL_KIND.VARIABLE_DECL:
+                    continue
                 if self.is_private_attr(row.attrs):
                     continue
 
                 if row.scope_kind == LIAN_SYMBOL_KIND.METHOD_KIND:
-                    if scope_id in public_scopes:
+                    if is_public_scope:
                         internal_symbols.append(row)
                     elif "static" in row.attrs:
                         internal_symbols.append(row)
@@ -150,8 +137,7 @@ class ImportHierarchy:
     def analyze_unit_public_symbols(self, unit_id):
         # start analysis from scope_hierarchy
         scope_hierarchy = self.loader.get_unit_scope_hierarchy(unit_id)
-        gir = self.loader.get_unit_gir(unit_id)
-        if util.is_empty(scope_hierarchy) or util.is_empty(gir):
+        if util.is_empty(scope_hierarchy):
             return
 
         internal_symbols = self.search_public_symbols_from_scope_hierarchy(scope_hierarchy)
@@ -325,7 +311,9 @@ class ImportHierarchy:
             new_node.symbol_name = alias
         return new_node
 
-    def analyze_import_stmt(self, unit_id, unit_info, stmt, external_symbols = []):
+    def analyze_import_stmt(self, unit_id, unit_info, stmt, external_symbols = None):
+        if external_symbols is None:
+            external_symbols = []
         # if unit_id == 13:
         # pdb.set_trace()
         if self.validate_import_stmt(unit_info, stmt) == INVALID:

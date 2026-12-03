@@ -73,7 +73,7 @@ class SFGNode:
     )
 
     # @profile
-    def __init__(self, node_type=-1, def_stmt_id=-1, method_id=-1, index=-1, node_id=-1, context=None, stmt=None, name="ep", access_path=[]):
+    def __init__(self, node_type=-1, def_stmt_id=-1, method_id=-1, index=-1, node_id=-1, context=None, stmt=None, name="ep", access_path=None):
         # Node type
         self.node_type = node_type
         # The stmt_id where this node is defined
@@ -93,7 +93,7 @@ class SFGNode:
         #self.method_name=None
         #self.module_name=None
         self.line_no = -1
-        self.access_path = access_path
+        self.access_path = [] if access_path is None else access_path
         # if access_path:
         #     self.access_path = util.access_path_formatter(access_path)
         self.operation = ""
@@ -163,7 +163,8 @@ class SFGNode:
         )
 
     def from_tuple(self, tup):
-        self.node_type, self.def_stmt_id, self.index, self.node_id, self.context_id, self.name, self.stmt, self.line_no, self.operation, self.access_path= tup
+        self.node_type, self.def_stmt_id, self.index, self.node_id, self.context_id, self.name, self.stmt, self.line_no, self.operation, self.access_path = tup
+        self._hash = hash((self.node_type, self.def_stmt_id, self.index, self.node_id, self.context_id))
         return self
 
 @dataclasses.dataclass(slots=True)

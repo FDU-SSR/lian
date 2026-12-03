@@ -20,7 +20,7 @@ from lian.util.loader.basic_loaders import (
     ClassIDToMethodIDLoader,
     ClassIDToMethodsLoader,
     ClassIDToStmtIDLoader,
-    ClassIdToNameLoader,
+    ClassIDToNameLoader,
     EntryPointsLoader,
     ExternalSymbolIDCollectionLoader,
     GroupedMethodsLoader,
@@ -188,7 +188,7 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_FIELD_ID_PATH)
         )
 
-        self._class_id_to_class_name_loader = ClassIdToNameLoader(
+        self._class_id_to_class_name_loader = ClassIDToNameLoader(
             os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_CLASS_NAME_PATH)
         )
 
@@ -430,7 +430,7 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p2_path, config.METHOD_SUMMARY_TEMPLATE_PATH),
         )
 
-        self._method_summary_template_instance = MethodSummaryLoader(
+        self._method_summary_instance_loader = MethodSummaryLoader(
             os.path.join(self.semantic_p3_path, config.METHOD_SUMMARY_INSTANCE_PATH),
         )
 
@@ -555,18 +555,18 @@ class Loader(LoaderQueryMixin):
         self._callee_parameter_mapping_p3_loader: CalleeParameterMapping = CalleeParameterMapping(
             options,
             [],
-            os.path.join(self.semantic_p2_path, config.CALLEE_PARAMETER_MAPPING_BUNDLE_PATH_P3),
+            os.path.join(self.semantic_p3_path, config.CALLEE_PARAMETER_MAPPING_BUNDLE_PATH_P3),
             config.LRU_CACHE_CAPACITY,
             config.P2_BUNDLE_CACHE_CAPACITY
         )
 
-        self.method_header_cache = util.LRUCache(config.METHOD_HEADER_CACHE_CAPABILITY)
+        self.method_header_cache = util.LRUCache(config.METHOD_HEADER_CACHE_CAPACITY)
         self._method_decl_parameters_cache = util.LRUCache(
-            config.METHOD_HEADER_CACHE_CAPABILITY
+            config.METHOD_HEADER_CACHE_CAPACITY
         )
-        self.method_body_cache = util.LRUCache(config.METHOD_BODY_CACHE_CAPABILITY)
+        self.method_body_cache = util.LRUCache(config.METHOD_BODY_CACHE_CAPACITY)
         self._method_gir_viewer_cache = util.LRUCache(config.P2_DECODED_CACHE_CAPACITY)
-        self.stmt_scope_cache = util.LRUCache(config.STMT_SCOPE_CACHE_CAPABILITY)
+        self.stmt_scope_cache = util.LRUCache(config.STMT_SCOPE_CACHE_CAPACITY)
 
         self._all_loaders = self.init_loading()
 
@@ -900,8 +900,8 @@ class Loader(LoaderQueryMixin):
     def is_parameter_decl(self, parameter_id):
         return self._method_id_to_parameter_id_loader.is_parameter_decl(parameter_id)
 
-    def is_parameter_decl_of_method(self, method_id, parameter_id):
-        return self._method_id_to_parameter_id_loader.is_parameter_decl_of_method(method_id, parameter_id)
+    def is_parameter_decl_of_method(self, parameter_id, method_id):
+        return self._method_id_to_parameter_id_loader.is_parameter_decl_of_method(parameter_id, method_id)
 
     def convert_class_id_to_method_ids(self, class_id):
         return self._class_id_to_method_id_loader.convert_one_to_many(class_id)
@@ -912,8 +912,8 @@ class Loader(LoaderQueryMixin):
     def convert_method_id_to_class_id(self, method_id):
         return self._class_id_to_method_id_loader.convert_many_to_one(method_id)
 
-    def is_method_decl_of_class(self, class_id, method_id):
-        return self._class_id_to_method_id_loader.is_method_decl_of_class(class_id, method_id)
+    def is_method_decl_of_class(self, method_id, class_id):
+        return self._class_id_to_method_id_loader.is_method_decl_of_class(method_id, class_id)
 
     def save_class_id_to_members(self, class_id, class_members):
         return self._class_id_to_members_loader.save(class_id, class_members)
@@ -1390,10 +1390,10 @@ class Loader(LoaderQueryMixin):
         return self._method_summary_template_loader.save(method_id, template)
 
     def get_method_summary_instance(self, context_id):
-        return self._method_summary_template_instance.get(context_id)
+        return self._method_summary_instance_loader.get(context_id)
 
     def save_method_summary_instance(self, context_id, instance):
-        return self._method_summary_template_instance.save(context_id, instance)
+        return self._method_summary_instance_loader.save(context_id, instance)
 
     def get_parameter_mapping_p2(self, call_site):
         return self._callee_parameter_mapping_p2_loader.get_item_by_id(call_site)
