@@ -106,13 +106,13 @@ class ExternSystem:
                     if file_path.endswith(".yaml"):
                         configuration_files.append(file_path)
 
-    def safe_read_configuration_element(self, rule, element, default = []):
+    def safe_read_configuration_element(self, rule, element, default = None):
         if rule:
             if element in rule:
                 content = rule[element]
                 if content:
                     return content
-        return default
+        return [] if default is None else default
 
     def validate_configuration_data(self, data):
         if not isinstance(data, dict):
@@ -127,9 +127,9 @@ class ExternSystem:
         return True
 
     def validate_configuration_rule(self, each_rule):
-        if each_rule:
-            if "name" not in each_rule or "dst" not in each_rule:
-                return False
+        if not each_rule or "name" not in each_rule or "dst" not in each_rule:
+            return False
+        return True
 
     def split_name_to_class_and_method_name(self, name, separator = "."):
         splitted_name = name.split(separator)
@@ -161,7 +161,7 @@ class ExternSystem:
                 elif each_split.startswith("%arg"):
                     pos = self.extract_argument_number(each_split)
                     if util.is_available(pos):
-                        results.append(ConfigurationItem(kind=CONFIG_ITEM_Kind.ARG, arg_pos=index))
+                        results.append(ConfigurationItem(kind=CONFIG_ITEM_Kind.ARG, arg_pos=pos))
                 elif each_split.startswith("%this"):
                     results.append(ConfigurationItem(kind=CONFIG_ITEM_Kind.THIS))
         return results
@@ -223,59 +223,56 @@ class ExternSystem:
         if self.options.debug:
             pprint.pprint(self.lang_to_externs)
 
-    def copy_src_state_indexes(self, frame, state_analysis, status, stmt_id, src_state_indexes):
+    def copy_src_state_indexes(self, frame, state_analysis, status, stmt_id, stmt, src_state_indexes):
         new_src_states = set()
         for state_index in src_state_indexes:
             new_state_index = state_analysis.create_copy_of_state_and_add_space(
-                status, stmt_id, state_index, overwritten_flag = True
+                status, stmt_id, state_index, stmt
             )
             new_state = frame.symbol_state_space[new_state_index]
-            new_state.access_path.append(AccessPoint(
-                kind = ACCESS_POINT_KIND.BUILTIN_METHOD,
-                state_id=new_state.state_id,
-            ))
+            if isinstance(new_state, State):
+                new_state.access_path.append(AccessPoint(
+                    kind = ACCESS_POINT_KIND.BUILTIN_METHOD,
+                    state_id=new_state.state_id,
+                ))
             new_src_states.add(new_state_index)
-        return new_state_index
+        return new_src_states
 
     def exec_configuration_rule(self, rule, data):
-        stmt_id = data.stmt_id
-        status = data.status
-        frame = data.frame
-        state_analysis = data.state_analysis
+        in_data = data.in_data
+        stmt_id = in_data.stmt_id
+        stmt = in_data.stmt
+        status = in_data.status
+        frame = in_data.frame
+        state_analysis = in_data.state_analysis
 
         all_arg_state_indexes = []
-        arg_symbol_indexes = []
-        if len(status.used_symbols) > 1:
-            arg_symbol_indexes = status.used_symbols[1:]
-
+        arg_symbol_indexes = status.used_symbols[1:] if len(status.used_symbols) > 1 else []
         for symbol_index in arg_symbol_indexes:
-            state_indexes = data.state_analysis.read_used_states(symbol_index, data.in_states)
+            state_indexes = state_analysis.read_used_states(symbol_index, in_data.in_states)
             all_arg_state_indexes.append(state_indexes)
 
-        defined_symbol = data.defined_symbol
+        defined_symbol = in_data.defined_symbol
 
         src_state_indexes = set()
-        for each_src_item in rule.src_state_indexes:
+        for each_src_item in rule.src:
             if each_src_item.kind == CONFIG_ITEM_Kind.ARG:
-                if each_src_item.arg_pos < len(all_arg_state_indexes):
-                    current_states = all_arg_state_indexes[each_src_item.arg_pos]
-                    src_state_indexes.update(current_states)
-            elif each_src_item.kind == CONFIG_ITEM_Kind.RETURN:
+                if 0 <= each_src_item.arg_pos < len(all_arg_state_indexes):
+                    src_state_indexes.update(all_arg_state_indexes[each_src_item.arg_pos])
+            elif each_src_item.kind == CONFIG_ITEM_Kind.RETURN and isinstance(defined_symbol, Symbol):
                 src_state_indexes.update(defined_symbol.states)
-            elif each_src_item.kind == CONFIG_ITEM_Kind.THIS:
-                pass
 
-        for each_dst_item in rule.dst_results:
+        for each_dst_item in rule.dst:
             if each_dst_item.kind == CONFIG_ITEM_Kind.ARG:
-                if each_dst_item.arg_pos + 1 < len(status.used_symbols):
-                    arg_symbol = status.used_symbols[each_dst_item.arg_pos + 1]
+                sym_pos = each_dst_item.arg_pos + 1
+                if 0 < sym_pos < len(status.used_symbols):
+                    arg_symbol = frame.symbol_state_space[status.used_symbols[sym_pos]]
                     if isinstance(arg_symbol, Symbol):
-                        pass
-                    arg_symbol.states = self.copy_src_state_indexes(frame, state_analysis, status, stmt_id, src_state_indexes)
-            elif each_dst_item.kind == CONFIG_ITEM_Kind.RETURN:
-                defined_symbol.states = src_state_indexes
-            elif each_dst_item.kind == CONFIG_ITEM_Kind.THIS:
-                pass
+                        arg_symbol.states = self.copy_src_state_indexes(
+                            frame, state_analysis, status, stmt_id, stmt, src_state_indexes
+                        )
+            elif each_dst_item.kind == CONFIG_ITEM_Kind.RETURN and isinstance(defined_symbol, Symbol):
+                defined_symbol.states = set(src_state_indexes)
 
     def exec_mock_code(self, rule, data):
         in_data = data.in_data
@@ -354,12 +351,13 @@ class ExternSystem:
 
         if len(unanalyzed_method_ids) != 0:
             flag = in_data.p2result_flag
-            flag.interruption_flag = True,
+            flag.interruption_flag = True
             flag.interruption_data = InterruptionData(
                 caller_id = frame.method_id,
                 call_stmt_id = in_data.stmt_id,
-                callee_ids = unanalyzed_method_ids
+                callee_ids = list(unanalyzed_method_ids)
             )
+            data.out_data = flag
             return er.EventHandlerReturnKind.INTERRUPTION_CALL
 
         return er.EventHandlerReturnKind.SUCCESS

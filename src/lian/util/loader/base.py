@@ -2,6 +2,7 @@
 
 import operator
 import os
+import numpy
 from dataclasses import dataclass
 
 from lian.config import config, schema
@@ -285,10 +286,13 @@ class GeneralLoader:
                 saved = bundle_df.save(bundle_path)
             if not saved or not os.path.exists(bundle_path):
                 util.error(f"Failed to export bundle to {bundle_path}; clearing corrupted active bundle.")
+                for item_id in self.active_bundle:
+                    self.item_id_to_bundle_id.pop(item_id, None)
                 self.active_bundle = {}
                 self.active_bundle_length = 0
                 self.active_bundle_bytes = 0
                 self.active_item_bytes = {}
+                self._indexing_dirty = True
                 return
 
             if self.cache_on_export and bundle_df is not None:
@@ -363,15 +367,22 @@ class OneToManyMapLoader:
         self._dirty = False
 
     def save(self, one, many):
+        if many is None:
+            return
+        if isinstance(many, (int, float, numpy.integer, numpy.floating)):
+            self.one_to_many[one] = [many]
+            self.many_to_one[many] = one
+            self._dirty = True
+            return
         if len(many) == 0:
             return
 
-        if isinstance(many, set):
+        if isinstance(many, (set, numpy.ndarray)):
             many = list(many)
 
         self.one_to_many[one] = many
 
-        if isinstance(many, (int, float, str)):
+        if isinstance(many, str):
             self.many_to_one[many] = one
         else:
             for each_id in many:
@@ -404,6 +415,10 @@ class OneToManyMapLoader:
         df = DataModel().load(self.path)
         for row in df:
             one, many = row.raw_data()
+            if isinstance(many, numpy.ndarray):
+                many = many.tolist()
+            elif not isinstance(many, (list, tuple, set)):
+                many = [many] if many is not None else []
             self.one_to_many[one] = many
             for item_in_many in many:
                 self.many_to_one[item_in_many] = one
@@ -442,7 +457,7 @@ class MethodLevelAnalysisResultLoader(GeneralLoader):
         for row in df:
             data = row.raw_data()
             key = data[0]
-            if isinstance(key, list):
+            if isinstance(key, (list, numpy.ndarray)):
                 key = tuple(key)
             if isinstance(key, tuple) and len(key) == 3:
                 try:

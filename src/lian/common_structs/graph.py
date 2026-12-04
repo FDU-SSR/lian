@@ -14,7 +14,7 @@ class BasicElement:
     def get_id(self):
         pass
 
-    def change_id(self):
+    def change_id(self, new_id=None):
         pass
 
 class ToDict:
@@ -42,13 +42,14 @@ class BasicSpace:
         self.notify_id_change(index, new_id)
 
     def notify_id_change(self, index, new_id):
-        old_id = self.index_to_id[index]
+        old_id = self.index_to_id.get(index)
         self.index_to_id[index] = new_id
 
-        self.id_to_indexes[old_id].remove(index)
+        if old_id in self.id_to_indexes:
+            self.id_to_indexes[old_id].discard(index)
         if new_id not in self.id_to_indexes:
             self.id_to_indexes[new_id] = set()
-        self.id_to_indexes[new_id].append(index)
+        self.id_to_indexes[new_id].add(index)
 
     def find_first_by_id(self, _id):
         if _id in self.id_to_indexes:
@@ -77,12 +78,16 @@ class BasicSpace:
         space = self.space
         if type(index) is int:
             return space[index] if 0 <= index < len(space) else None
-        if not isinstance(index, (int, numpy.int64)):
-            if int_index := util.str_to_int(index):
-                index = int_index
-            else:
+        if not isinstance(index, (int, numpy.integer)):
+            if index is None:
                 return None
-        if index >= 0 and index < len(space):
+            int_index = util.str_to_int(index)
+            if int_index is None:
+                return None
+            index = int_index
+        else:
+            index = int(index)
+        if 0 <= index < len(space):
             return space[index]
         return None
 
@@ -96,6 +101,7 @@ class BasicSpace:
 
         if isinstance(item, BasicElement):
             _id = item.get_id()
+            self.index_to_id[index] = _id
             if _id not in self.id_to_indexes:
                 self.id_to_indexes[_id] = set()
             self.id_to_indexes[_id].add(index)
@@ -117,9 +123,7 @@ class BasicGraph:
         return self.graph
 
     def show(self):
-        # dot_graph = nx.drawing.nx_pydot.to_pydot(G)
-        # dot_file_path = "graph.dot"
-        # dot_graph.write_dot(dot_file_path)
+        import matplotlib.pyplot as plt
         self.draw_graph()
         plt.show()
 
@@ -287,7 +291,7 @@ class MultipleDirectedGraph(BasicGraph):
     pass
 
 class SimpleWorkList:
-    def __init__(self, init_data = [], graph = None, entry_node = None):
+    def __init__(self, init_data=None, graph=None, entry_node=None):
         self.work_list = []
         self.all_data = set()
         self.graph = graph
@@ -349,11 +353,9 @@ class SimpleWorkList:
             return None
 
         if self.priority_dict:
-            result = heapq.heappop(self.work_list)
+            result = heapq.heappop(self.work_list)[1]
         else:
             result = self.work_list.popleft()
-        if isinstance(result, tuple):
-            result = result[1]
         if result in self.all_data:
             self.all_data.remove(result)
         return result
@@ -370,7 +372,7 @@ class SimpleWorkList:
             return None
 
         result = self.work_list[0]
-        if isinstance(result, tuple):
+        if self.priority_dict and isinstance(result, tuple):
             result = result[1]
 
         return result
@@ -383,15 +385,15 @@ class SimpleWorkList:
 
     def __iter__(self):
         for row in self.work_list:
-            yield row
+            yield row[1] if self.priority_dict and isinstance(row, tuple) else row
 
     def __repr__(self):
         return f"{self.work_list}"
 
     def __getitem__(self, index):
-        if index >= 0 and index < len(self.work_list):
+        if 0 <= index < len(self.work_list):
             result = self.work_list[index]
-            if isinstance(result, tuple):
+            if self.priority_dict and isinstance(result, tuple):
                 result = result[1]
             return result
         return None
@@ -400,7 +402,7 @@ class SimpleWorkList:
         return index in self.all_data
 
 class SimpleSet:
-    def __init__(self, init_data = []):
+    def __init__(self, init_data=None):
         self.all_data = set()
         if init_data:
             self.add(init_data)
@@ -457,12 +459,11 @@ class UnionFind:
     def find(self, x):
         if x not in self.parent:
             self.parent[x] = x
-
-        # Path compression
-        elif self.parent[x] != x:
-            self.parent[x] = self.find(self.parent[x])
-
-        return self.parent[x]
+            return x
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
 
     def union(self, x, y):
         x_root = self.find(x)

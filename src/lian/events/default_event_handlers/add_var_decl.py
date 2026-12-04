@@ -96,7 +96,7 @@ def remove_unnecessary_tmp_variables_in_list(stmts: list):
         final_target = curr_content.get("target")
         temp_var = curr_content.get("operand")
 
-        if (not temp_var or not temp_var.startswith(LIAN_INTERNAL.VARIABLE_DECL_PREF)):
+        if not isinstance(temp_var, str) or not temp_var.startswith(LIAN_INTERNAL.VARIABLE_DECL_PREF):
             continue
 
         """

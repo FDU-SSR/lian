@@ -778,8 +778,8 @@ def model_ability_on_create_return(data):
 
     loader = frame.loader
     class_id = loader.convert_method_id_to_class_id(frame.method_id)
-    class_name = loader.convert_class_id_to_class_name(class_id) if class_id else ""
-    if not class_name.endswith(".EntryAbility"):
+    class_name = loader.convert_class_id_to_class_name(class_id) if class_id > 0 else ""
+    if not isinstance(class_name, str) or not class_name.endswith(".EntryAbility"):
         return
     on_foreground_ids = {
         method_id
@@ -896,7 +896,7 @@ def model_emitter_emit(data):
             Argument(
                 state_id = state.state_id,
                 call_stmt_id = in_data.stmt_id,
-                position = state,
+                position = 0,
                 source_symbol_id = state.source_symbol_id,
                 access_path = state.access_path,
                 index_in_space = state_index,

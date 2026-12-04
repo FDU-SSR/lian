@@ -101,7 +101,6 @@ class Parser(common_parser.Parser):
             "strictnoteq_statement": self.strictnoteq_statement,
             "stricteq_statement": self.stricteq_statement,
             "inc_statement": self.inc_statement,
-            "dec_statement": self.dec_statement,
             "while_statement": self.while_statement,
             "copyrestargs_statement": self.copyrestargs_statement,
             "supercallspread_statement": self.supercallspread_statement,
@@ -160,11 +159,10 @@ class Parser(common_parser.Parser):
         header_node = self.find_child_by_type(node, "function_header")
         header_info = self.function_header(header_node)
         if header_info is None:
-            header_info = "unknown"
-        body_statements = []
+            header_info = {"path": "", "name": "unknown", "scope_name": [], "parameters": []}
         body_node = self.find_child_by_type(node, "function_body")
 
-        body_statements = self.function_body(body_node)
+        body_statements = self.function_body(body_node) if body_node else []
         body_statements.insert(0, {
             "variable_decl": {
                 "name": "tmp"
@@ -261,7 +259,7 @@ class Parser(common_parser.Parser):
 
         parameters = []
         params_node = self.find_child_by_field(node, "parameters")
-        explicit_params_node = params_node.named_children[3:]
+        explicit_params_node = params_node.named_children[3:] if params_node else []
         if explicit_params_node:
             for param_node in explicit_params_node:
                 param_info = self.parameter(param_node)
@@ -387,10 +385,13 @@ class Parser(common_parser.Parser):
         left_node = self.find_child_by_field(node, "left")
         right_node = self.find_child_by_field(node, "right")
 
-        left_expr = self.lvalue(left_node, statements) if left_node else None
+        if left_node:
+            left_expr = self.expression(left_node, statements) if self.is_expression(left_node) else self.read_node_text(left_node)
+        else:
+            left_expr = None
 
         if right_node:
-            right_expr = self.expression(right_node, statements)
+            right_expr = self.expression(right_node, statements) if self.is_expression(right_node) else self.read_node_text(right_node)
         else:
             right_expr = None
 
@@ -398,16 +399,6 @@ class Parser(common_parser.Parser):
             "assign_stmt": {
                 "target": left_expr,
                 "operand": right_expr
-            }
-        })
-
-    def return_statement(self, node, statements):
-        value_node = self.find_child_by_field(node, "value")
-        value = self.expression(value_node, statements) if value_node else None
-
-        self.append_stmts(statements, node, {
-            "return_stmt": {
-                "name": value
             }
         })
 
@@ -441,7 +432,7 @@ class Parser(common_parser.Parser):
 
             this_node = self.find_child_by_field(node, "arg_start")
             this = self.read_node_text(this_node)
-            arg_start_id = self.var_to_argid(this) + 1
+            arg_start_id = self.var_to_argid(this) + (1 if node.type == "callthisrange_statement" else 0)
 
             for i in range(arg_start_id, arg_start_id + int(arg_range, 16)):
                 arguments.append(self.argid_to_var(i))
@@ -486,6 +477,8 @@ class Parser(common_parser.Parser):
             range_node = self.find_child_by_field(node, "args_number")
             arg_range = self.read_node_text(range_node)
             start_node = self.find_child_by_field(node, "arg_start")
+            if start_node is not None:
+                receiver = self.read_node_text(start_node)
             arg_start_id = self.var_to_argid(self.read_node_text(start_node)) + 1
             for i in range(arg_start_id, arg_start_id + int(arg_range, 16)):
                 arguments.append(self.argid_to_var(i))
@@ -567,9 +560,10 @@ class Parser(common_parser.Parser):
                 }
             })
         else:
+            quoted_str = string if (len(string) >= 2 and string[0] == '"' and string[-1] == '"') else f'"{string}"'
             self.append_stmts(statements, node, {
                 "assign_stmt": {
-                    "operand": f'"{string}"',
+                    "operand": quoted_str,
                     "target": "acc"
                 }
             })
@@ -577,7 +571,8 @@ class Parser(common_parser.Parser):
     def ldai_statement(self, node, statements):
         imm_node = self.find_child_by_field(node, "imm")
         imm = self.read_node_text(imm_node)
-        imm = str(util.hex_to_decimal(imm))
+        if node.type == "ldai_statement":
+            imm = str(util.hex_to_decimal(imm))
         self.append_stmts(statements, node, {
             "assign_stmt": {
                 "operand": imm,
@@ -698,8 +693,8 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {
             "record_write": {
                 "value": "acc",
-                "receiver_record": object_name,
-                "key": field_name,
+                "receiver_record": field_name,
+                "key": object_name,
             }
         })
 
@@ -876,12 +871,14 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {"new_array": {"target": tmp_var}})
         for index, element_node in enumerate(array_node.named_children):
             if index > 0:
+                if len(element_node.named_children) < 2:
+                    continue
                 value_node = element_node.named_children[1]
                 value = self.read_node_text(value_node)
                 self.append_stmts(statements, node, {
                     "array_write": {
                         "array": tmp_var,
-                        "index": str(index),
+                        "index": str(index - 1),
                         "source": value
                     }
                 })
@@ -889,16 +886,6 @@ class Parser(common_parser.Parser):
             "assign_stmt": {
                 "target": "acc",
                 "operand": tmp_var
-            }
-        })
-
-    def newobjrange_statement(self, node, statements):
-        type_node = self.find_child_by_field(node, "object")
-        type = self.read_node_text(type_node)
-        self.append_stmts(statements, node, {
-            "new_object": {
-                "target": "acc",
-                "data_type": type
             }
         })
 
@@ -960,253 +947,72 @@ class Parser(common_parser.Parser):
     def definegettersetter_statement(self, node, statements):
         pass
 
-    def add_statement(self, node, statements):
+    def _binary_acc_op(self, node, statements, operator: str):
         register_node = self.find_child_by_field(node, "register")
         register_name = self.read_node_text(register_node)
-
         self.append_stmts(statements, node, {
             "assign_stmt": {
                 "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "+"
+                "operand": register_name,
+                "operand2": "acc",
+                "operator": operator
             }
         })
         return "acc"
+
+    def add_statement(self, node, statements):
+        return self._binary_acc_op(node, statements, "+")
 
     def sub_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "-"
-            }
-        })
-        return "acc"
-
-    def dec_statement(self, node, statements):
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": "1",
-                "operator": "-"
-            }
-        })
+        return self._binary_acc_op(node, statements, "-")
 
     def mul_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "*"
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, "*")
 
     def div_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "/"
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, "/")
 
     def mod_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "%"
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, "%")
 
     def eq_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "=="
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, "==")
 
     def noteq_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "!="
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, "!=")
 
     def less_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "<"
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, "<")
 
     def lesseq_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "<="
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, "<=")
 
     def greater_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": ">"
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, ">")
 
     def greatereq_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": ">="
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, ">=")
 
     def and_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "&"
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, "&")
 
     def or_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "|"
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, "|")
 
     def xor_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "^"
-            }
-        })
-        return "acc"
+        return self._binary_acc_op(node, statements, "^")
 
     def tonumeric_statement(self, node, statements):
         pass
 
     def condition_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": "register_name",
-                "operator": "!="
-            }
-        })
+        self._binary_acc_op(node, statements, "!=")
 
     def stricteq_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "=="
-            }
-        })
+        self._binary_acc_op(node, statements, "==")
 
     def strictnoteq_statement(self, node, statements):
-        register_node = self.find_child_by_field(node, "register")
-        register_name = self.read_node_text(register_node)
-
-        self.append_stmts(statements, node, {
-            "assign_stmt": {
-                "target": "acc",
-                "operand": "acc",
-                "operand2": register_name,
-                "operator": "!="
-            }
-        })
+        self._binary_acc_op(node, statements, "!=")
 
     def inc_statement(self, node, statements):
         self.append_stmts(statements, node, {
@@ -1473,29 +1279,42 @@ class Parser(common_parser.Parser):
         id = self.read_node_text(idnode)
         module_literal["id"] = id
 
-        for module in module_request_node.named_children:
-            reference_node = self.find_child_by_type(module, "module_reference")
-            module_node = reference_node.named_children[0]
-            type = module_node.type
-            path_node = module_node.named_children[0]
-            path = self.read_node_text(path_node)
-            path = path.replace('/', '.')
-            module_request_array.append({"module_type": type, "path": path})
+        if module_request_node:
+            for module in module_request_node.named_children:
+                reference_node = self.find_child_by_type(module, "module_reference")
+                if not reference_node or not reference_node.named_children:
+                    continue
+                module_node = reference_node.named_children[0]
+                mod_type = module_node.type
+                if not module_node.named_children:
+                    continue
+                path_node = module_node.named_children[0]
+                path = self.read_node_text(path_node).replace('/', '.')
+                module_request_array.append({"module_type": mod_type, "path": path})
         module_literal["module_request_array"] = module_request_array
 
         for module in module_tag:
+            if not module.named_children:
+                continue
             tag_node = module.named_children[0]
             module_type = tag_node.type
+            if not tag_node.named_children:
+                continue
             local_name_node = tag_node.named_children[0]
             local_name = self.read_node_text(local_name_node)
             if module_type == "regular_import_type":
+                if len(tag_node.named_children) < 3:
+                    continue
                 import_name_node = tag_node.named_children[1]
-                module_path = tag_node.named_children[2]
-                specific_module = module_path.named_children[0]
+                module_path_node = tag_node.named_children[2]
+                specific_module = self.find_child_by_type(module_path_node, "module_reference") or (
+                    module_path_node.named_children[0] if module_path_node.named_children else None
+                )
+                if not specific_module or not specific_module.named_children:
+                    continue
                 import_type = specific_module.type
-                module_path = specific_module.named_children[0]
-                specific_path = self.read_node_text(module_path)
-                specific_path = specific_path.replace('/', '.')
+                path_leaf = specific_module.named_children[0]
+                specific_path = self.read_node_text(path_leaf).replace('/', '.')
                 tag_record = {
                     "tag_type": module_type,
                     "local_name": local_name,
@@ -1504,6 +1323,8 @@ class Parser(common_parser.Parser):
                     "module_type": import_type
                 }
             elif module_type == "local_export_tag":
+                if len(tag_node.named_children) < 2:
+                    continue
                 export_name_node = tag_node.named_children[1]
                 tag_record = {
                     "tag_type": module_type,
@@ -1511,19 +1332,26 @@ class Parser(common_parser.Parser):
                     "export_name": self.read_node_text(export_name_node),
                 }
             elif module_type == "namespace_import_tag":
-                module_path = tag_node.named_children[1]
-                specific_module = module_path.named_children[0]
+                if len(tag_node.named_children) < 2:
+                    continue
+                module_path_node = tag_node.named_children[1]
+                specific_module = self.find_child_by_type(module_path_node, "module_reference") or (
+                    module_path_node.named_children[0] if module_path_node.named_children else None
+                )
+                if not specific_module or not specific_module.named_children:
+                    continue
                 import_type = specific_module.type
-                module_path = specific_module.named_children[0]
-                specific_path = self.read_node_text(module_path)
-                specific_path = specific_path.replace('/', '.')
+                path_leaf = specific_module.named_children[0]
+                specific_path = self.read_node_text(path_leaf).replace('/', '.')
                 tag_record = {
                     "tag_type": module_type,
                     "local_name": local_name,
-                    "module_path": self.read_node_text(module_path),
+                    "module_path": specific_path,
                     "module_type": import_type
                 }
             elif module_type in ["indirect_import_type", "star_export_tag"]:
+                continue
+            else:
                 continue
             module_tag_array.append(tag_record)
 
@@ -1591,8 +1419,10 @@ class Parser(common_parser.Parser):
         return self.read_node_text(node)
 
     def parenthesized_lvalue_expression(self, node, statements):
-        lvalue = self.lvalue(node, statements)
-        return lvalue
+        inner = node.named_children[0] if node.named_children else None
+        if inner and self.is_expression(inner):
+            return self.expression(inner, statements)
+        return self.read_node_text(node)
 
     def is_comment(self, node):
         return node.type in ["line_comment", "block_comment", "comment"]
@@ -1632,11 +1462,16 @@ class Parser(common_parser.Parser):
         return handler(node, statements)
 
     def statement(self, node, statements):
-        # self.print_tree(node)
-        if (node.type == "statement"):
+        if node.type == "statement":
+            if not node.children:
+                return
             node = node.children[0]
 
         handler = self.check_statement_handler(node)
+        if handler is None:
+            if self.is_declaration(node):
+                return self.declaration(node, statements)
+            return
         return handler(node, statements)
 
 

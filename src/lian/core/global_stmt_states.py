@@ -103,6 +103,8 @@ class GlobalStmtStates(StmtStates):
         st = space[i]
         if not isinstance(st, State):
             return ("nonstate", i)
+        if st.fields or st.array or st.tangping_flag:
+            return ("container", i, st.state_id, st.state_type, st.data_type)
         val = st.value
         try:
             hash(val)
@@ -113,9 +115,9 @@ class GlobalStmtStates(StmtStates):
             st.state_type,
             st.data_type,
             val,
-            len(st.fields),
-            len(st.array),
-            bool(st.tangping_flag),
+            0,
+            0,
+            False,
         )
 
     def _summarize_arg_sig(self, arg):
@@ -142,8 +144,9 @@ class GlobalStmtStates(StmtStates):
         named_sig = (
             tuple(
                 sorted(
-                    (k, frozenset(self._summarize_arg_sig(a) for a in v))
-                    for k, v in named.items()
+                    ((k, frozenset(self._summarize_arg_sig(a) for a in v))
+                    for k, v in named.items()),
+                    key=lambda kv: (type(kv[0]).__name__, str(kv[0])),
                 )
             )
             if isinstance(named, dict) and named
@@ -330,7 +333,7 @@ class GlobalStmtStates(StmtStates):
             symbol_id = parameter_name_symbol.symbol_id
             parameter_name_symbol.states = set()
             for each_pair in self.frame.params_list:
-                if each_pair.parameter_symbol_id == symbol_id:
+                if each_pair.parameter_symbol_id == symbol_id and each_pair.arg_index_in_space >= 0:
                     parameter_state_index = each_pair.arg_index_in_space
                     # self.update_access_path_state_id(parameter_state_index)
                     parameter_name_symbol.states.add(parameter_state_index)

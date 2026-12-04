@@ -62,9 +62,10 @@ def js_call(data: EventData):
             if method_id is not None:
                 callee_method_ids.add(method_id)
 
-    return state_analysis.compute_target_method_states(
+    data.out_data = state_analysis.compute_target_method_states(
         stmt_id, stmt, status, in_states, callee_method_ids, defined_symbol, args, this_states
     )
+    return data.out_data
 
 
 
@@ -113,7 +114,7 @@ def js_then(data: EventData):
                     Argument(
                         state_id = receiver_state.state_id,
                         call_stmt_id = stmt_id,
-                        position = receiver_state,
+                        position = 0,
                         source_symbol_id = receiver_state.source_symbol_id,
                         access_path = receiver_state.access_path,
                         index_in_space = receiver_state_index

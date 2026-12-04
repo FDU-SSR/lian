@@ -11,7 +11,7 @@ EventHandlerReturnKind = util.SimpleEnum({
 })
 
 def is_event_successfully_processed(event_return):
-    return event_return != EventHandlerReturnKind.UNPROCESSED
+    return event_return is not None and event_return != EventHandlerReturnKind.UNPROCESSED
 
 def is_event_unprocessed(event_return):
     return event_return == EventHandlerReturnKind.UNPROCESSED

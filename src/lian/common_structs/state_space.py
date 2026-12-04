@@ -294,7 +294,7 @@ class State(BasicElement):
 
             "state_type"            : self.state_type,
             "data_type"             : self.data_type,
-            "value"                 : str(self.value),
+            "value"                 : self._safe_str(self.value),
             "tangping_flag"         : self.tangping_flag,
             "tangping_elements"     : tangping_str,
             "fields"                : fields_str,
@@ -362,6 +362,7 @@ class State(BasicElement):
             symbol_or_state = self.symbol_or_state,
             state_type = self.state_type,
             data_type = self.data_type,
+            data_type_ids = self.data_type_ids,
             value = self.value,
             fields = fields_copy,
             array = array_copy,
@@ -377,11 +378,7 @@ class State(BasicElement):
 
     def recover_access_path_str(self) -> str:
         """Convert the state access_path back to a.b.c format"""
-        access_path_str = ""
-        for access_point in self.access_path:
-            access_path_str += access_point.key + "."
-
-        return access_path_str[:-1] if access_path_str else ""
+        return ".".join(str(access_point.key) for access_point in self.access_path)
 
 @dataclasses.dataclass(slots=True)
 class Symbol(BasicElement):
@@ -644,6 +641,7 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
                     symbol_or_state=item.symbol_or_state,
                     state_type=item.state_type,
                     data_type=item.data_type,
+                    data_type_ids=item.data_type_ids,
                     value=item.value,
                     fields=fields,
                     array=array,
@@ -693,8 +691,10 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
             else:
                 new_indexes.add(new_index)
 
-        shift_result.old_index_to_new_index.update(old_index_to_new_index)
-        shift_result.new_index_to_old_index.update(new_index_to_old_index)
+        if util.is_available(shift_result):
+            shift_result.old_index_to_new_index.update(old_index_to_new_index)
+            shift_result.new_index_to_old_index.update(new_index_to_old_index)
+        return new_indexes
 
     def extract_related_elements_to_new_space(self, target_list):
         results = []
@@ -708,7 +708,7 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
             index = target_list_copy.pop()
             if index in all_indexes:
                 continue
-            if not isinstance(index, (int, numpy.integer)) or int(index) < 0:
+            if not isinstance(index, (int, numpy.integer)) or int(index) < 0 or int(index) >= len(self.space):
                 continue
             content = self.space[index]
             if not util.is_available(content):

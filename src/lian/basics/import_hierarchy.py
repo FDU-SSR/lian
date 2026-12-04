@@ -142,10 +142,9 @@ class ImportHierarchy:
 
         internal_symbols = self.search_public_symbols_from_scope_hierarchy(scope_hierarchy)
         for each_symbol in internal_symbols:
-            if util.is_available(each_symbol.attrs) and "default" in each_symbol.attrs:
-                each_symbol.name = "default"
+            symbol_name = "default" if (util.is_available(each_symbol.attrs) and "default" in each_symbol.attrs) else each_symbol.name
 
-            if each_symbol.name.startswith("%"):
+            if not symbol_name or symbol_name.startswith("%"):
                 continue
             scope_id = each_symbol.scope_id
             if scope_id <= 0:
@@ -153,7 +152,7 @@ class ImportHierarchy:
             self.add_import_graph_node(
                 symbol_type=each_symbol.scope_kind,
                 symbol_id=each_symbol.stmt_id,
-                symbol_name=each_symbol.name,
+                symbol_name=symbol_name,
                 parent_node_id=scope_id,
                 unit_id=unit_id,
             )
@@ -203,15 +202,13 @@ class ImportHierarchy:
         if util.is_available(stmt.source):
             import_path = stmt.source
         if util.is_available(stmt.name):
-            import_path += "." + stmt.name
+            if import_path and not import_path.endswith("."):
+                import_path += "."
+            import_path += stmt.name
         return import_path
 
     def parse_import_path_from_module_worklist(self, import_path_list, initial_worklist):
         matched_nodes = []
-
-        debug_flag = False
-        if import_path_list[-1] == "A":
-            debug_flag = True
 
         # 若导入路径列表或初始工作列表为空，直接返回
         if not import_path_list or not initial_worklist:

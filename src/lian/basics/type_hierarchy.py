@@ -33,10 +33,12 @@ class TypeHierarchy:
     def parse_class_decl_stmt(self, unit_id, stmt_id, stmt):
         result = []
         if util.is_available(stmt.supers):
-            supers = re.findall(r"'(.*?)'", stmt.supers)
+            supers_raw = stmt.supers
+            supers = re.findall(r"'(.*?)'", supers_raw) if ("'" in str(supers_raw)) else [str(supers_raw)]
             counter = 0
+            lookup_scope_id = stmt.scope_id if getattr(stmt, "scope_id", -1) > 0 else stmt_id
             for each_name in supers:
-                ids = self.resolver.resolve_class_name_to_ids(unit_id, stmt_id, each_name)
+                ids = self.resolver.resolve_class_name_to_ids(unit_id, lookup_scope_id, each_name)
                 if ids:
                     for each_id in ids:
                         result.append(
@@ -163,7 +165,7 @@ class TypeHierarchy:
                     methods_in_class.append(
                         MethodInClass(
                             unit_id = each_method.unit_id,
-                            class_id = each_parent_id,
+                            class_id = each_method.class_id,
                             name = each_method.name,
                             stmt_id = each_method.stmt_id
                         )

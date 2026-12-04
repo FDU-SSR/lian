@@ -304,9 +304,6 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 frame.method_def_use_summary.local_symbol_ids
             )
 
-            for stmt in frame.stmt_worklist:
-                frame.stmts_with_symbol_update.add(stmt)
-
             frame.stmt_state_analysis = GlobalStmtStates(
                 analysis_phase_id = self.analysis_phase_id,
                 event_manager = self.event_manager,
@@ -386,11 +383,11 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         if self.options.debug:
             source_symbol_bit_vector = self.loader.get_symbol_bit_vector_p2(method_id)
             symbol_bit_vector_manager = (
-                source_symbol_bit_vector.copy() if source_symbol_bit_vector else None
+                source_symbol_bit_vector.copy() if source_symbol_bit_vector else BitVectorManager()
             )
             source_state_bit_vector = self.loader.get_state_bit_vector_p2(method_id)
             state_bit_vector_manager = (
-                source_state_bit_vector.copy() if source_state_bit_vector else None
+                source_state_bit_vector.copy() if source_state_bit_vector else BitVectorManager()
             )
         else:
             symbol_bit_vector_manager = BitVectorManager()
@@ -399,7 +396,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         frame.state_bit_vector_manager = state_bit_vector_manager
         source_method_summary = self.loader.get_method_summary_template(method_id)
         method_summary_template = (
-            source_method_summary.copy() if source_method_summary else None
+            source_method_summary.copy() if source_method_summary else MethodSummaryTemplate(method_id)
         )
         frame.method_summary_template = method_summary_template
         baseline_index = len(global_space)

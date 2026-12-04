@@ -7,7 +7,7 @@ import numpy
 import pandas as pd
 
 from lian.config import config
-from lian.config.constants import SYMBOL_OR_STATE
+from lian.config.constants import ACCESS_POINT_KIND, SYMBOL_OR_STATE
 from lian.util import util
 from lian.util.data_model import DataModel
 from lian.common_structs import (
@@ -56,7 +56,7 @@ class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
                 bit_pos = int(row["bit_pos"])
                 bit_pos_to_id[bit_pos] = bit_id
                 id_to_bit_pos[bit_id] = bit_pos
-            manager.counter = counter
+            manager.counter = max(bit_pos_to_id) + 1 if bit_pos_to_id else 1
             manager.id_to_bit_pos = id_to_bit_pos
             manager.bit_pos_to_id = bit_pos_to_id
             return manager
@@ -294,6 +294,8 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             "stmt_id",
             "symbol_id",
             "source_unit_id",
+            "source_symbol_id",
+            "source_state_id",
             "name",
             "default_data_type",
             "states",
@@ -312,6 +314,8 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             stmt_id,
             symbol_id,
             source_unit_id,
+            source_symbol_id,
+            source_state_id,
             name,
             default_data_type,
             states,
@@ -341,9 +345,9 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                 else:
                     access_path = [
                         AccessPoint(
-                            kind = access_path_point['kind'],
+                            kind = int(access_path_point['kind']),
                             key = access_path_point['key'],
-                            state_id = access_path_point['state_id']
+                            state_id = int(access_path_point['state_id'])
                         )
                         for access_path_point in json.loads(raw_ap)
                     ]
@@ -365,6 +369,8 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                     array = array,
                     tangping_flag = tangping_flag,
                     tangping_elements = tangping_elements,
+                    source_symbol_id = int(source_symbol_id) if not util.isna(source_symbol_id) else -1,
+                    source_state_id = int(source_state_id) if not util.isna(source_state_id) else -1,
                     access_path = access_path,
                     symbol_or_state = symbol_or_state
                 )
@@ -589,7 +595,7 @@ class MethodStateToDefinedLoader(MethodLevelAnalysisResultLoader):
             if util.is_empty(defined_vals):
                 continue
             for each_defined in defined_vals:
-                if isinstance(each_defined, (list, tuple)) and len(each_defined) >= 2:
+                if isinstance(each_defined, (list, tuple, numpy.ndarray)) and len(each_defined) >= 2:
                     defined_states[state_id].add(
                         StateDefNode(
                             index=int(each_defined[0]),
@@ -661,10 +667,16 @@ class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
             point = json.loads(raw_str)
         except (json.JSONDecodeError, ValueError, TypeError):
             point = ast.literal_eval(raw_str)
+        kind = int(point["kind"])
+        key = point["key"]
+        if kind == ACCESS_POINT_KIND.ARRAY_INDEX and isinstance(key, str):
+            int_key = util.str_to_int(key)
+            if int_key is not None:
+                key = int_key
         return AccessPoint(
-            kind=point["kind"],
-            key=point["key"],
-            state_id=point["state_id"],
+            kind=kind,
+            key=key,
+            state_id=int(point["state_id"]),
         )
 
     def save(self, _id, item_content):
@@ -838,7 +850,7 @@ class MethodDefUseSummaryLoader:
         return summary.copy()
     
     def get(self, method_id):
-        return self.method_summary_records[method_id].get(method_id)
+        return self.method_summary_records.get(method_id)
 
     def save(self, method_id, basic_method_summary: MethodDefUseSummary):
         self.method_summary_records[method_id] = basic_method_summary
@@ -914,24 +926,35 @@ class MethodSummaryLoader:
         # read file and convert to self.all_method_def_use
         df = DataModel().load(self.path)
         for row in df:
+            dyn_calls = set(row.dynamic_call_stmts) if util.is_available(row.dynamic_call_stmts) else set()
+            used_ext = getattr(row, "used_external_symbols", None)
+            if used_ext is None:
+                used_ext = getattr(row, "used_external_symbol_ids", None)
+            ext_to_state = {
+                int(item[0]): int(item[1])
+                for item in (getattr(row, "external_symbol_to_state", None) or ())
+                if len(item) >= 2
+            }
             if row.caller_id:
+                call_site = CallSite(row.caller_id, row.call_stmt_id, row.method_id)
                 method_instance = MethodSummaryInstance(
-                    key = CallSite(row.caller_id, row.call_stmt_id, row.method_id),
+                    key = call_site,
                     parameter_symbols = {},
                     defined_external_symbols = {},
                     used_external_symbols = {},
                     return_symbols = {},
                     key_dynamic_content = {},
-                    dynamic_call_stmts = row.dynamic_call_stmts,
-                    this_symbols = {}
+                    dynamic_call_stmts = dyn_calls,
+                    this_symbols = {},
+                    external_symbol_to_state = ext_to_state,
                 )
                 method_instance.parameter_symbols = self.convert_list_to_dict(row.parameter_symbols, method_instance)
                 method_instance.defined_external_symbols = self.convert_list_to_dict(row.defined_external_symbols, method_instance)
-                method_instance.used_external_symbols = self.convert_list_to_dict(row.used_external_symbol_ids, method_instance)
+                method_instance.used_external_symbols = self.convert_list_to_dict(used_ext, method_instance)
                 method_instance.return_symbols = self.convert_list_to_dict(row.return_symbols, method_instance)
                 method_instance.key_dynamic_content = self.convert_list_to_dict(row.key_dynamic_content, method_instance)
                 method_instance.this_symbols = self.convert_list_to_dict(row.this_symbols, method_instance)
-                self.method_summary_records[(row.caller_id, row.call_stmt_id, row.method_id)] = method_instance
+                self.method_summary_records[call_site.hash()] = method_instance
             else:
                 method_summary = MethodSummaryTemplate(
                     key = row.method_id,
@@ -940,12 +963,13 @@ class MethodSummaryLoader:
                     used_external_symbols = {},
                     return_symbols = {},
                     key_dynamic_content = {},
-                    dynamic_call_stmts = row.dynamic_call_stmts,
-                    this_symbols = {}
+                    dynamic_call_stmts = dyn_calls,
+                    this_symbols = {},
+                    external_symbol_to_state = ext_to_state,
                 )
                 method_summary.parameter_symbols = self.convert_list_to_dict(row.parameter_symbols, method_summary)
                 method_summary.defined_external_symbols = self.convert_list_to_dict(row.defined_external_symbols, method_summary)
-                method_summary.used_external_symbols = self.convert_list_to_dict(row.used_external_symbol_ids, method_summary)
+                method_summary.used_external_symbols = self.convert_list_to_dict(used_ext, method_summary)
                 method_summary.return_symbols = self.convert_list_to_dict(row.return_symbols, method_summary)
                 method_summary.key_dynamic_content = self.convert_list_to_dict(row.key_dynamic_content, method_summary)
                 method_summary.this_symbols = self.convert_list_to_dict(row.this_symbols, method_summary)

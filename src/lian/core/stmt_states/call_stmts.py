@@ -59,8 +59,8 @@ class CallStmtsMixin:
                     if not (each_item and isinstance(each_item, State)):
                         continue
 
-                    # named_args.update(each_item.fields)
-                    named_args[packed_named_arg_symbol.name]=item_index_set
+                    if isinstance(packed_named_arg_symbol, Symbol):
+                        named_args[packed_named_arg_symbol.name] = set(item_index_set)
                     for field_name, state_index_set in each_item.fields.items():
                         util.add_to_dict_with_default_set(named_args, field_name, state_index_set)
 
@@ -304,7 +304,7 @@ class CallStmtsMixin:
             for each_parameter in rest_parameters:
                 parameter_symbol_id = each_parameter.symbol_id
                 default_value_symbol_id = param_default_map.get(parameter_symbol_id)
-                if default_value_symbol_id:
+                if default_value_symbol_id is not None and default_value_symbol_id != -1:
                     parameter_mapping_list.append(
                         ParameterMapping(
                             arg_state_id=default_value_symbol_id,
@@ -324,9 +324,10 @@ class CallStmtsMixin:
             return state_indexes
         state_list = [int(i) if isinstance(i, np.integer) else i for i in state_indexes]
         space = self.frame.symbol_state_space
-        template_idx = next((idx for idx in state_list if isinstance(space[idx], State)), None)
-        if template_idx is None:
+        state_list = [idx for idx in state_list if isinstance(space[idx], State)]
+        if not state_list:
             return state_indexes
+        template_idx = state_list[0]
 
         if _memo_key is not None:
             memo_key = _memo_key
@@ -345,11 +346,14 @@ class CallStmtsMixin:
             to_merge = [idx for idx in state_list if idx not in merged_inputs and idx != fused_idx]
             if not to_merge:
                 return {fused_idx}
-            merged_inputs.update(to_merge)
+            if fused_idx in state_list and merged_inputs == set(merged_inputs):
+                merged_inputs.update(to_merge)
         else:
             if _memo_key is None and isinstance(memo_key, (int, np.integer)):
                 subsuming = self._find_subsuming_state_index(state_list)
                 if subsuming != -1:
+                    # Copy subsuming state before any later merge can mutate it, or mark non-owned via negative sentinel?
+                    # Even cleaner: copy subsuming lazily if new inputs arrive; here simply cache it.
                     _memo[memo_key] = (subsuming, set(state_list))
                     return {subsuming}
             # 以集合中的任一个元素作为模板，创建一个fusion_state。create_copy过程中会自动将fusion_state加入status.defined_states中。
@@ -731,6 +735,9 @@ class CallStmtsMixin:
     def trigger_extern_callee(
         self, stmt_id, stmt, status: StmtStatus, in_states, unsolved_callee_states, name_symbol, defined_symbol, args
     ):
+        if not isinstance(defined_symbol, Symbol):
+            return None
+
         p2result_flag = P2ResultFlag()
         event = EventData(
             self.lang,
@@ -1028,88 +1035,91 @@ class CallStmtsMixin:
         )
         app_return = self.event_manager.notify(event)
         if er.should_block_event_requester(app_return):
-            defined_symbol.states = event.out_data.defined_states
-            return P2ResultFlag()
-
-        class_methods_cache = {}
-        for receiver_state_index in receiver_states:
-            each_defined_states = set()
-            each_receiver_state = self.frame.symbol_state_space[receiver_state_index]
-            if not isinstance(each_receiver_state, State):
-                continue
-
-            for each_field_state_index in field_states:
-                each_field_state = self.frame.symbol_state_space[each_field_state_index]
-                if not isinstance(each_field_state, State):
+            blocked_states = getattr(event.out_data, "defined_states", named_states)
+            named_states |= blocked_states
+            for receiver_state_index in receiver_states:
+                util.add_to_dict_with_default_set(receiver_callee_dict, receiver_state_index, blocked_states)
+        else:
+            class_methods_cache = {}
+            for receiver_state_index in receiver_states:
+                each_defined_states = set()
+                each_receiver_state = self.frame.symbol_state_space[receiver_state_index]
+                if not isinstance(each_receiver_state, State):
                     continue
 
-                field_name = str(each_field_state.value)
-                if each_receiver_state.tangping_elements:
-                    each_defined_states.update(
-                        self._filter_tangping_elements_for_field(
-                            each_receiver_state.tangping_elements,
-                            field_name,
-                            each_field_state.state_type,
+                for each_field_state_index in field_states:
+                    field_defined_states = set()
+                    each_field_state = self.frame.symbol_state_space[each_field_state_index]
+                    if not isinstance(each_field_state, State):
+                        continue
+
+                    field_name = str(each_field_state.value)
+                    if each_receiver_state.tangping_elements:
+                        each_defined_states.update(
+                            self._filter_tangping_elements_for_field(
+                                each_receiver_state.tangping_elements,
+                                field_name,
+                                each_field_state.state_type,
+                            )
                         )
-                    )
-                    continue
+                        continue
 
-                elif len(field_name) == 0 or each_field_state.state_type == STATE_TYPE_KIND.ANYTHING:
-                    self.change_field_read_receiver_state(
-                        stmt_id, stmt, status, receiver_symbol_index, receiver_state_index, each_receiver_state,
-                        field_name, each_defined_states, is_tangping=True
-                    )
-                    continue
+                    elif len(field_name) == 0 or each_field_state.state_type == STATE_TYPE_KIND.ANYTHING:
+                        self.change_field_read_receiver_state(
+                            stmt_id, stmt, status, receiver_symbol_index, receiver_state_index, each_receiver_state,
+                            field_name, field_defined_states, is_tangping=True
+                        )
+                        each_defined_states |= field_defined_states
+                        continue
 
-                elif field_name in each_receiver_state.fields:
-                    index_set = each_receiver_state.fields.get(field_name, set())
-                    each_defined_states.update(index_set)
-                    continue
+                    elif field_name in each_receiver_state.fields:
+                        index_set = each_receiver_state.fields.get(field_name, set())
+                        each_defined_states.update(index_set)
+                        continue
 
+                    elif self.is_state_a_class_decl(each_receiver_state):
+                        first_found_class_id = -1  # 记录从下往上找到该方法的第一个class_id。最后只返回该class中所有的同名方法，不继续向上找。
+                        class_id_val = each_receiver_state.value
+                        if class_id_val not in class_methods_cache:
+                            class_methods_cache[class_id_val] = self.loader.get_methods_in_class(class_id_val)
+                        class_methods = class_methods_cache[class_id_val]
+                        if class_methods:
+                            for method in class_methods:
+                                if method.name == field_name:
+                                    method_class_id = self.loader.convert_method_id_to_class_id(method.stmt_id)
+                                    if first_found_class_id == -1:
+                                        first_found_class_id = method_class_id
 
-                elif self.is_state_a_class_decl(each_receiver_state):
-                    first_found_class_id = -1  # 记录从下往上找到该方法的第一个class_id。最后只返回该class中所有的同名方法，不继续向上找。
-                    class_id_val = each_receiver_state.value
-                    if class_id_val not in class_methods_cache:
-                        class_methods_cache[class_id_val] = self.loader.get_methods_in_class(class_id_val)
-                    class_methods = class_methods_cache[class_id_val]
-                    if class_methods:
-                        for method in class_methods:
-                            if method.name == field_name:
-                                method_class_id = self.loader.convert_method_id_to_class_id(method.stmt_id)
-                                if first_found_class_id == -1:
-                                    first_found_class_id = method_class_id
-
-                                if method_class_id != first_found_class_id:
-                                    continue
-                                data_type = LIAN_INTERNAL.METHOD_DECL
-                                if self.loader.is_class_decl(method.stmt_id):
-                                    data_type = LIAN_INTERNAL.CLASS_DECL
-                                state_index = self.create_state_and_add_space(
-                                    status, stmt_id=stmt_id,
-                                    source_symbol_id=method.stmt_id,
-                                    source_state_id=each_receiver_state.source_state_id,
-                                    data_type=data_type,
-                                    value=method.stmt_id,
-                                    # access_path=[AccessPoint(key=method.name)]
-                                    access_path = self.copy_and_extend_access_path(
-                                        each_receiver_state.access_path,
-                                        AccessPoint(
-                                            key=method.name,
+                                    if method_class_id != first_found_class_id:
+                                        continue
+                                    data_type = LIAN_INTERNAL.METHOD_DECL
+                                    if self.loader.is_class_decl(method.stmt_id):
+                                        data_type = LIAN_INTERNAL.CLASS_DECL
+                                    state_index = self.create_state_and_add_space(
+                                        status, stmt_id=stmt_id,
+                                        source_symbol_id=method.stmt_id,
+                                        source_state_id=each_receiver_state.source_state_id,
+                                        data_type=data_type,
+                                        value=method.stmt_id,
+                                        access_path = self.copy_and_extend_access_path(
+                                            each_receiver_state.access_path,
+                                            AccessPoint(
+                                                key=method.name,
+                                            )
                                         )
                                     )
-                                )
-                                self.update_access_path_state_id(state_index)
-                                each_defined_states.add(state_index)
+                                    self.update_access_path_state_id(state_index)
+                                    field_defined_states.add(state_index)
 
-                # 创建一个新的receiver_symbol，只创建一次。并将更新后的receiver_states赋给它
-                self.change_field_read_receiver_state(
-                    stmt_id, stmt, status, receiver_symbol_index, receiver_state_index, each_receiver_state,
-                    field_name, each_defined_states, is_tangping=False
-                )
+                    # 创建一个新的receiver_symbol，只创建一次。并将更新后的receiver_states赋给它
+                    self.change_field_read_receiver_state(
+                        stmt_id, stmt, status, receiver_symbol_index, receiver_state_index, each_receiver_state,
+                        field_name, field_defined_states, is_tangping=False
+                    )
+                    each_defined_states |= field_defined_states
 
-            named_states |= each_defined_states
-            util.add_to_dict_with_default_set(receiver_callee_dict, receiver_state_index, each_defined_states)
+                named_states |= each_defined_states
+                util.add_to_dict_with_default_set(receiver_callee_dict, receiver_state_index, each_defined_states)
 
         defined_symbol.states = named_states
 

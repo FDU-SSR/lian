@@ -114,6 +114,7 @@ class DataModel:
         self._col_arrays = None
         self._iter_rows = None
         self._iter_indices = None
+        self._column_indexer = {}
         if self._raw_data is not None or self._lazy_slice is not None:
             self.refresh_schema()
 
@@ -171,11 +172,15 @@ class DataModel:
             yield Row(row, schema, index)
 
     def __len__(self):
-        if self._raw_data is None and self._lazy_slice is not None:
-            return self._slice_len
+        if self._raw_data is None:
+            if self._lazy_slice is not None:
+                return self._slice_len
+            return 0
         return len(self._data)
 
     def __repr__(self):
+        if self._raw_data is None and self._lazy_slice is None:
+            return "DataModel(length=0, _schema=[], _rows=[])"
         self.refresh_rows()
 
         row_str = []
@@ -213,6 +218,7 @@ class DataModel:
 
     def set_columns(self, columns):
         self._data.columns = columns
+        self.set_refresh_flag()
 
     def unique_values_of_column(self, column):
         s = set(self._data[column])
@@ -414,14 +420,22 @@ class DataModel:
     def slow_query_first(self, mask):
         self.refresh_rows()
         index = None
-        if isinstance(mask, (int, np.int64)):
-            index = mask
+        if isinstance(mask, (int, np.integer)):
+            index = int(mask)
         else:
-            if not isinstance(mask, set):
-                mask = self._convert_bool_list_to_index_list(mask)
-            if len(mask) == 0:
-                return None
-            index = sorted(mask)[0]
+            if isinstance(mask, set):
+                if not mask:
+                    return None
+                index = sorted(mask)[0]
+            else:
+                arr = np.asarray(mask)
+                if arr.dtype == bool:
+                    indices = self._convert_bool_list_to_index_list(arr)
+                else:
+                    indices = arr
+                if len(indices) == 0:
+                    return None
+                index = int(indices[0])
         row = self._rows[index]
         return Row(row, self._schema, index)
     
@@ -469,7 +483,7 @@ class DataModel:
 
     def fillna(self, value):
         self._data.fillna(value, inplace = True)
-        self._iter_rows = None
+        self.set_refresh_flag()
 
     def reset_index(self, move_index_to_column = False, directly_modify_current_dataframe = True):
         new_data = self._data.reset_index(
@@ -478,7 +492,7 @@ class DataModel:
         )
         if not directly_modify_current_dataframe:
             self._data = new_data
-        self._iter_indices = None
+        self.set_refresh_flag()
         return self
 
     def _indexing_column(self, column_name, column_data = None):
@@ -519,10 +533,10 @@ class DataModel:
             na = pd.NA
             nat = pd.NaT
             for pos, val in enumerate(arr):
-                if val is None or val is na or val is nat or (isinstance(val, float) and val != val):
-                    continue
                 if isinstance(val, np.generic):
                     val = val.item()
+                if val is None or val is na or val is nat or (isinstance(val, float) and val != val):
+                    continue
                 existing = indexer.get(val)
                 if existing is None:
                     indexer[val] = [pos]
@@ -588,7 +602,7 @@ class DataModel:
         for row in records:
             cleaned_row = {}
             for key, value in row.items():
-                if pd.notnull(value):
+                if isinstance(value, (list, tuple, dict, set, np.ndarray)) or pd.notnull(value):
                     cleaned_row[key] = value
             cleaned_records.append(cleaned_row)
         return cleaned_records
@@ -647,8 +661,17 @@ class Row:
                 pos = self._schema[name]
                 self._row[pos] = value
             else:
-                self._row.append(value)
-                self._schema[name] = len(self._row) - 1
+                new_schema = self._schema.copy()
+                if isinstance(self._row, np.ndarray):
+                    new_row = list(self._row)
+                    new_row.append(value)
+                    new_arr = np.empty(len(new_row), dtype=object)
+                    new_arr[:] = new_row
+                    object.__setattr__(self, "_row", new_arr)
+                else:
+                    self._row.append(value)
+                new_schema[name] = len(self._row) - 1
+                object.__setattr__(self, "_schema", new_schema)
                 #raise AttributeError(f"Unable to set properties '{name}'")
             object.__setattr__(self, "_gir_str", None)
 
@@ -657,8 +680,14 @@ class Row:
             pos = self._schema[column_name]
             self._row[pos] = column_data
         else:
-            self._row = np.append(self._row, column_data)
-            self._schema[column_name] = len(self._row) - 1
+            new_schema = self._schema.copy()
+            new_row = list(self._row)
+            new_row.append(column_data)
+            new_arr = np.empty(len(new_row), dtype=object)
+            new_arr[:] = new_row
+            object.__setattr__(self, "_row", new_arr)
+            new_schema[column_name] = len(new_arr) - 1
+            object.__setattr__(self, "_schema", new_schema)
         object.__setattr__(self, "_gir_str", None)
 
     def __repr__(self):

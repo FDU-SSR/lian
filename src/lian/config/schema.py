@@ -48,8 +48,8 @@ unit_id_to_method_id_schema = [
 ]
 
 class_id_to_class_name_schema = [
-    "class_id",
-    "class_name"
+    "class_name",
+    "class_id"
 ]
 
 method_id_to_method_name_schema = [

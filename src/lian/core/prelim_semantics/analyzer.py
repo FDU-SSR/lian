@@ -542,6 +542,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                         index=each_symbol_index,
                         node_id=defined_symbol.symbol_id,
                         name=defined_symbol.name,
+                        context=tmp_context,
                     ),
                     SFGNode(
                         node_type=SFG_NODE_KIND.STATE,
@@ -571,6 +572,8 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         frame.latest_source_cache = {}
 
         if not symbol_graph.has_node(stmt_id) :
+            status.in_state_bits = self.collect_in_state_bits(stmt_id, stmt, frame)
+            status.out_state_bits = status.in_state_bits
             return P2ResultFlag()
 
         # collect in state bits
@@ -594,9 +597,9 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         method_summary = frame.method_summary_template
         continue_flag = self.complete_in_states_and_check_continue_flag(stmt_id, frame, stmt, status, in_states, method_summary)
         if not continue_flag:
+            self.restore_states_of_defined_symbol_and_status(stmt_id, frame, status, old_defined_symbol_states, old_implicitly_defined_symbols, old_status_defined_states)
             if status.in_state_bits != old_in_state_bits:
                 status.out_state_bits = status.in_state_bits
-            self.restore_states_of_defined_symbol_and_status(stmt_id, frame, status, old_defined_symbol_states, old_implicitly_defined_symbols, old_status_defined_states)
             return P2ResultFlag()
 
         self.unset_states_of_defined_symbol(stmt_id, frame, status)
@@ -666,15 +669,12 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 continue
             if stmt_id in frame.loop_total_rounds:
                 if frame.stmt_counters[stmt_id] <= frame.loop_total_rounds[stmt_id]:
-                    frame.stmt_worklist.add(util.graph_successors(frame.cfg, stmt_id))
                     frame.stmts_with_symbol_update.add(stmt_id)
                 else:
                     frame.stmt_worklist.pop()
                     continue
             else:
-                if frame.stmt_counters[stmt_id] < self.max_analysis_round:
-                    frame.stmt_worklist.add(util.graph_successors(frame.cfg, stmt_id))
-                else:
+                if frame.stmt_counters[stmt_id] >= self.max_analysis_round:
                     frame.stmt_worklist.pop()
                     continue
 
@@ -702,12 +702,17 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 self.update_method_def_use_summary(stmt_id, frame)
 
             frame.stmt_worklist.pop()
+            frame.stmt_worklist.add(util.graph_successors(frame.cfg, stmt_id))
             frame.stmt_counters[stmt_id] += 1
             frame.is_first_round[stmt_id] = False
 
     def _make_p2_sfg(self, method_id):
         options = getattr(self, "options", None)
-        if options is not None and (getattr(options, "debug", False) or getattr(options, "complete_graph", False)):
+        if options is not None and (
+            getattr(options, "debug", False)
+            or getattr(options, "complete_graph", False)
+            or getattr(options, "graph", False)
+        ):
             return None
         return NullStateFlowGraph(method_id)
 

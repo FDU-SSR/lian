@@ -7,16 +7,16 @@ from lian.config.constants import LIAN_INTERNAL
 from lian.lang import common_parser
 
 
-_NUMERIC_SUFFIX_RE = re.compile(
-    r"(?:u8|i8|u16|i16|u32|i32|u64|i64|u128|i128|isize|usize|f32|f64)$"
+_INT_SUFFIX_RE = re.compile(
+    r"(?:u8|i8|u16|i16|u32|i32|u64|i64|u128|i128|isize|usize)$"
 )
+_FLOAT_SUFFIX_RE = re.compile(r"(?:f32|f64)$")
 
 _IDENTIFIER_TYPES = frozenset({
     "identifier",
     "type_identifier",
     "field_identifier",
     "shorthand_field_identifier",
-    "self",
     "super",
     "crate",
     "metavariable",
@@ -27,8 +27,10 @@ _NON_VALUE_BLOCK_CHILDREN = frozenset({
     "line_comment",
     "block_comment",
     "label",
-    "expression_statement",
     "empty_statement",
+    "return_expression",
+    "break_expression",
+    "continue_expression",
     "let_declaration",
     "const_item",
     "static_item",
@@ -58,6 +60,7 @@ _PAT_UNWRAP_TYPES = frozenset({
 
 class Parser(common_parser.Parser):
     def init(self):
+        self._loop_break_targets = []
         self._literal_map = {
             "integer_literal": self.number_literal,
             "float_literal": self.number_literal,
@@ -134,6 +137,9 @@ class Parser(common_parser.Parser):
             "range_expression": self.range_expression,
             "parenthesized_expression": self.parenthesized_expression,
             "generic_function": self.generic_function,
+            "generic_type": self.generic_type,
+            "generic_type_with_turbofish": self.generic_type,
+            "self": self.self_expression,
         }
 
     # --- Predicate overrides ---
@@ -197,7 +203,7 @@ class Parser(common_parser.Parser):
         cur = node
         while cur is not None:
             ctype = cur.type
-            if ctype in ("generic_type", "reference_type", "pointer_type", "bounded_type", "dynamic_type", "abstract_type"):
+            if ctype in ("generic_type", "generic_type_with_turbofish", "reference_type", "pointer_type", "bounded_type", "dynamic_type", "abstract_type"):
                 inner = self.find_child_by_field(cur, "type") or self.find_child_by_field(cur, "trait")
                 if inner is not None:
                     cur = inner
@@ -224,18 +230,27 @@ class Parser(common_parser.Parser):
                 parts = parts + [leaf]
                 prefix_str = f"{prefix_str}.{leaf}" if prefix_str else leaf
             return prefix_str, parts, path_node, leaf
-        if self.is_identifier(path_node):
+        if self.is_identifier(path_node) or path_node.type == "self":
             head = self.read_node_text(path_node)
             parts = [head, leaf] if leaf else [head]
             return ".".join(parts), parts, path_node, leaf
         return self.read_node_text(node).replace("::", "."), [], path_node, leaf
+
+    def _is_non_value_block_child(self, child) -> bool:
+        if child is None:
+            return True
+        if child.type in _NON_VALUE_BLOCK_CHILDREN:
+            return True
+        if child.type == "expression_statement":
+            return any(not c.is_named and self.read_node_text(c) == ";" for c in child.children)
+        return False
 
     def _emit_block_with_tail(self, block_node, statements: list, tail_target=None, return_tail=False):
         if block_node is None:
             return ""
         children = [c for c in block_node.named_children if not self.is_comment(c)]
         last_expr_idx = -1
-        if children and children[-1].type not in _NON_VALUE_BLOCK_CHILDREN:
+        if children and not self._is_non_value_block_child(children[-1]):
             last_expr_idx = len(children) - 1
 
         last_val = ""
@@ -319,6 +334,18 @@ class Parser(common_parser.Parser):
         if ptype == "generic_pattern":
             return self.read_node_text(pattern_node)
 
+        if ptype in ("boolean_literal", "integer_literal", "float_literal", "string_literal", "raw_string_literal", "char_literal", "negative_literal", "range_pattern", "scoped_identifier"):
+            return ""
+
+        if ptype == "or_pattern":
+            bound = ""
+            for sub in pattern_node.named_children:
+                if not self.is_comment(sub):
+                    res = self._bind_pattern(sub, rhs_val, data_type, attrs, statements)
+                    if res:
+                        bound = res
+            return bound
+
         var_name = self.read_node_text(pattern_node)
         if var_name:
             self.append_stmts(statements, pattern_node, {"variable_decl": {"name": var_name, "attrs": attrs}})
@@ -350,21 +377,35 @@ class Parser(common_parser.Parser):
 
     def number_literal(self, node: Node, statements: list, replacement):
         raw = self.read_node_text(node).replace("_", "")
-        cleaned = _NUMERIC_SUFFIX_RE.sub("", raw)
+        if raw.lower().startswith(("0x", "0b", "0o")):
+            cleaned = _INT_SUFFIX_RE.sub("", raw)
+        else:
+            cleaned = _INT_SUFFIX_RE.sub("", _FLOAT_SUFFIX_RE.sub("", raw))
         return self.common_eval(cleaned)
 
     def regular_literal(self, node: Node, statements: list, replacement):
         return self.read_node_text(node)
 
     def string_literal(self, node: Node, statements: list, replacement):
-        return self.escape_string(self.read_node_text(node))
+        text = self.read_node_text(node)
+        if node.type == "raw_string_literal" or text.startswith(("r#", "br#", "cr#", 'r"', 'br"', 'cr"')):
+            qidx = text.find('"')
+            if qidx != -1:
+                prefix_hashes = text[:qidx].count("#")
+                if prefix_hashes > 0 and text.endswith("#" * prefix_hashes):
+                    text = text[qidx:-prefix_hashes]
+                else:
+                    text = text[qidx:]
+        elif text.startswith(('b"', 'c"', "b'")):
+            text = text[1:]
+        return self.escape_string(text)
 
     def unit_literal(self, node: Node, statements: list, replacement):
         return LIAN_INTERNAL.NULL
 
     # --- Declarations ---
 
-    def _parse_parameters(self, params_node, param_stmts: list):
+    def _parse_parameters(self, params_node, param_stmts: list, init_stmts: list = None):
         if params_node is None:
             return
         for child in params_node.named_children:
@@ -379,7 +420,12 @@ class Parser(common_parser.Parser):
                 pat = self.find_child_by_field(child, "pattern")
                 ptype = self.find_child_by_field(child, "type")
                 dtype = self._read_type_text(ptype)
-                pname = self.read_node_text(pat) if self.is_identifier(pat) else self.tmp_variable()
+                if self.is_identifier(pat):
+                    pname = self.read_node_text(pat)
+                else:
+                    pname = self.tmp_variable()
+                    if pat is not None and init_stmts is not None:
+                        self._bind_pattern(pat, pname, "", attrs, init_stmts)
                 self.append_stmts(param_stmts, child, {"parameter_decl": {"attrs": attrs, "name": pname, "data_type": dtype}})
             elif ctype == "variadic_parameter":
                 pat = self.find_child_by_field(child, "pattern")
@@ -396,9 +442,9 @@ class Parser(common_parser.Parser):
         ret_type = self._read_type_text(self.find_child_by_field(node, "return_type"))
 
         param_stmts = []
-        self._parse_parameters(self.find_child_by_field(node, "parameters"), param_stmts)
-
         body_stmts = []
+        self._parse_parameters(self.find_child_by_field(node, "parameters"), param_stmts, body_stmts)
+
         body_node = self.find_child_by_field(node, "body")
         if body_node is not None:
             self._emit_block_with_tail(body_node, body_stmts, return_tail=True)
@@ -489,7 +535,7 @@ class Parser(common_parser.Parser):
             "name": name,
             "supers": supers,
             "fields": fields,
-            "member_methods": methods,
+            "methods": methods,
             "nested": nested,
         }
         if type_params:
@@ -512,7 +558,7 @@ class Parser(common_parser.Parser):
             "trait_name": trait_name,
             "supers": [trait_name] if trait_name else [],
             "fields": fields,
-            "member_methods": methods,
+            "methods": methods,
             "nested": nested,
         }
         if type_params:
@@ -581,7 +627,7 @@ class Parser(common_parser.Parser):
         if clause_node is None:
             return
         ctype = clause_node.type
-        if self.is_identifier(clause_node):
+        if self.is_identifier(clause_node) or ctype == "self":
             name = self.read_node_text(clause_node)
             if name == "self":
                 if len(prefix_parts) > 1:
@@ -596,6 +642,8 @@ class Parser(common_parser.Parser):
         if ctype == "scoped_identifier":
             _, parts, _, _ = self._resolve_scoped_path(clause_node, statements)
             full_parts = prefix_parts + parts
+            if full_parts and full_parts[-1] == "self":
+                full_parts.pop()
             if len(full_parts) > 1:
                 self.append_stmts(statements, clause_node, {"from_import_stmt": {"attrs": attrs, "source": ".".join(full_parts[:-1]), "name": full_parts[-1]}})
             elif full_parts:
@@ -607,6 +655,8 @@ class Parser(common_parser.Parser):
             alias = self.read_node_text(alias_node)
             _, parts, _, _ = self._resolve_scoped_path(path_node, statements)
             full_parts = prefix_parts + parts
+            if full_parts and full_parts[-1] == "self":
+                full_parts.pop()
             if len(full_parts) > 1:
                 self.append_stmts(statements, clause_node, {"from_import_stmt": {"attrs": attrs, "source": ".".join(full_parts[:-1]), "name": full_parts[-1], "alias": alias}})
             elif full_parts:
@@ -668,30 +718,40 @@ class Parser(common_parser.Parser):
         return val
 
     def _parse_condition_node(self, cond_node, statements: list, target_body: list):
+        """Parse condition node; return (cond_expr, effective_then_body)."""
         if cond_node is None:
-            return ""
+            return "", target_body
         if cond_node.type == "let_condition":
             val_node = self.find_child_by_field(cond_node, "value")
             rhs = self.parse(val_node, statements)
             self._bind_pattern(self.find_child_by_field(cond_node, "pattern"), rhs, "", [], target_body)
-            return rhs
+            return rhs, target_body
         if cond_node.type == "let_chain":
-            cond_parts = []
-            for sub in cond_node.named_children:
+            subs = [c for c in cond_node.named_children if not self.is_comment(c)]
+            if not subs:
+                return "", target_body
+            outer_cond, cur_body = self._parse_condition_node(subs[0], statements, target_body)
+            for sub in subs[1:]:
                 if sub.type == "let_condition":
-                    cond_parts.append(self._parse_condition_node(sub, statements, target_body))
+                    sub_then = []
+                    sub_cond, inner_body = self._parse_condition_node(sub, cur_body, sub_then)
+                    cur_body.append({"if_stmt": {"condition": sub_cond, "then_body": sub_then, "else_body": []}})
+                    cur_body = inner_body
                 else:
-                    cond_parts.append(str(self.parse(sub, statements)))
-            return cond_parts[-1] if cond_parts else ""
-        return self.parse(cond_node, statements)
+                    sub_cond = str(self.parse(sub, cur_body))
+                    sub_then = []
+                    cur_body.append({"if_stmt": {"condition": sub_cond, "then_body": sub_then, "else_body": []}})
+                    cur_body = sub_then
+            return outer_cond, cur_body
+        return self.parse(cond_node, statements), target_body
 
     def if_expression(self, node: Node, statements: list):
         then_body, else_body = [], []
-        cond = self._parse_condition_node(self.find_child_by_field(node, "condition"), statements, then_body)
-        is_stmt_ctx = node.parent is not None and node.parent.type == "expression_statement"
+        cond, active_then = self._parse_condition_node(self.find_child_by_field(node, "condition"), statements, then_body)
+        is_stmt_ctx = node.parent is not None and self._is_non_value_block_child(node.parent)
         tmp_var = None if is_stmt_ctx else self.tmp_variable()
 
-        self._emit_block_with_tail(self.find_child_by_field(node, "consequence"), then_body, tail_target=tmp_var)
+        self._emit_block_with_tail(self.find_child_by_field(node, "consequence"), active_then, tail_target=tmp_var)
         alt = self.find_child_by_field(node, "alternative")
         if alt is not None:
             alt_children = [c for c in alt.named_children if not self.is_comment(c)]
@@ -709,7 +769,7 @@ class Parser(common_parser.Parser):
 
     def match_expression(self, node: Node, statements: list):
         cond_val = self.parse(self.find_child_by_field(node, "value"), statements)
-        is_stmt_ctx = node.parent is not None and node.parent.type == "expression_statement"
+        is_stmt_ctx = node.parent is not None and self._is_non_value_block_child(node.parent)
         tmp_var = None if is_stmt_ctx else self.tmp_variable()
 
         switch_body = []
@@ -734,14 +794,17 @@ class Parser(common_parser.Parser):
                 if is_wildcard and guard_cond is None:
                     val_node = self.find_child_by_field(arm, "value")
                     self._parse_match_arm_value(val_node, arm_body, tmp_var)
+                    arm_body.append({"break_stmt": {}})
                     self.append_stmts(switch_body, arm, {"default_stmt": {"body": arm_body}})
                 else:
                     case_cond = self._read_type_text(arm_pat) or (self.read_node_text(pat_wrapper).strip() if pat_wrapper else "")
                     if arm_pat is not None and arm_pat.type not in ("boolean_literal", "integer_literal", "float_literal", "string_literal", "raw_string_literal", "char_literal", "negative_literal"):
                         self._bind_pattern(arm_pat, cond_val, "", [], arm_body)
+                    active_arm_body = arm_body
                     if guard_cond is not None:
-                        self._parse_condition_node(guard_cond, arm_body, arm_body)
-                    self._parse_match_arm_value(self.find_child_by_field(arm, "value"), arm_body, tmp_var)
+                        _, active_arm_body = self._parse_condition_node(guard_cond, arm_body, arm_body)
+                    self._parse_match_arm_value(self.find_child_by_field(arm, "value"), active_arm_body, tmp_var)
+                    arm_body.append({"break_stmt": {}})
                     self.append_stmts(switch_body, arm, {"case_stmt": {"condition": case_cond, "body": arm_body}})
 
         self.append_stmts(statements, node, {"switch_stmt": {"condition": cond_val, "body": switch_body}})
@@ -757,16 +820,34 @@ class Parser(common_parser.Parser):
             if tmp_var and val not in (None, ""):
                 self.append_stmts(arm_body, val_node, {"assign_stmt": {"target": tmp_var, "operand": val}})
 
+    def _extract_loop_label(self, node: Node) -> str:
+        lbl = self.find_child_by_type(node, "label")
+        return self.read_node_text(lbl).lstrip("'") if lbl else ""
+
     def while_expression(self, node: Node, statements: list):
+        cond_prebody = []
         loop_body = []
-        cond = self._parse_condition_node(self.find_child_by_field(node, "condition"), statements, loop_body)
-        self._emit_block_with_tail(self.find_child_by_field(node, "body"), loop_body)
-        self.append_stmts(statements, node, {"while_stmt": {"condition": cond, "body": loop_body}})
+        cond, active_body = self._parse_condition_node(self.find_child_by_field(node, "condition"), cond_prebody, loop_body)
+        label = self._extract_loop_label(node)
+        self._loop_break_targets.append((label, None))
+        try:
+            self._emit_block_with_tail(self.find_child_by_field(node, "body"), active_body)
+        finally:
+            self._loop_break_targets.pop()
+        self.append_stmts(statements, node, {"while_stmt": {"condition_prebody": cond_prebody, "condition": cond, "body": loop_body}})
 
     def loop_expression(self, node: Node, statements: list):
+        is_stmt_ctx = node.parent is not None and self._is_non_value_block_child(node.parent)
+        tmp_var = None if is_stmt_ctx else self.tmp_variable()
+        label = self._extract_loop_label(node)
         loop_body = []
-        self._emit_block_with_tail(self.find_child_by_field(node, "body"), loop_body)
+        self._loop_break_targets.append((label, tmp_var))
+        try:
+            self._emit_block_with_tail(self.find_child_by_field(node, "body"), loop_body)
+        finally:
+            self._loop_break_targets.pop()
         self.append_stmts(statements, node, {"while_stmt": {"condition": "true", "body": loop_body}})
+        return tmp_var or ""
 
     def for_expression(self, node: Node, statements: list):
         receiver = self.parse(self.find_child_by_field(node, "value"), statements)
@@ -777,7 +858,12 @@ class Parser(common_parser.Parser):
         else:
             iter_name = self.tmp_variable()
             self._bind_pattern(pattern, iter_name, "", [], loop_body)
-        self._emit_block_with_tail(self.find_child_by_field(node, "body"), loop_body)
+        label = self._extract_loop_label(node)
+        self._loop_break_targets.append((label, None))
+        try:
+            self._emit_block_with_tail(self.find_child_by_field(node, "body"), loop_body)
+        finally:
+            self._loop_break_targets.pop()
         self.append_stmts(statements, node, {"forin_stmt": {"name": iter_name, "receiver": receiver, "body": loop_body}})
 
     def return_expression(self, node: Node, statements: list):
@@ -793,13 +879,24 @@ class Parser(common_parser.Parser):
         return val
 
     def break_expression(self, node: Node, statements: list):
+        label = self._extract_loop_label(node)
         children = [c for c in node.named_children if not self.is_comment(c) and c.type != "label"]
         if children:
-            self.parse(children[0], statements)
-        self.append_stmts(statements, node, {"break_stmt": {}})
+            bval = self.parse(children[0], statements)
+            target_var = None
+            for lbl, tvar in reversed(self._loop_break_targets):
+                if not label or lbl == label:
+                    target_var = tvar
+                    break
+            if target_var and bval not in (None, ""):
+                self.append_stmts(statements, node, {"assign_stmt": {"target": target_var, "operand": bval}})
+        stmt = {"name": label} if label else {}
+        self.append_stmts(statements, node, {"break_stmt": stmt})
 
     def continue_expression(self, node: Node, statements: list):
-        self.append_stmts(statements, node, {"continue_stmt": {}})
+        label = self._extract_loop_label(node)
+        stmt = {"name": label} if label else {}
+        self.append_stmts(statements, node, {"continue_stmt": stmt})
 
     # --- Expressions ---
 
@@ -860,6 +957,32 @@ class Parser(common_parser.Parser):
             target = self.read_node_text(left_node)
             self.append_stmts(statements, node, {"assign_stmt": {"target": target, "operand": rhs_val}})
             return target
+        if ltype == "parenthesized_expression":
+            inner = [c for c in left_node.named_children if not self.is_comment(c)]
+            return self._emit_assign_to_lvalue(inner[0], rhs_val, node, statements) if inner else ""
+        if ltype == "_":
+            return ""
+        if ltype in ("tuple_expression", "array_expression"):
+            elems = [c for c in left_node.named_children if not self.is_comment(c)]
+            for idx, elem in enumerate(elems):
+                elem_tmp = self.tmp_variable()
+                self.append_stmts(statements, elem, {"array_read": {"target": elem_tmp, "array": rhs_val, "index": str(idx)}})
+                self._emit_assign_to_lvalue(elem, elem_tmp, node, statements)
+            return rhs_val
+        if ltype == "struct_expression":
+            body_node = self.find_child_by_field(left_node, "body")
+            if body_node is not None:
+                for child in body_node.named_children:
+                    if child.type == "shorthand_field_initializer":
+                        fname = self.read_node_text(self.find_child_by_type(child, "identifier") or child)
+                        ftmp = self._emit_field_read(child, rhs_val, fname, statements)
+                        self.append_stmts(statements, child, {"assign_stmt": {"target": fname, "operand": ftmp}})
+                    elif child.type == "field_initializer":
+                        fname = self.read_node_text(self.find_child_by_field(child, "field"))
+                        fval = self.find_child_by_field(child, "value")
+                        ftmp = self._emit_field_read(child, rhs_val, fname, statements)
+                        self._emit_assign_to_lvalue(fval, ftmp, node, statements)
+            return rhs_val
         return self._bind_pattern(left_node, rhs_val, "", [], statements)
 
     def assignment_expression(self, node: Node, statements: list):
@@ -932,7 +1055,7 @@ class Parser(common_parser.Parser):
             path_node = self.find_child_by_field(func_node, "path")
             leaf = self.read_node_text(self.find_child_by_field(func_node, "name"))
             if path_node is not None:
-                recv = self.parse(path_node, statements)
+                recv = self.read_node_text(path_node) if path_node.type in ("self", "super", "crate") else self.parse(path_node, statements)
                 self.append_stmts(statements, node, {"object_call_stmt": {"target": tmp_return, "receiver_object": recv, "field": leaf, "positional_args": args_list}})
                 return tmp_return
             func_name = leaf
@@ -945,6 +1068,13 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {"call_stmt": gir})
         return tmp_return
 
+    def self_expression(self, node: Node, statements: list):
+        return LIAN_INTERNAL.SELF
+
+    def generic_type(self, node: Node, statements: list):
+        inner = self.find_child_by_field(node, "type")
+        return self.parse(inner, statements) if inner is not None else self.read_node_text(node)
+
     def generic_function(self, node: Node, statements: list):
         func_node = self.find_child_by_field(node, "function")
         return self.parse(func_node, statements) if func_node is not None else ""
@@ -953,7 +1083,7 @@ class Parser(common_parser.Parser):
         path_node = self.find_child_by_field(node, "path")
         leaf = self.read_node_text(self.find_child_by_field(node, "name"))
         if path_node is not None:
-            recv = self.parse(path_node, statements)
+            recv = self.read_node_text(path_node) if path_node.type in ("self", "super", "crate") else self.parse(path_node, statements)
             if recv:
                 return self._emit_field_read(node, recv, leaf, statements)
         return leaf
@@ -984,8 +1114,14 @@ class Parser(common_parser.Parser):
         tmp_var = self.tmp_variable()
         if macro_name == "vec" or macro_name.endswith("::vec"):
             self.append_stmts(statements, node, {"new_array": {"target": tmp_var}})
-            for idx, arg in enumerate(args_list):
-                self.append_stmts(statements, node, {"array_write": {"array": tmp_var, "index": str(idx), "source": arg}})
+            has_repeat_sep = token_tree is not None and any(
+                not c.is_named and self.read_node_text(c) == ";" for c in token_tree.children
+            )
+            if has_repeat_sep and args_list:
+                self.append_stmts(statements, node, {"array_write": {"array": tmp_var, "index": "0", "source": args_list[0]}})
+            else:
+                for idx, arg in enumerate(args_list):
+                    self.append_stmts(statements, node, {"array_write": {"array": tmp_var, "index": str(idx), "source": arg}})
             return tmp_var
         self.append_stmts(statements, node, {"call_stmt": {"target": tmp_var, "name": f"{macro_name}!", "positional_args": args_list}})
         return tmp_var
@@ -1005,11 +1141,25 @@ class Parser(common_parser.Parser):
                     fname = self.read_node_text(self.find_child_by_field(child, "field"))
                     fval = self.parse(self.find_child_by_field(child, "value"), statements)
                     self.append_stmts(statements, child, {"field_write": {"receiver_object": tmp_var, "field": fname, "source": fval}})
+                elif child.type == "base_field_initializer":
+                    base_children = [c for c in child.named_children if not self.is_comment(c)]
+                    if base_children:
+                        base_val = self.parse(base_children[0], statements)
+                        self.append_stmts(statements, child, {"field_write": {"receiver_object": tmp_var, "field": "__rest__", "source": base_val}})
         return tmp_var
 
     def array_expression(self, node: Node, statements: list):
         tmp_var = self.tmp_variable()
         self.append_stmts(statements, node, {"new_array": {"target": tmp_var}})
+        length_node = self.find_child_by_field(node, "length")
+        if length_node is not None:
+            elems = [c for c in node.named_children if c != length_node and not self.is_comment(c) and c.type != "attribute_item"]
+            self.parse(length_node, statements)
+            if elems:
+                val = self.parse(elems[0], statements)
+                if val is not None:
+                    self.append_stmts(statements, elems[0], {"array_write": {"array": tmp_var, "index": "0", "source": val}})
+            return tmp_var
         idx = 0
         for child in node.named_children:
             if self.is_comment(child) or child.type == "attribute_item":
@@ -1024,6 +1174,7 @@ class Parser(common_parser.Parser):
         attrs = self._collect_attrs(node)
         method_name = self.tmp_method()
         param_stmts = []
+        body_stmts = []
         params_node = self.find_child_by_field(node, "parameters")
         if params_node is not None:
             for child in params_node.named_children:
@@ -1032,14 +1183,22 @@ class Parser(common_parser.Parser):
                 if child.type == "parameter":
                     pat = self.find_child_by_field(child, "pattern")
                     dtype = self._read_type_text(self.find_child_by_field(child, "type"))
-                    pname = self.read_node_text(pat) if self.is_identifier(pat) else self.tmp_variable()
+                    if self.is_identifier(pat):
+                        pname = self.read_node_text(pat)
+                    else:
+                        pname = self.tmp_variable()
+                        if pat is not None:
+                            self._bind_pattern(pat, pname, "", [], body_stmts)
                     self.append_stmts(param_stmts, child, {"parameter_decl": {"name": pname, "data_type": dtype}})
                 else:
-                    pname = self.read_node_text(child) if self.is_identifier(child) else self.tmp_variable()
+                    if self.is_identifier(child):
+                        pname = self.read_node_text(child)
+                    else:
+                        pname = self.tmp_variable()
+                        self._bind_pattern(child, pname, "", [], body_stmts)
                     self.append_stmts(param_stmts, child, {"parameter_decl": {"name": pname, "data_type": ""}})
 
         ret_type = self._read_type_text(self.find_child_by_field(node, "return_type"))
-        body_stmts = []
         body_node = self.find_child_by_field(node, "body")
         if body_node is not None:
             if body_node.type == "block":

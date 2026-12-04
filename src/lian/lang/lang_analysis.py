@@ -32,7 +32,7 @@ EXTENSIONS_LANG = lang_config.EXTENSIONS_LANG
 OPTIONAL_CLAUSE_BODY_KEYS = {"else_body", "elsebody", "catch_body", "final_body", "finally_body", "composite_body"}
 
 def determine_lang_by_path(file_path):
-    ext = os.path.splitext(file_path)[1]
+    ext = os.path.splitext(file_path)[1].lower()
     return EXTENSIONS_LANG.get(ext, None)
 
 
@@ -48,13 +48,13 @@ def is_empty_strict_version(node):
 
     if isinstance(node, list) or isinstance(node, set):
         for child in node:
-            if not is_empty(child):
+            if not is_empty_strict_version(child):
                 return False
         return True
 
     elif isinstance(node, dict):
         for myvalue in node.values():
-            if not is_empty(myvalue):
+            if not is_empty_strict_version(myvalue):
                 return False
         return True
 
@@ -200,8 +200,8 @@ class GIRProcessing:
             while idx < n_stmts:
                 stmt = block_stmts[idx]
                 idx += 1
-                if not isinstance(stmt, dict):
-                    util.error("[Input format error] The input node should not be a dictionary: " + str(stmt))
+                if not isinstance(stmt, dict) or not stmt:
+                    util.error("[Input format error] The input node should be a dictionary: " + str(stmt))
                     frame["last_node"] = None
                     continue
 
@@ -372,7 +372,8 @@ class GIRParser:
             return
 
         if not self.options.strict_parse_mode:
-            if f"{config.DEFAULT_WORKSPACE}/{config.EXTERNS_DIR}" in file_path:
+            extern_dir = os.path.join(self.options.workspace, config.EXTERNS_DIR)
+            if getattr(unit_info, "is_extern", False) or extern_dir in file_path:
                 event = EventData(lang_option, EVENT_KIND.MOCK_SOURCE_CODE_READY, code)
                 self.event_manager.notify(event)
                 code = event.out_data
@@ -558,7 +559,8 @@ class LangAnalysis:
             unit_level_checker = UnitLevelIncrementalChecker.unit_level_incremental_checker()
             units_to_analyze = []
             for unit_info in all_units:
-                current_node_id, previous_results = unit_level_checker.previous_lang_analysis_results(unit_info, current_node_id)#
+                returned_id, previous_results = unit_level_checker.previous_lang_analysis_results(unit_info, current_node_id)
+                current_node_id = max(current_node_id, returned_id)
                 if previous_results:
                     gir_parser.add_unit_gir(unit_info, previous_results)
                     current_node_id = self.adjust_node_id(current_node_id)

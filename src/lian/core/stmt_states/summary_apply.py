@@ -187,6 +187,7 @@ class SummaryApplyMixin:
             if not util.add_to_list_with_default_set(
                 new_array, index, slot_vals, max_len=config.MAX_ARRAY_LEN
             ):
+                arg_state.array = new_array
                 self.make_state_tangping(arg_state)
                 arg_state.tangping_elements.update(slot_vals)
                 for rem_idx in range(index + 1, len(callee_state_arrays)):
@@ -360,6 +361,8 @@ class SummaryApplyMixin:
             return
 
         this_symbol_id = self.frame.method_def_use_summary.this_symbol_id
+        if this_symbol_id == -1:
+            return
         index_to_add = self.frame.symbol_state_space.add(
             Symbol(
                 stmt_id=stmt_id,
@@ -511,6 +514,8 @@ class SummaryApplyMixin:
         callee_space: SymbolStateSpace,
         parameter_mapping_list: list[ParameterMapping],
     ):
+        if not parameter_mapping_list:
+            return set()
         status = self.frame.stmt_id_to_status[stmt_id]
         old_to_new_arg_state = {}
         old_to_latest_old_arg_state = {}
@@ -682,16 +687,14 @@ class SummaryApplyMixin:
     ):
         target_index = status.defined_symbol
         target_symbol = self.frame.symbol_state_space[target_index]
-        if not isinstance(target_symbol, Symbol):
-            return P2ResultFlag()
+        if isinstance(target_symbol, Symbol):
+            return_state_index_set = set()
+            for _, return_states in callee_summary.return_symbols.items():
+                adjusted_indexes = self.adjust_indexes(callee_compact_space, callee_summary, return_states)
+                return_state_index_set.update(adjusted_indexes)
 
-        return_state_index_set = set()
-        for _, return_states in callee_summary.return_symbols.items():
-            adjusted_indexes = self.adjust_indexes(callee_compact_space, callee_summary, return_states)
-            return_state_index_set.update(adjusted_indexes)
-
-        target_symbol.states.update(return_state_index_set)
-        status.defined_states.update(return_state_index_set)
+            target_symbol.states.update(return_state_index_set)
+            status.defined_states.update(return_state_index_set)
 
         for callee_defined_external_symbol_id, defined_external_states in callee_summary.defined_external_symbols.items():
             new_defined_external_states = self.adjust_indexes(callee_compact_space, callee_summary, defined_external_states)

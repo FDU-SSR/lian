@@ -115,12 +115,16 @@ class StateResolutionMixin:
 
     def get_this_state(self, caller_frame: ComputeFrame, new_indexes: set):
         call_stmt_id = caller_frame.stmt_worklist.peek()
+        if call_stmt_id is None:
+            return
         stmt = self.loader.get_stmt_gir(call_stmt_id)
-        if stmt.operation != "call_stmt":
+        if stmt is None or stmt.operation != "call_stmt":
             return
 
         # 取出call_name_symbol的states
-        call_stmt_status = caller_frame.stmt_id_to_status[call_stmt_id]
+        call_stmt_status = caller_frame.stmt_id_to_status.get(call_stmt_id)
+        if call_stmt_status is None or not call_stmt_status.used_symbols:
+            return
         call_name_symbol_index = call_stmt_status.used_symbols[0]
         call_name_symbol = caller_frame.symbol_state_space[call_name_symbol_index]
         if not isinstance(call_name_symbol, Symbol):
@@ -159,13 +163,16 @@ class StateResolutionMixin:
                 parameter_type = each_mapping.parameter_type
                 if parameter_type == LIAN_INTERNAL.PACKED_POSITIONAL_PARAMETER:
                     parameter_access_path = each_mapping.parameter_access_path
-                    index = parameter_access_path.key
-                    util.add_to_list_with_default_set(arg_array, index, each_mapping.arg_index_in_space)
+                    if parameter_access_path is not None:
+                        index = util.str_to_int(parameter_access_path.key)
+                        if index is not None:
+                            util.add_to_list_with_default_set(arg_array, index, each_mapping.arg_index_in_space)
 
                 elif parameter_type == LIAN_INTERNAL.PACKED_NAMED_PARAMETER:
                     parameter_access_path = each_mapping.parameter_access_path
-                    key = parameter_access_path.key
-                    util.add_to_dict_with_default_set(arg_fields, key, each_mapping.arg_index_in_space)
+                    if parameter_access_path is not None:
+                        key = parameter_access_path.key
+                        util.add_to_dict_with_default_set(arg_fields, key, each_mapping.arg_index_in_space)
 
                 else:
                     source_states.add(each_mapping.arg_index_in_space)
@@ -656,19 +663,21 @@ class StateResolutionMixin:
                         if state_index == -1:
                             continue
                         tmp_state = current_space[state_index]
-                        if isinstance(tmp_state, Symbol):
+                        if not isinstance(tmp_state, State):
                             continue
                         fields = tmp_state.fields
                         if key in fields:
                             tmp_indexes.update(fields[key])
 
                 else:
-                    index = one_point.key
+                    index = util.str_to_int(one_point.key)
+                    if index is None:
+                        continue
                     for state_index in candidate_state_indexes:
                         if state_index == -1:
                             continue
                         tmp_state = current_space[state_index]
-                        if isinstance(tmp_state, Symbol):
+                        if not isinstance(tmp_state, State):
                             continue
                         array = tmp_state.array
                         if 0 <= index < len(array):
@@ -695,28 +704,28 @@ class StateResolutionMixin:
 
         access_path = state.access_path.copy()
         data_type = state.data_type
-        current_space = None
+        current_space = frame.symbol_state_space
         new_indexes = set()
         return_indexes = set()
         source_state_indexes = set()
         current_frame = None
 
-        for current_frame_index in range(len(frame_stack) - 1, 1, -1):
+        for current_frame_index in range(len(frame_stack) - 1, 0, -1):
             current_frame: ComputeFrame = frame_stack[current_frame_index]
-            if current_frame.is_meta_frame:
+            if current_frame is None or current_frame.is_meta_frame:
                 break
 
-            if len(current_frame.stmt_worklist) == 0:
+            if current_frame.stmt_worklist is None or len(current_frame.stmt_worklist) == 0:
                 continue
 
-            if data_type == LIAN_INTERNAL.THIS or source_symbol_id == frame.method_def_use_summary.this_symbol_id:
+            if data_type == LIAN_INTERNAL.THIS or (
+                frame.method_def_use_summary is not None
+                and source_symbol_id == frame.method_def_use_summary.this_symbol_id
+            ):
 
                 caller_frame = frame_stack[current_frame_index - 1]
-                if caller_frame.is_meta_frame:
+                if caller_frame is None or caller_frame.is_meta_frame:
                     break
-                # if not isinstance(caller_frame, ComputeFrame):
-                #     break
-                #current_space = self.get_this_state(caller_frame, source_state_indexes)
 
                 self.get_this_state(caller_frame, source_state_indexes)
 
@@ -764,12 +773,13 @@ class StateResolutionMixin:
                 # latest_source_state_indexes = self.get_latest_source_state_indexes(current_frame, source_symbol_id)
                 # current_space = self.get_sub_space(current_frame, current_space, latest_source_state_indexes, source_state_indexes)
 
-        if current_frame.is_meta_frame:
+        if current_frame is None or current_frame.is_meta_frame or current_space is None:
             return return_indexes
         # 根据source state的access_path找到目标state
         accessed_states = self.get_state_from_path(current_space, access_path, source_state_indexes)
         if not accessed_states:
             return return_indexes
+        return accessed_states
 
         # if source_state_indexes:
         #     states_need_to_be_extracted = accessed_states | source_state_indexes

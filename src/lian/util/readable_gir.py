@@ -124,7 +124,7 @@ class ReadableGir:
         return expr
 
     def union_decl(self, stmt):
-        expr = f"struct {stmt.name}"
+        expr = f"union {stmt.name}"
         if util.is_available(stmt.attrs):
             expr = f"{stmt.attrs} {expr}"
         if util.is_available(stmt.type_parameters):
@@ -141,13 +141,13 @@ class ReadableGir:
 
 
     def block_stmt(self, stmt):
-        pass
+        return f"block {stmt.stmt_id}"
 
     def block_start(self, stmt):
-        pass
+        return f"block_start {stmt.stmt_id}"
 
     def block_end(self, stmt):
-        pass
+        return f"block_end {stmt.stmt_id}"
 
     def assign_stmt(self, stmt):
         expr = ""
@@ -194,7 +194,8 @@ class ReadableGir:
         return dowhile_str
 
     def forin_stmt(self, stmt):
-        forin_str = f"for {stmt.value} in {stmt.receiver}"
+        var_name = stmt.name if util.is_available(stmt.name) else getattr(stmt, "value", "")
+        forin_str = f"for {var_name} in {stmt.receiver}"
         return forin_str
 
     def switch_stmt(self, stmt):
@@ -255,11 +256,17 @@ class ReadableGir:
         return expr
 
     def mem_read(self, stmt):
-        expr = f"{stmt.target} = *{stmt.source}"
+        addr = getattr(stmt, "address", None)
+        if util.isna(addr):
+            addr = getattr(stmt, "source", "")
+        expr = f"{stmt.target} = *{addr}"
         return expr
 
     def mem_write(self, stmt):
-        expr = f"*{stmt.target} = {stmt.source}"
+        addr = getattr(stmt, "address", None)
+        if util.isna(addr):
+            addr = getattr(stmt, "target", "")
+        expr = f"*{addr} = {stmt.source}"
         return expr
 
     def new_array(self, stmt):
@@ -273,8 +280,18 @@ class ReadableGir:
         if util.is_available(stmt.attrs):
             r_expr = f"{stmt.attrs} {r_expr}"
 
-        if util.is_available(stmt.args):
-            r_expr = f"{r_expr}({stmt.args})"
+        pos_args = getattr(stmt, "positional_args", None)
+        named_args = getattr(stmt, "named_args", None)
+        legacy_args = getattr(stmt, "args", None)
+        if util.is_available(pos_args) or util.is_available(named_args):
+            args_parts = []
+            if util.is_available(pos_args):
+                args_parts.append(f"{pos_args}")
+            if util.is_available(named_args):
+                args_parts.append(f"{named_args}")
+            r_expr = f"{r_expr}({' '.join(args_parts)})"
+        elif util.is_available(legacy_args):
+            r_expr = f"{r_expr}({legacy_args})"
 
         expr = f"{stmt.target} = {r_expr}"
 

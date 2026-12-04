@@ -233,21 +233,19 @@ DeferedIndexUpdate = DeferredIndexUpdate
 @dataclasses.dataclass
 class MethodSummaryInstance(MethodSummaryTemplate):
     def __post_init__(self):
+        if not hasattr(self.key, "caller_id"):
+            from lian.common_structs.call_path import CallSite
+            self.key = CallSite(-1, -1, -1)
         self.call_site = self.key
         self.caller_id = self.call_site.caller_id
         self.call_stmt_id = self.call_site.call_stmt_id
         self.method_id = self.call_site.callee_id
 
     def copy_template_to_instance(self, summary_template: MethodSummaryTemplate):
-        self.key = summary_template.key
-        # self.parameter_symbols = summary_template.parameter_symbols
-        # self.defined_external_symbols = summary_template.defined_external_symbols
-        self.used_external_symbols = summary_template.used_external_symbols
-        # self.return_symbols = summary_template.return_symbols
-        self.key_dynamic_content = summary_template.key_dynamic_content
-        self.dynamic_call_stmts = summary_template.dynamic_call_stmts
+        self.used_external_symbols = _copy_int_set_dict(summary_template.used_external_symbols)
+        self.key_dynamic_content = _copy_int_set_dict(summary_template.key_dynamic_content)
+        self.dynamic_call_stmts = summary_template.dynamic_call_stmts.copy()
         self.resolver_result = {}
-        # self.this_symbols = summary_template.this_symbols
 
     def copy(self):
         summary = MethodSummaryInstance(

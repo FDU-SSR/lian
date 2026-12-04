@@ -199,7 +199,6 @@ class StmtDefUseAnalysis:
             elif is_decl_stmt:
                 defined_symbol.source_unit_id = self.unit_id
                 defined_symbol.symbol_id = stmt_id
-                return
 
             elif defined_symbol_name == LIAN_INTERNAL.THIS:
                 defined_symbol.source_unit_id = self.unit_id
@@ -435,7 +434,7 @@ class StmtDefUseAnalysis:
 
         if named_args and arg_symbol_list:
             args_keys = sorted(ast.literal_eval(stmt.named_args).keys())
-            named_symbol_list = arg_symbol_list[len(positional_args):]
+            named_symbol_list = arg_symbol_list[positional_arg_index:]
             for index, arg in enumerate(named_args):
                 if index >= len(named_symbol_list) or index >= len(args_keys):
                     break
@@ -545,8 +544,11 @@ class StmtDefUseAnalysis:
                 self.callees.add(internal_callee)
             else:
                 if (
-                    self.loader.is_method_decl(call_name_symbol.symbol_id) 
-                    or self.loader.is_class_decl(call_name_symbol.symbol_id)
+                    not is_object_call
+                    and (
+                        self.loader.is_method_decl(call_name_symbol.symbol_id)
+                        or self.loader.is_class_decl(call_name_symbol.symbol_id)
+                    )
                 ):
                     # 直接调用
                     self.basic_call_graph.add_edge(self.method_id, call_name_symbol.symbol_id, stmt_id)
@@ -754,7 +756,10 @@ class StmtDefUseAnalysis:
 
     def phi_stmt_def_use(self, stmt_id, stmt):
         used_symbol_list = []
-        for symbol in stmt.phi_values:
+        phi_values = _eval_gir_literal(stmt.phi_values) if not util.isna(stmt.phi_values) else []
+        if not isinstance(phi_values, (list, tuple, set)):
+            phi_values = [phi_values]
+        for symbol in phi_values:
             if not util.isna(symbol):
                 used_symbol_list.append(
                     self.create_symbol_or_state_and_add_space(stmt_id, symbol)
@@ -827,8 +832,9 @@ class StmtDefUseAnalysis:
         result = self.import_hierarchy_analysis.analyze_import_stmt(self.unit_id, self.unit_info, stmt)
 
         found_flag = False
+        target_name = stmt.alias if util.is_available(stmt.alias) else name
         for each_node in result:
-            if each_node.symbol_name == name:
+            if each_node.symbol_name == target_name:
                 defined_symbol.source_unit_id = self.loader.convert_stmt_id_to_unit_id(each_node.symbol_id)
                 defined_symbol.symbol_id = each_node.symbol_id
                 found_flag = True
@@ -853,10 +859,9 @@ class StmtDefUseAnalysis:
                 used_symbol_list.append(-1)
 
         defined_symbol_index = self.create_symbol_and_add_space(stmt_id, target)
-        status = StmtStatus(stmt_id, used_symbols = used_symbol_list)
-        self.stmt_id_to_status[stmt_id] = status
-        if defined_symbol_index != -1:
-            status.defined_symbol = defined_symbol_index
+        status = StmtStatus(stmt_id, defined_symbol=defined_symbol_index, used_symbols = used_symbol_list)
+        self.add_status_with_symbol_id_sync(stmt_id, stmt, status)
+        if defined_symbol_index != -1 and status.used_symbols:
             defined_symbol = self.symbol_state_space[defined_symbol_index]
             name_symbol = self.symbol_state_space[status.used_symbols[0]]
             if isinstance(name_symbol, Symbol) and isinstance(defined_symbol, Symbol):
@@ -1662,11 +1667,13 @@ class StmtDefUseAnalysis:
             else:
                 used_symbol_list.append(-1)
 
+        defined_symbol = self.create_symbol_and_add_space(stmt_id, stmt.name) if not util.isna(stmt.name) else -1
         self.add_status_with_symbol_id_sync(
-            stmt_id, 
+            stmt_id,
             stmt,
             StmtStatus(
                 stmt_id,
+                defined_symbol = defined_symbol,
                 used_symbols = used_symbol_list
             )
         )

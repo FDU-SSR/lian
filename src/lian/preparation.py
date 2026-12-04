@@ -84,7 +84,9 @@ class WorkspaceBuilder:
 
     def manage_directory(self):
         path = os.path.abspath(self.options.workspace)
-
+        if not os.path.exists(path):
+            self.prepare_directory(path)
+            return
 
         if not self.options.force:
             if not self.options.incremental:
@@ -128,8 +130,10 @@ class WorkspaceBuilder:
                     # skip the #include <
                     if re.match(r'^\s*#include\s*<', line):
                         continue
-                    # skip the keywords
-                    if any(re.search(fr'\b{keyword}\b', line) for keyword in self.header_keywords):
+                    # skip the keywords only on #include lines
+                    if line.lstrip().startswith('#include') and any(
+                        re.search(fr'\b{re.escape(keyword)}\b', line) for keyword in self.header_keywords
+                    ):
                         continue
 
                     new_file.write(line)
@@ -198,6 +202,7 @@ class WorkspaceBuilder:
         if os.path.isdir(src):
             src_real = os.path.realpath(src)
             dst_abs = os.path.abspath(dst_path)
+            workspace_real = os.path.realpath(self.options.workspace)
             skip_dirs = {".git", ".hg", ".svn", "__pycache__"}
 
             def _scan_dir(pair):
@@ -209,7 +214,7 @@ class WorkspaceBuilder:
                         for entry in it:
                             name = entry.name
                             if entry.is_dir(follow_symlinks=False):
-                                if name not in skip_dirs:
+                                if name not in skip_dirs and os.path.realpath(entry.path) != workspace_real:
                                     subdirs.append((name, entry.path, os.path.join(cur_dst, name)))
                             elif entry.is_file(follow_symlinks=False):
                                 if os.path.splitext(name)[1].lower() in lang_exts:
@@ -316,13 +321,13 @@ class WorkspaceBuilder:
         return self.dst_file_to_src_file
 
 class ModuleSymbolsBuilder:
-    def __init__(self, options, loader, dst_file_to_src_file = {}):
+    def __init__(self, options, loader, dst_file_to_src_file=None):
         self.global_module_id = config.START_INDEX
         self.module_symbol_results = []
         self.options = options
         self.loader = loader
         self.file_counter = 0
-        self.dst_file_to_src_file = dst_file_to_src_file
+        self.dst_file_to_src_file = {} if dst_file_to_src_file is None else dst_file_to_src_file
 
         self.target_src_path = os.path.join(self.options.workspace, config.SOURCE_CODE_DIR)
 
@@ -363,6 +368,7 @@ class ModuleSymbolsBuilder:
                 self.file_counter += 1
                 unit_id = self.generate_module_id()
                 unit_name, unit_ext = os.path.splitext(entry.name)
+                unit_ext = unit_ext.lower()
 
                 exported_name = entry.path.replace(prefix_path, "")
                 exported_name = os.path.splitext(exported_name)[0]
@@ -426,6 +432,7 @@ class ModuleSymbolsBuilder:
                     self.file_counter += 1
                     unit_id = module_id
                     unit_name, unit_ext = os.path.splitext(path_list[counter])
+                    unit_ext = unit_ext.lower()
 
                     exported_name = path_list[:-1]
                     exported_name.append(unit_name)

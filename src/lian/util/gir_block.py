@@ -322,7 +322,7 @@ class GIRBlockViewer:
         result = []
 
         for stmt in self:
-            if hasattr(stmt, field):
+            if (field in stmt if type(stmt) is Row else hasattr(stmt, field)):
                 if getattr(stmt, field) == value:
                     result.append(stmt)
 
@@ -335,6 +335,8 @@ class GIRBlockViewer:
 
         不共享索引结构，完全重新扫描构造。
         """
+        if other is None:
+            return self
 
         combined = []
 
@@ -346,10 +348,8 @@ class GIRBlockViewer:
         for i in other._range.iter_indices():
             combined.append(other._stmt_collection[i])
 
-        # 3. 重新扫描构造
-        self.__init__(unit_gir=combined)
-
-        return self
+        # 3. 返回一个新的 GIRBlockViewer
+        return GIRBlockViewer(unit_gir=combined)
 
     def boundary_of_multi_blocks(self, multi_block_ids):
         """

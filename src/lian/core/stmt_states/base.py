@@ -136,7 +136,7 @@ class StmtStatesBase:
 
     def __init__(
         self, analysis_phase_id, event_manager, loader: Loader, resolver: Resolver,
-        compute_frame: ComputeFrame, call_graph: CallGraph, analyzed_method_list=[], complete_graph=False
+        compute_frame: ComputeFrame, call_graph: CallGraph, analyzed_method_list=None, complete_graph=False
     ):
         self.event_manager = event_manager
         self.loader:Loader = loader
@@ -144,7 +144,7 @@ class StmtStatesBase:
         self.frame: ComputeFrame = compute_frame
         self.frame_stack: ComputeFrameStack = compute_frame.frame_stack
         self.call_graph = call_graph
-        self.analyzed_method_list = analyzed_method_list
+        self.analyzed_method_list = [] if analyzed_method_list is None else analyzed_method_list
         self.unit_id = self.frame.unit_id
         self.lang = self.frame.lang
         self.analysis_phase_id = analysis_phase_id
@@ -297,7 +297,7 @@ class StmtStatesBase:
                 else:
                     fused.update(
                         self.fuse_states_to_one_state(
-                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey)
+                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey, frozenset(grp))
                         )
                     )
 
@@ -340,7 +340,7 @@ class StmtStatesBase:
                     fused = {widened_idx}
             else:
                 fused = self.fuse_states_to_one_state(
-                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top",)
+                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top", frozenset(fused))
                 )
 
         if len(passthrough) > limit:
@@ -558,7 +558,7 @@ class StmtStatesBase:
 
     def create_state_and_add_space(
         self, status: StmtStatus, stmt_id, source_symbol_id=-1, source_state_id=-1, value="", data_type="",
-        state_type=STATE_TYPE_KIND.REGULAR, access_path=[], overwritten_flag=False, parent_state=None, parent_state_index = -1,args = None, edge_name = None
+        state_type=STATE_TYPE_KIND.REGULAR, access_path=None, overwritten_flag=False, parent_state=None, parent_state_index = -1,args = None, edge_name = None
     ):
         item = State(
             stmt_id=stmt_id,
@@ -567,7 +567,7 @@ class StmtStatesBase:
             source_state_id=source_state_id,
             data_type=str(data_type),
             state_type=state_type,
-            access_path=access_path,
+            access_path=[] if access_path is None else access_path,
             fields={},
             array=[]
         )
@@ -608,6 +608,8 @@ class StmtStatesBase:
                 for pos_arg in positional_args:
                     for arg in pos_arg:
                         arg_state = self.frame.symbol_state_space[arg.index_in_space]
+                        if not isinstance(arg_state, State):
+                            continue
                         self.sfg.add_edge(
                             SFGNode(
                                 node_type=SFG_NODE_KIND.STATE,
@@ -887,7 +889,6 @@ class StmtStatesBase:
     def is_abstract_method(self, callee_method_ids):
         for stmt_id in callee_method_ids:
             stmt = self.loader.get_stmt_gir(stmt_id)
-            # why stmt.attrs is nan
-            if isinstance(stmt.attrs, str) and 'abstract' in stmt.attrs:
+            if stmt is not None and isinstance(stmt.attrs, str) and 'abstract' in stmt.attrs:
                 return True
         return False

@@ -647,6 +647,8 @@ class Loader(LoaderQueryMixin):
         if util.is_empty(unit_gir):
             return (None, None)
         method_decl_stmt = unit_gir.query_index_column_value_first("stmt_id", method_id)
+        if method_decl_stmt is None:
+            return (None, None)
         method_parameters = unit_gir.read_block(method_decl_stmt.parameters)
         result = (method_decl_stmt, method_parameters)
         self.method_header_cache.put(method_id, result)
@@ -698,6 +700,8 @@ class Loader(LoaderQueryMixin):
 
         unit_id = self.convert_method_id_to_unit_id(method_id)
         unit_gir = self._gir_loader.get_item_by_id(unit_id)
+        if util.is_empty(unit_gir):
+            return None
         method_body = unit_gir.read_block(method_decl_stmt.body)
         self.method_body_cache.put(method_id, method_body)
         return method_body
@@ -728,6 +732,8 @@ class Loader(LoaderQueryMixin):
         if util.is_empty(unit_gir):
             return None
         method_decl_stmt = unit_gir.query_index_column_value_first("stmt_id", method_id)
+        if method_decl_stmt is None:
+            return None
         max_id = unit_gir.boundary_of_multi_blocks([method_decl_stmt.parameters, method_decl_stmt.body])
         if max_id <= 0:
             return None
@@ -762,7 +768,7 @@ class Loader(LoaderQueryMixin):
     def clone_method_in_strict_mode(self, method_id, new_name):
         unit_id = self.convert_method_id_to_unit_id(method_id)
         method_gir = self._get_whole_method_gir(method_id)
-        if len(method_gir) == 0:
+        if util.is_empty(method_gir):
             return -1
         new_method_id = self._clone_method_gir(unit_id, method_id, method_gir, new_name)
         self.add_method_id_to_unit_id(new_method_id, unit_id)
@@ -778,6 +784,8 @@ class Loader(LoaderQueryMixin):
 
         unit_id = self.convert_stmt_id_to_unit_id(stmt_id)
         unit_gir = self._gir_loader.get_item_by_id(unit_id)
+        if unit_id < 0 or util.is_empty(unit_gir):
+            return None
         stmt_gir = unit_gir.query_index_column_value_first("stmt_id", stmt_id)
         self.stmt_gir_cache.put(stmt_id, stmt_gir)
         return stmt_gir
@@ -1183,6 +1191,7 @@ class Loader(LoaderQueryMixin):
         return self._stmt_status_p3_loader.get_item_by_id(context_id)
 
     def save_symbol_state_space_p1(self, method_id, state_space):
+        self._symbol_state_space_p1_decoded_cache.remove(method_id)
         return self._symbol_state_space_p1_loader.save(method_id, state_space)
 
     def get_symbol_state_space_p1(self, method_id):

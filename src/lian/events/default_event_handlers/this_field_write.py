@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 import copy
-from lian.common_structs import AccessPoint, State, ComputeFrame, Symbol
+from lian.common_structs import AccessPoint, State, ComputeFrame, Symbol, P2ResultFlag
 from lian.core.stmt_states import StmtStates
 from lian.events.handler_template import EventData
 from lian.config import config
@@ -123,6 +123,8 @@ def write_to_this_class(data: EventData):
             space._this_class_members = entry_members
 
     class_id = loader.convert_method_id_to_class_id(frame.method_id)
+    if class_id is None or class_id <= 0:
+        return app_return
     class_members = dict(loader.convert_class_id_to_members(class_id) or {})
     new_snapshots = _build_state_snapshots(source_states, frame.symbol_state_space)
 
@@ -153,38 +155,47 @@ def write_to_this_class(data: EventData):
 
 def appstorage_read_and_write(data: EventData):
     frame: ComputeFrame = data.in_data.frame
-    name_states = data.in_data.name_states
-    args = data.in_data.args
-    space = data.in_data.space
+    name_states = getattr(data.in_data, "name_states", None) or getattr(data.in_data, "receiver_states", None)
+    args = getattr(data.in_data, "args", None)
+    space = getattr(data.in_data, "space", None) or frame.symbol_state_space
+    if not name_states or args is None:
+        return er.config_event_unprocessed()
     positional_args = args.positional_args
-    loader:Loader = frame.loader
+    loader: Loader = frame.loader
     defined_symbol = data.in_data.defined_symbol
 
-    if len(positional_args) != 2:
+    if not positional_args:
         return er.config_event_unprocessed()
     arg0 = list(positional_args[0])
-    # arg1 = list(positional_arg[1])
+    if not arg0:
+        return er.config_event_unprocessed()
     arg0_state = space[arg0[0].index_in_space]
+    if not isinstance(arg0_state, State):
+        return er.config_event_unprocessed()
     arg0_access_path = access_path_formatter(arg0_state.access_path)
-    class_members = loader.convert_class_id_to_members(1000086)
+    class_members = dict(loader.convert_class_id_to_members(1000086) or {})
     app_return = er.config_event_unprocessed()
     arg_index_set = set()
-    for arg in positional_args[1]:
-        arg_index_set.add(arg.index_in_space)
+    if len(positional_args) >= 2:
+        for arg in positional_args[1]:
+            arg_index_set.add(arg.index_in_space)
 
     for state_index in name_states:
         state = space[state_index]
+        if not isinstance(state, State):
+            continue
         access_path = access_path_formatter(state.access_path)
-        # TODO: NO hard code
-        if access_path == "AppStorage.SetOrCreate(key, value)":
-            class_members[arg0_access_path] = positional_args[1]
+        if access_path == "AppStorage.SetOrCreate(key, value)" and len(positional_args) >= 2:
+            class_members[arg0_access_path] = arg_index_set
             loader.save_class_id_to_members(1000086, class_members)
+            data.out_data = P2ResultFlag()
             app_return = er.config_block_event_requester(app_return)
             break
         elif access_path == "AppStorage.Get":
             read_members = loader.convert_class_id_to_members(1000086)
-            if read_members and read_members != set():
-                defined_symbol.states = read_members
+            if isinstance(read_members, dict) and arg0_access_path in read_members:
+                defined_symbol.states = set(read_members[arg0_access_path])
+                data.out_data = P2ResultFlag()
                 app_return = er.config_block_event_requester(app_return)
             break
     return app_return

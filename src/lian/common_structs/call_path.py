@@ -33,7 +33,7 @@ class CallGraph(BasicGraph):
     def has_specific_weight(self, caller_id, callee_id, call_stmt_id):
         if self.graph.has_edge(caller_id, callee_id):
             edge_data = self.graph[caller_id][callee_id]
-            return call_stmt_id in edge_data
+            return any(attr.get("weight") == call_stmt_id for attr in edge_data.values())
         return False
 
     def find_paths(self, start_node):
@@ -45,9 +45,9 @@ class CallGraph(BasicGraph):
 
             for succ in self.graph.successors(current_node):
                 if succ not in visited:
-                    edge_weight = self.graph.get_edge_data(current_node, succ)['weight']
-                    for w in edge_weight:
-                        dfs(succ, current_path + [w], visited)
+                    edge_data = self.graph.get_edge_data(current_node, succ) or {}
+                    for attr in edge_data.values():
+                        dfs(succ, current_path + [attr.get("weight")], visited)
 
             if not list(self.graph.successors(current_node)):
                 all_paths.append(tuple(current_path.copy()))
@@ -224,10 +224,9 @@ class CallPath:
             caller_id = callsite.caller_id
             callee_id = callsite.callee_id
 
+            visited.add(caller_id)
             if callee_id in visited:
                 cycle_count += 1
-
-            visited.add(caller_id)
             visited.add(callee_id)
 
         return cycle_count
@@ -322,15 +321,24 @@ class PathTrie:
 
     def _mark_non_terminal(self, path):
         """
-        将路径标记为非终端
+        将路径标记为非终端并修剪空的非终端祖先节点
         """
         node = self.root
+        ancestors = []
         for elem in path.path:
             if elem not in node.children:
                 return
+            ancestors.append((node, elem))
             node = node.children[elem]
 
         node.is_terminal = False
+        while ancestors:
+            parent, elem = ancestors.pop()
+            child = parent.children[elem]
+            if not child.is_terminal and not child.children:
+                del parent.children[elem]
+            else:
+                break
 
     def path_exists(self, path):
         node = self.root

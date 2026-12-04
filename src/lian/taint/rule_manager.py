@@ -75,15 +75,18 @@ class Rule:
             "operation": self.operation,
             "receiver": self.receiver,
             "field": self.field,
+            "target": self.target,
             "args": self.args,
             "tag": self.tag,
             "src": self.src,
             "dst": self.dst,
+            "attr": self.attr,
             "unset": self.unset,
             "unit_path": self.unit_path,
             "unit_name": self.unit_name,
             "line_num": self.line_num,
             "key": self.key,
+            "vuln_type": self.vuln_type,
         }
 
 @dataclasses.dataclass
@@ -120,9 +123,9 @@ class RuleManager:
             with open(self.taint_source, 'r') as file:
                 data = util.yaml_safe_load(file)
                 rule_kind = "source"
-                for rule_group in data:
+                for rule_group in (data or []):
                     lang = rule_group["lang"]
-                    rules = rule_group["rules"]
+                    rules = rule_group.get("rules") or []
                     for rule in rules:
                         new_rule = Rule(
                             kind=rule_kind,
@@ -148,9 +151,9 @@ class RuleManager:
             with open(self.taint_sink, 'r') as file:
                 data = util.yaml_safe_load(file)
                 rule_kind = "sink"
-                for rule_group in data:
+                for rule_group in (data or []):
                     lang = rule_group["lang"]
-                    rules = rule_group["rules"]
+                    rules = rule_group.get("rules") or []
                     for rule in rules:
                         new_rule = Rule(
                             kind=rule_kind,
@@ -176,9 +179,9 @@ class RuleManager:
             with open(self.taint_prop, 'r') as file:
                 data = util.yaml_safe_load(file)
                 rule_kind = "prop"
-                for rule_group in data:
+                for rule_group in (data or []):
                     lang = rule_group["lang"]
-                    rules = rule_group["rules"]
+                    rules = rule_group.get("rules") or []
                     for rule in rules:
                         new_rule = Rule(
                             kind=rule_kind,
@@ -202,9 +205,9 @@ class RuleManager:
         with open(self.taint_source_from_code, 'r') as file:
             data = util.yaml_safe_load(file)
             rule_kind = "source"
-            for rule_group in data:
+            for rule_group in (data or []):
                 lang = rule_group["lang"]
-                rules = rule_group["rules"]
+                rules = rule_group.get("rules") or []
                 for rule in rules:
                     new_rule = SourceCodeRule(
                         kind=rule_kind,
@@ -218,9 +221,9 @@ class RuleManager:
         with open(self.taint_sink_from_code, 'r') as file:
             data = util.yaml_safe_load(file)
             rule_kind = "sink"
-            for rule_group in data:
+            for rule_group in (data or []):
                 lang = rule_group["lang"]
-                rules = rule_group["rules"]
+                rules = rule_group.get("rules") or []
                 for rule in rules:
                     new_rule = SourceCodeRule(
                         kind=rule_kind,

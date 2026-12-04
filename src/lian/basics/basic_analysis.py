@@ -109,7 +109,10 @@ class P1BasicSemanticAnalysis:
 
         if unit_is_analyzed:
             cfg = self.incremental_checker.fetch_cfg(method_id)
-            self.loader.save_method_cfg(method_id, cfg)
+            if util.is_available(cfg):
+                self.loader.save_method_cfg(method_id, cfg)
+            else:
+                cfg = ControlFlowAnalysis(self.loader, method_id, parameter_decl_block, method_body_block).analyze()
         else:
             cfg = ControlFlowAnalysis(self.loader, method_id, parameter_decl_block, method_body_block).analyze()
         all_cfg_nodes = set(cfg.nodes())

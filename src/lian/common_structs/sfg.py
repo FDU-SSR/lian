@@ -120,7 +120,7 @@ class SFGNode:
         if stmt is not None:
             self.stmt = stmt
             self.line_no = stmt.start_row
-            if len(name) == 0:
+            if not name:
                 self.name = stmt.operation
 
             if type(stmt) is Row:
@@ -170,6 +170,9 @@ class SFGNode:
             index = self.index,
             node_id = self.node_id,
             context = self.context_id,
+            name = self.name,
+            stmt = self.stmt,
+            access_path = self.access_path.copy() if self.access_path else [],
         )
 
     def to_tuple(self):
@@ -223,7 +226,7 @@ class SFGEdge:
             edge_type = self.edge_type,
             stmt_id = self.stmt_id,
             round = self.round,
-            #phase = self.phase,
+            pos = self.pos,
             name = self.name,
         )
 

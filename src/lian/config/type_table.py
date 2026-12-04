@@ -74,12 +74,18 @@ common_type_table_for_untyped_language = {
 
 lang_type_table = {
     "c": common_type_table_for_typed_language,
+    "cpp": common_type_table_for_typed_language,
+    "csharp": common_type_table_for_typed_language,
+    "go": common_type_table_for_typed_language,
+    "rust": common_type_table_for_typed_language,
+    "typescript": common_type_table_for_typed_language,
     "java": common_type_table_for_typed_language,
     "llvm": common_type_table_for_typed_language,
     "mir": common_type_table_for_typed_language,
     "python": common_type_table_for_untyped_language,
     "javascript": common_type_table_for_untyped_language,
     "php": common_type_table_for_untyped_language,
+    "ruby": common_type_table_for_untyped_language,
 }
 
 built_data_types = set()
@@ -95,16 +101,29 @@ def determine_constant_type(name):
     if util.isna(name):
         return None
 
+    if isinstance(name, bool):
+        return LIAN_INTERNAL.BOOL
+    if isinstance(name, int):
+        return LIAN_INTERNAL.INT
+    if isinstance(name, float):
+        return LIAN_INTERNAL.FLOAT
+
+    if not isinstance(name, str):
+        if type(name).__module__ == "numpy":
+            import numpy as np
+            if isinstance(name, np.bool_):
+                return LIAN_INTERNAL.BOOL
+            if isinstance(name, np.integer):
+                return LIAN_INTERNAL.INT
+            if isinstance(name, np.floating):
+                return LIAN_INTERNAL.FLOAT
+        return LIAN_INTERNAL.STRING
+
     if name == LIAN_INTERNAL.NULL:
         return LIAN_INTERNAL.NULL
 
     if name in (LIAN_INTERNAL.TRUE, LIAN_INTERNAL.FALSE):
         return LIAN_INTERNAL.BOOL
-
-    # Parsers can hand over tuples (partial array/field shapes) or other
-    # non-scalars. Those are not numeric literals; int(name) raises TypeError.
-    if not isinstance(name, str):
-        return LIAN_INTERNAL.STRING
 
     if "'" in name or '"' in name:
         return LIAN_INTERNAL.STRING

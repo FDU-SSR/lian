@@ -5,13 +5,16 @@ from types import SimpleNamespace
 from lian.util import util
 
 class EventData:
-    def __init__(self, lang = "", event = -1, in_data = {}, out_data = {}):
+    def __init__(self, lang = "", event = -1, in_data = None, out_data = None):
         self.lang = lang
         self.event = event
-        self.in_data = in_data
-        if isinstance(in_data, dict):
+        if in_data is None:
+            self.in_data = SimpleNamespace()
+        elif isinstance(in_data, dict):
             self.in_data = SimpleNamespace(**in_data)
-        self.out_data = out_data
+        else:
+            self.in_data = in_data
+        self.out_data = SimpleNamespace() if out_data is None else out_data
 
     def __repr__(self):
         return f"EventData(lang={self.lang}, event={self.event}, in_data={self.in_data}, out_data={self.out_data})"

@@ -66,6 +66,8 @@ class SummaryBuilderMixin:
 
         remapped = {}
         for sid, (fused_idx, merged_inputs) in memo.items():
+            if sid not in groups:
+                continue
             defined_states.difference_update(merged_inputs)
             defined_states.add(fused_idx)
             for old_idx in merged_inputs:
@@ -129,7 +131,11 @@ class SummaryBuilderMixin:
                 continue
             # only keyword global and nonlocal symbol can be added in defined_external_symbol_ids in python
 
-        for symbol_id in status.implicitly_used_symbols:
+        for sym_idx in status.implicitly_used_symbols:
+            used_sym = frame.symbol_state_space[sym_idx]
+            if not isinstance(used_sym, Symbol):
+                continue
+            symbol_id = used_sym.symbol_id
             if symbol_id in frame.all_local_symbol_ids:
                 continue
             summary.used_external_symbol_ids.add(symbol_id)
@@ -270,6 +276,8 @@ class SummaryBuilderMixin:
 
             # 补充defined_external_symbol_ids的情况，因为defined_external_symbol_ids在frame里没有symbol_def_node
             for symbol_id in def_use_summary.defined_external_symbol_ids:
+                if symbol_id in symbol_id_to_latest_state_indexes:
+                    continue
                 state_index = frame.external_symbol_id_to_initial_state_index.get(symbol_id, None)
                 if state_index is not None and state_index >= 0:
                     latest_states = retrieve_latest_summary_states({state_index})

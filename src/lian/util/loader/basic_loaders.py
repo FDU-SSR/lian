@@ -356,9 +356,9 @@ class UnitSymbolDeclSummaryLoader:
     def get(self, unit_id):
         return UnitSymbolDeclSummary(
             unit_id,
-            self.symbol_name_to_scope_ids_loader.get_item_by_id(unit_id),
-            self.scope_id_to_symbol_info_loader.get_item_by_id(unit_id),
-            self.scope_id_to_available_scope_ids_loader.get_item_by_id(unit_id)
+            self.symbol_name_to_scope_ids_loader.get_item_by_id(unit_id) or {},
+            self.scope_id_to_symbol_info_loader.get_item_by_id(unit_id) or {},
+            self.scope_id_to_available_scope_ids_loader.get_item_by_id(unit_id) or {}
         )
 
     def save(self, unit_id, summary: UnitSymbolDeclSummary):
@@ -458,7 +458,7 @@ class CallStmtIDToCallFormatInfoLoader:
     def restore(self):
         df = DataModel().load(self.path)
         for row in df:
-            self.call_stmt_id_to_call_format_info[row.stmt_id] = row
+            self.call_stmt_id_to_call_format_info[row.stmt_id] = row.to_dict()
         self._dirty = False
 
 
@@ -488,7 +488,7 @@ class MethodIDToMethodDeclFormatLoader:
     def restore(self):
         df = DataModel().load(self.path)
         for row in df:
-            self.method_id_to_method_decl_format[row.method_id] = row
+            self.method_id_to_method_decl_format[row.method_id] = row.to_dict()
         self._dirty = False
 
 
@@ -552,7 +552,11 @@ class UnitIDToMethodIDLoader(OneToManyMapLoader):
 
     def add_method_id_to_unit_id(self, method_id, unit_id):
         if unit_id in self.one_to_many:
-            self.one_to_many[unit_id].append(method_id)
+            existing = self.one_to_many[unit_id]
+            if not isinstance(existing, list):
+                existing = list(existing)
+                self.one_to_many[unit_id] = existing
+            existing.append(method_id)
         else:
             self.one_to_many[unit_id] = [method_id]
 
@@ -564,9 +568,14 @@ class ClassIDToNameLoader(OneToManyMapLoader):
     def __init__(self, path):
         super().__init__(path, schema.class_id_to_class_name_schema)
 
+    def convert_many_to_one(self, item_in_many):
+        return self.many_to_one.get(item_in_many, "")
+
     def save(self, class_name, class_id):
         if class_name not in self.one_to_many:
             self.one_to_many[class_name] = set()
+        elif not isinstance(self.one_to_many[class_name], set):
+            self.one_to_many[class_name] = set(self.one_to_many[class_name])
         self.one_to_many[class_name].add(class_id)
         self.many_to_one[class_id] = class_name
         self._dirty = True
@@ -579,9 +588,14 @@ class MethodIDToMethodNameLoader(OneToManyMapLoader):
     def __init__(self, path):
         super().__init__(path, schema.method_id_to_method_name_schema)
 
+    def convert_many_to_one(self, item_in_many):
+        return self.many_to_one.get(item_in_many, "")
+
     def save(self, method_name, method_id):
         if method_name not in self.one_to_many:
             self.one_to_many[method_name] = set()
+        elif not isinstance(self.one_to_many[method_name], set):
+            self.one_to_many[method_name] = set(self.one_to_many[method_name])
         self.one_to_many[method_name].add(method_id)
         self.many_to_one[method_id] = method_name
         self._dirty = True
@@ -727,7 +741,7 @@ class ExternalSymbolIDCollectionLoader:
         self.method_id_to_external_symbol_id_collection[method_id] = results
 
     def get_external_symbol_id_collection(self, method_id):
-        return self.method_id_to_external_symbol_id_collection.get(method_id, {})
+        return self.method_id_to_external_symbol_id_collection.get(method_id, set())
 
     def export(self):
         if len(self.method_id_to_external_symbol_id_collection) == 0:
@@ -743,7 +757,8 @@ class ExternalSymbolIDCollectionLoader:
     def restore(self):
         df = DataModel().load(self.path)
         for row in df:
-            self.method_id_to_external_symbol_id_collection[row.method_id] = row.external_symbol_id_collection
+            vals = row.external_symbol_id_collection
+            self.method_id_to_external_symbol_id_collection[row.method_id] = set(vals) if vals is not None else set()
 
 
 class EntryPointsLoader:

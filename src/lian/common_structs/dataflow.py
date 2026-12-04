@@ -85,7 +85,7 @@ class LastSymbolDefNode:
         return hash((self.index, self.symbol_id, self.last_stmt_id))
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, SymbolDefNode) and self.index == other.index and self.symbol_id == other.symbol_id and self.last_stmt_id == other.last_stmt_id
+        return isinstance(other, LastSymbolDefNode) and self.index == other.index and self.symbol_id == other.symbol_id and self.last_stmt_id == other.last_stmt_id
 
 @dataclasses.dataclass(slots=True)
 class StmtStatus:
@@ -201,6 +201,8 @@ class BitVectorManager:
         return bit_vector
 
     def is_bit_id_available(self, bit_vector, bit_id):
+        if isinstance(bit_vector, set):
+            return bit_id in bit_vector
         bit_pos = self.id_to_bit_pos.get(bit_id)
         if bit_pos is not None:
             if (bit_vector & (1 << bit_pos)) != 0:

@@ -60,9 +60,10 @@ class SymbolLookupMixin:
                 unit_id, {"weight": IMPORT_GRAPH_EDGE_KIND.INTERNAL_SYMBOL, "site" : symbol_id}
             )
             for edge_node_pair in export_edge_node_list:
-                import_symbol_id = edge_node_pair.node.symbol_id
-                if self.loader.is_class_decl(import_symbol_id):
-                    result.append(import_symbol_id)
+                for node in (edge_node_pair.node or ()):
+                    import_symbol_id = node.symbol_id
+                    if self.loader.is_class_decl(import_symbol_id):
+                        result.append(import_symbol_id)
 
             # export_symbols = self.loader.load_unit_export_symbols(unit_id)
             # if export_symbols:
@@ -106,9 +107,16 @@ class SymbolLookupMixin:
             return self.implicit_root_scopes_cache.get(unit_id)
 
         unit_scope_space_dm = self.loader.get_unit_scope_hierarchy(unit_id)
+        if util.is_empty(unit_scope_space_dm):
+            self.implicit_root_scopes_cache.put(unit_id, set())
+            return set()
+        raw_df = unit_scope_space_dm.get_data()
+        if raw_df is None or "scope_id" not in raw_df or "scope_kind" not in raw_df:
+            self.implicit_root_scopes_cache.put(unit_id, set())
+            return set()
         query_implicit_root_scope_condition =(
-            (unit_scope_space_dm.get_data()["scope_id"] == 0) &
-            (unit_scope_space_dm.get_data()["scope_kind"] == LIAN_SYMBOL_KIND.BLOCK_KIND)
+            (raw_df["scope_id"] == 0) &
+            (raw_df["scope_kind"] == LIAN_SYMBOL_KIND.BLOCK_KIND)
         )
         implicit_root_scopes = set(unit_scope_space_dm.slow_query(
             condition_or_index = query_implicit_root_scope_condition,
@@ -180,7 +188,12 @@ class SymbolLookupMixin:
         self, frame:ComputeFrame, unit_id, stmt_id, symbol_name, ignore_field_read_def = True
     ) -> dict[str,set[int]]:
 
-        def find_symbol_def_above_stmt(_stmt_id, _symbol_ids):
+        def find_symbol_def_above_stmt(_stmt_id, _symbol_ids, visited=None):
+            if visited is None:
+                visited = set()
+            if _stmt_id in visited or _stmt_id not in frame.stmt_id_to_status:
+                return set()
+            visited.add(_stmt_id)
             result = set()
             status = frame.stmt_id_to_status[_stmt_id]
 
@@ -191,11 +204,11 @@ class SymbolLookupMixin:
 
                 if ignore_field_read_def:
                     def_stmt = self.loader.get_stmt_gir(symbol_def_node.stmt_id)
-                    if def_stmt.operation != "field_read":
+                    if def_stmt is not None and def_stmt.operation != "field_read":
                         result.add(symbol_def_node.stmt_id)
-                    else:
+                    elif def_stmt is not None:
                         # 仍是field_read，递归继续找它的上一层定义
-                        result.update(find_symbol_def_above_stmt(def_stmt.stmt_id, _symbol_ids))
+                        result.update(find_symbol_def_above_stmt(def_stmt.stmt_id, _symbol_ids, visited))
                 else:
                     result.add(symbol_def_node.stmt_id)
             return result
@@ -206,15 +219,17 @@ class SymbolLookupMixin:
         # 收集symbol_name对应的symbol_ids
         symbol_ids = set()
         # insight: symbol_id就是该symbol的decl_stmt_id
-        symbol_decl_stmt_ids = self.loader.get_unit_symbol_name_to_decl_ids(unit_id).get(symbol_name, set()) & frame.stmt_id_to_status.keys()
+        decl_map = self.loader.get_unit_symbol_name_to_decl_ids(unit_id) or {}
+        symbol_decl_stmt_ids = set(decl_map.get(symbol_name, set())) & frame.stmt_id_to_status.keys()
         symbol_ids.update(symbol_decl_stmt_ids)
         # import等语句(见def-use阶段)会修改defined_symbol的symbol_id，需要采集到修改后的symbol_id
         for decl_stmt_id in symbol_decl_stmt_ids:
             decl_stmt = self.loader.get_stmt_gir(decl_stmt_id)
-            if decl_stmt.operation in IMPORT_OPERATION:
+            if decl_stmt is not None and decl_stmt.operation in IMPORT_OPERATION:
                 decl_stmt_status = frame.stmt_id_to_status[decl_stmt_id]
-                new_symbol_id = frame.symbol_state_space[decl_stmt_status.defined_symbol].symbol_id
-                symbol_ids.add(new_symbol_id)
+                def_sym = frame.symbol_state_space[decl_stmt_status.defined_symbol]
+                if isinstance(def_sym, Symbol):
+                    symbol_ids.add(def_sym.symbol_id)
 
         def_stmt_ids = {NEAREST:set(), ALL:set()}
 
@@ -235,7 +250,8 @@ class SymbolLookupMixin:
             LIAN_SYMBOL_KIND.METHOD_KIND : set(),
             LIAN_SYMBOL_KIND.IMPORT_STMT : set()
         }
-        if unit_symbol_decl_summary.scope_id_to_symbol_info is None: return global_defs
+        if util.is_empty(unit_symbol_decl_summary) or unit_symbol_decl_summary.scope_id_to_symbol_info is None:
+            return global_defs
         root_scope_symbol_info = unit_symbol_decl_summary.scope_id_to_symbol_info.get(LIAN_INTERNAL.ROOT_SCOPE, {})
         # TODO：加上implicit_root_scope(比如if name=="main"下的scope定义)
         if symbol_name not in root_scope_symbol_info: return global_defs  # 只要定义在顶层scope中的
@@ -257,9 +273,10 @@ class SymbolLookupMixin:
         edge_node_list = self.loader.get_edges_and_nodes_with_edge_attrs_in_import_graph(unit_id, {"real_name": symbol_name})
         for edge_node_pair in edge_node_list:
             import_stmt_id = edge_node_pair.edge.get("site")
-            if import_stmt_id != -1:
+            if import_stmt_id is not None and import_stmt_id > 0:
                 import_stmt = self.loader.get_stmt_gir(import_stmt_id)
-                import_stmts.append(import_stmt)
+                if import_stmt is not None:
+                    import_stmts.append(import_stmt)
         return import_stmts
 
     def get_previous_call_site(self, frame:ComputeFrame, index:int):
@@ -307,7 +324,7 @@ class SymbolLookupMixin:
 
     def recover_callee_name(self, stmt, status, s2space):
         if stmt.operation == "object_call_stmt":
-            field = stmt.field or "None"
+            field = str(util.read_stmt_field(stmt.field, "None"))
             recv = stmt.receiver_object
             if isinstance(recv, str) and recv and not recv.startswith("%vv"):
                 return recv + '.' + field

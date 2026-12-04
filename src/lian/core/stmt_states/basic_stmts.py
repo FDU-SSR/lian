@@ -41,6 +41,14 @@ def _coerce_concrete_binary_value(value, data_type):
         value = ast.literal_eval(value)
         if not isinstance(value, (int, float)):
             raise ValueError("not a numeric literal")
+    elif data_type == LIAN_INTERNAL.BOOL:
+        if value == LIAN_INTERNAL.TRUE:
+            return True
+        if value == LIAN_INTERNAL.FALSE:
+            return False
+    elif data_type == LIAN_INTERNAL.NULL:
+        if value == LIAN_INTERNAL.NULL:
+            return None
     return value
 
 
@@ -150,8 +158,7 @@ class BasicStmtsMixin:
                     source_symbol_id=defined_symbol.symbol_id,
                     state_type=STATE_TYPE_KIND.ANYTHING,
                 )
-                defined_symbol_states = {source_index}
-                break
+                defined_symbol_states.add(source_index)
 
         defined_symbol.states = defined_symbol_states
         return P2ResultFlag()
@@ -182,7 +189,7 @@ class BasicStmtsMixin:
         require_values = set()
         for each_index in name_state_indexes:
             each_name_state = self.frame.symbol_state_space[each_index]
-            if each_name_state.value:
+            if isinstance(each_name_state, State) and each_name_state.value:
                 require_values.add(each_name_state.value)
 
         for each_value in require_values:
@@ -593,7 +600,7 @@ class BasicStmtsMixin:
                                 default_value.symbol_id,
                                 {default_value_state_index}
                             )
-                else:
+                elif isinstance(default_value, State):
                     parameter_name_symbol.states.add(default_value_index)
 
         return P2ResultFlag()
@@ -681,6 +688,8 @@ class BasicStmtsMixin:
         if er.is_event_unprocessed(app_return):
             for each_state_index in type_states:
                 each_state = self.frame.symbol_state_space[each_state_index]
+                if not isinstance(each_state, State):
+                    continue
                 init_state_index = self.create_state_and_add_space(
                     status,
                     stmt_id,
@@ -886,6 +895,8 @@ class BasicStmtsMixin:
                     target_states.update(defined_symbol.states)
 
         defined_symbol = self.frame.symbol_state_space[status.defined_symbol]
+        if not isinstance(defined_symbol, Symbol):
+            return P2ResultFlag()
         defined_symbol.states = target_states
 
         return P2ResultFlag()
@@ -906,7 +917,7 @@ class BasicStmtsMixin:
             if util.is_empty(state) or not isinstance(state, State):
                 continue
             symbol_id = state.value
-            if symbol_id not in self.frame.defined_symbols:
+            if not isinstance(symbol_id, int) or symbol_id not in self.frame.defined_symbols:
                 # TODO: need to deal with such a case
                 continue
             all_defs = self.frame.defined_symbols[symbol_id] & reachable_defs

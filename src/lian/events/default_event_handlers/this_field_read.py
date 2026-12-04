@@ -21,7 +21,7 @@ def is_this_receiver(receiver_symbol, receiver_states, frame):
             if hasattr(each_receiver_state, "data_type") and each_receiver_state.data_type == LIAN_INTERNAL.THIS:
                 this_flag = True
                 break
-    if receiver_symbol.name != LIAN_INTERNAL.THIS and this_flag == False:
+    if getattr(receiver_symbol, "name", None) != LIAN_INTERNAL.THIS and not this_flag:
         return False
     return True
 
@@ -200,6 +200,9 @@ def read_from_this_class(data: EventData):
     space = frame.symbol_state_space
     entry_members = getattr(space, "_this_class_members", None)
     class_id = loader.convert_method_id_to_class_id(frame.method_id)
+    if class_id is None or class_id <= 0:
+        data.out_data.receiver_states = receiver_states
+        return er.config_continue_event_processing(app_return)
     class_members = loader.convert_class_id_to_members(class_id)
     rebuilt_by_snap = {}
     for each_field_state_index in field_states:

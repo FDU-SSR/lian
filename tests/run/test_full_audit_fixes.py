@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+
+from ctypes import cdll, c_void_p
+import pathlib
+from types import SimpleNamespace
+import unittest
+
+import tree_sitter
+
+import tests.run.init_test as init_test
+
+from lian.common_structs import P2ResultFlag, State, Symbol
+from lian.config import lang_config
+from lian.config.constants import LIAN_INTERNAL
+from lian.events.default_event_handlers.this_field_write import appstorage_read_and_write
+from lian.events.handler_template import EventData
+from lian.lang import (
+    abc_parser,
+    arkts_parser,
+    c_parser,
+    csharp_parser,
+    go_parser,
+    java_parser,
+    javascript_parser,
+    llvm_parser,
+    mir_parser,
+    php_parser,
+    python_parser,
+    ruby_parser,
+    rust_parser,
+    smali_parser,
+    typescript_parser,
+)
+from lian.util.data_model import DataModel
+
+
+_SO_DIR = pathlib.Path("/home/xinming/lian/lib/linux_x86_64")
+_TS_SYMBOL = {
+    "csharp": "tree_sitter_c_sharp",
+}
+_PARSER_CLS = {
+    "abc": abc_parser.Parser,
+    "c": c_parser.Parser,
+    "cpp": c_parser.Parser,
+    "csharp": csharp_parser.Parser,
+    "go": go_parser.Parser,
+    "java": java_parser.Parser,
+    "javascript": javascript_parser.Parser,
+    "llvm": llvm_parser.Parser,
+    "php": php_parser.Parser,
+    "python": python_parser.Parser,
+    "ruby": ruby_parser.Parser,
+    "rust": rust_parser.Parser,
+    "smali": smali_parser.Parser,
+    "typescript": typescript_parser.Parser,
+}
+_LANG_CACHE = {}
+
+
+def parse_lang(lang_name: str, code: str, path: str = "test_file", parser_override=None):
+    if lang_name not in _LANG_CACHE:
+        so_path = str(_SO_DIR / f"{lang_name}.so")
+        lib = cdll.LoadLibrary(so_path)
+        sym = _TS_SYMBOL.get(lang_name, f"tree_sitter_{lang_name}")
+        fn = getattr(lib, sym)
+        fn.restype = c_void_p
+        _LANG_CACHE[lang_name] = tree_sitter.Language(fn())
+    ts_parser = tree_sitter.Parser(_LANG_CACHE[lang_name])
+    tree = ts_parser.parse(code.encode("utf-8"))
+    options = SimpleNamespace(debug=False, print_stmts=False, strict_parse_mode=False)
+    unit_info = SimpleNamespace(original_path=path)
+    statements = []
+    cls = parser_override or _PARSER_CLS[lang_name]
+    cls(options, unit_info).parse_gir(tree.root_node, statements)
+    return statements
+
+
+def walk_dicts(obj):
+    if isinstance(obj, dict):
+        yield obj
+        for v in obj.values():
+            yield from walk_dicts(v)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from walk_dicts(item)
+
+
+class TestFullAuditFixes(unittest.TestCase):
+    def test_wave1_to_3_event_this_field_write_p2result_flag(self):
+        class FakeLoader:
+            def __init__(self):
+                self.saved = {}
+
+            def convert_class_id_to_members(self, cid):
+                return self.saved.get(cid, {})
+
+            def save_class_id_to_members(self, cid, data):
+                self.saved[cid] = data
+
+        loader = FakeLoader()
+        s_fn = State(state_id=0, access_path=["AppStorage", "SetOrCreate(key, value)"])
+        s_key = State(state_id=1, access_path=["theme"])
+        s_val = State(state_id=2, access_path=["dark"])
+        space = [s_fn, s_key, s_val]
+
+        in_data = SimpleNamespace(
+            defined_symbol=Symbol(name="res", states=set()),
+            frame=SimpleNamespace(loader=loader, symbol_state_space=space),
+            args=SimpleNamespace(positional_args=[[SimpleNamespace(index_in_space=1)], [SimpleNamespace(index_in_space=2)]]),
+            name_states={0},
+        )
+        data = EventData(in_data=in_data)
+        ret = appstorage_read_and_write(data)
+        self.assertIsInstance(data.out_data, P2ResultFlag)
+        self.assertEqual(loader.saved[1000086]["theme"], {2})
+        self.assertTrue(ret is not None)
+
+    def test_wave1_to_3_data_model_basic(self):
+        dm = DataModel([{"a": 1, "b": "x"}, {"a": 2, "b": "y"}])
+        self.assertEqual(len(dm), 2)
+        rows = dm.query_index_column_value("a", 2)
+        self.assertEqual(len(rows), 1)
+
+    def test_wave4_c_and_cpp_parsers(self):
+        c_code = """
+        void f(int *p, int x) {
+            (*p)++;
+            int y = x ? 1 : 2;
+            const char *s = "hello" "world";
+            int arr[4];
+            switch (x) {
+                case 1: return;
+                default: break;
+            }
+        }
+        """
+        stmts = parse_lang("c", c_code, "t.c")
+        self.assertTrue(any("method_decl" in s for s in stmts))
+        all_d = list(walk_dicts(stmts))
+        self.assertTrue(any("mem_read" in d and "mem_write" in d2 for d in all_d for d2 in all_d))
+        self.assertTrue(any("switch_stmt" in d for d in all_d))
+
+        cpp_code = "int add(int a, int b) { return a + b; }"
+        cpp_stmts = parse_lang("cpp", cpp_code, "t.cpp")
+        self.assertTrue(any("method_decl" in s for s in cpp_stmts))
+
+    def test_wave4_go_parser(self):
+        go_code = """
+        package main
+        func demo(m map[string]int, xs []int) int {
+            for {}
+            for k := range m {
+                _ = k
+            }
+            var (
+                a = 1
+                b = 2
+            )
+            s := make([]int, 10)
+            return xs[0] + len(s) + a + b
+        }
+        """
+        stmts = parse_lang("go", go_code, "t.go")
+        all_d = list(walk_dicts(stmts))
+        self.assertTrue(any("array_read" in d and "array" in d["array_read"] for d in all_d))
+        self.assertTrue(any("call_stmt" in d and "positional_args" in d["call_stmt"] for d in all_d))
+        self.assertTrue(any("for_stmt" in d for d in all_d))
+
+    def test_wave4_java_parser(self):
+        java_code = """
+        class Demo {
+            static { int x = 1; }
+            int f(int v) {
+                int y = switch (v) {
+                    case 1 -> 10;
+                    default -> 20;
+                };
+                try {
+                    return y;
+                } catch (RuntimeException e) {
+                    return 0;
+                }
+            }
+        }
+        """
+        stmts = parse_lang("java", java_code, "Demo.java")
+        all_d = list(walk_dicts(stmts))
+        methods = [d["method_decl"]["name"] for d in all_d if "method_decl" in d]
+        self.assertIn(LIAN_INTERNAL.CLASS_STATIC_INIT, methods)
+        self.assertTrue(any("catch_clause" in d and "exception" in d["catch_clause"] for d in all_d))
+
+    def test_wave4_csharp_parser(self):
+        cs_code = """
+        record Point(int X, int Y);
+        class C {
+            int M(int[] xs, int k) {
+                foreach (var x in xs) {}
+                return k switch { 1 => 10, _ => 20 };
+            }
+        }
+        """
+        stmts = parse_lang("csharp", cs_code, "Demo.cs")
+        classes = [s["class_decl"] for s in stmts if "class_decl" in s]
+        self.assertTrue(any(c.get("methods") for c in classes))
+
+    def test_wave4_js_and_ts_parsers(self):
+        js_code = """
+        import "polyfill";
+        export default function run(xs) {
+            const arr = [1, , 3];
+            for (const [k, v] of xs) {
+                arr[0] = v;
+            }
+            module.exports = arr;
+            return arr;
+        }
+        """
+        js_stmts = parse_lang("javascript", js_code, "t.js")
+        all_js = list(walk_dicts(js_stmts))
+        self.assertTrue(any("array_write" in d for d in all_js))
+        self.assertTrue(any("import_stmt" in d and "name" in d["import_stmt"] for d in all_js))
+
+        ts_code = """
+        enum Color { Red = 1, Blue }
+        class Box {
+            static { let z = 1; }
+            m() {
+                const fn = x => x + 1;
+                return new Box();
+            }
+        }
+        """
+        ts_stmts = parse_lang("typescript", ts_code, "t.ts")
+        all_ts = list(walk_dicts(ts_stmts))
+        self.assertTrue(any("class_decl" in d and "methods" in d["class_decl"] for d in all_ts))
+        self.assertTrue(any("new_object" in d and "positional_args" in d["new_object"] for d in all_ts))
+
+    def test_wave4_python_and_ruby_parsers(self):
+        py_code = """
+        def gen(*args: int):
+            a, *mid, b = [1, 2, 3, 4]
+            if 0 < a < b:
+                yield a
+            try:
+                return mid
+            except ValueError as err:
+                return None
+        """
+        py_stmts = parse_lang("python", py_code, "t.py")
+        all_py = list(walk_dicts(py_stmts))
+        self.assertTrue(any("yield_stmt" in d and "name" in d["yield_stmt"] for d in all_py))
+        self.assertTrue(any("catch_clause" in d and d["catch_clause"].get("exception") == "ValueError" for d in all_py))
+
+        rb_code = """
+        def inc(x) = x + 1
+        h = { a: 1, b: 2 }
+        arr = [10]
+        arr[0] = 20
+        begin
+            case h[:a]
+            when 1, 2
+                inc(1)
+            end
+        rescue => e
+            puts e
+        end
+        """
+        rb_stmts = parse_lang("ruby", rb_code, "t.rb")
+        all_rb = list(walk_dicts(rb_stmts))
+        self.assertTrue(any("new_record" in d for d in all_rb))
+        self.assertTrue(any("array_write" in d for d in all_rb))
+
+    def test_wave4_php_parser(self):
+        php_code = """<?php
+        use Foo\\{A, B as C};
+        $v = $obj?->prop;
+        $a &= 3;
+        $r =& $a;
+        $e = $x ?: $y;
+        $o = new \\Ns\\Cls(1);
+        foreach ($items as $k => $val) {}
+        try {} catch (A\\B $ex) {}
+        $fn = fn($x) => $x + 1;
+        """
+        stmts = parse_lang("php", php_code, "t.php")
+        all_d = list(walk_dicts(stmts))
+        self.assertTrue(any("from_import_stmt" in d and d["from_import_stmt"].get("alias") == "C" for d in all_d))
+        self.assertTrue(any("new_object" in d and d["new_object"].get("positional_args") == ["1"] for d in all_d))
+        self.assertTrue(any("catch_stmt" in d and "exception" in d["catch_stmt"] for d in all_d))
+        # Verify &= uses bitwise '&' and =& uses ref assign
+        self.assertTrue(any("assign_stmt" in d and d["assign_stmt"].get("operator") == "&" for d in all_d))
+
+    def test_wave4_rust_parser(self):
+        rs_code = """
+        use foo::{self, bar};
+        trait Tr { fn f(&self); }
+        impl Tr for S { fn f(&self) {} }
+        fn demo(opt: Option<i32>) -> i32 {
+            let v = Vec::<i32>::new();
+            let a = [0; 4];
+            let h = 0xffu32;
+            let s = r#"raw"#;
+            let mut r = 0;
+            if let Some(x) = opt && x > 0 {
+                r = x;
+            }
+            let val = loop { break 42; };
+            self::helper();
+            match r {
+                1 => 10,
+                _ => 20,
+            }
+        }
+        """
+        stmts = parse_lang("rust", rs_code, "t.rs")
+        all_d = list(walk_dicts(stmts))
+        traits = [d["trait_decl"] for d in all_d if "trait_decl" in d]
+        impls = [d["implement_decl"] for d in all_d if "implement_decl" in d]
+        self.assertTrue(traits and "methods" in traits[0])
+        self.assertTrue(impls and "methods" in impls[0])
+        # repeat array [0; 4] only writes index "0", not index "1" == "4"
+        arr_writes = [d["array_write"] for d in all_d if "array_write" in d]
+        self.assertFalse(any(aw.get("index") == "1" and aw.get("source") == "4" for aw in arr_writes))
+        # match arm emits break_stmt
+        self.assertTrue(any("break_stmt" in d for d in all_d))
+
+    def test_wave5_arkts_abc_llvm_smali_mir_parsers(self):
+        # 1. arkts_parser
+        arkts_code = """
+        abstract class Base {
+            static { let x = 1; }
+            run(xs: number[]) {
+                const y = x!;
+                const z = 1 as const;
+                for (const [k, v] of xs) {}
+                switch (y) {
+                    case 1:
+                        k1();
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+        export default Base;
+        """
+        arkts_stmts = parse_lang("typescript", arkts_code, "t.ets", parser_override=arkts_parser.Parser)
+        self.assertTrue(any("class_decl" in s for s in arkts_stmts))
+
+        # 2. abc_parser
+        abc_code = """
+        .function any &m&.f(any a0, any a1, any a2) <static> {
+            lda.str "hello"
+            sta v0
+            fldai 10
+            lda v0
+            less 0x0, v1
+            sub2 0x1, v1
+            stownbyname v1, "k", v0
+            return
+        }
+        """
+        abc_stmts = parse_lang("abc", abc_code, "t.txt")
+        all_abc = list(walk_dicts(abc_stmts))
+        self.assertTrue(any(
+            d.get("assign_stmt", {}).get("operator") == "<" and d["assign_stmt"].get("operand") == "v1"
+            for d in all_abc
+        ))
+        self.assertTrue(any(d.get("assign_stmt", {}).get("operand") == "10" for d in all_abc))
+
+        # 3. llvm_parser
+        llvm_code = """
+        define i32 @f(i32 %x, ptr %p) {
+        entry:
+            %old = atomicrmw sub ptr %p, i32 1 seq_cst
+            ret i32 %old
+        }
+        """
+        llvm_stmts = parse_lang("llvm", llvm_code, "t.ll")
+        all_llvm = list(walk_dicts(llvm_stmts))
+        self.assertTrue(any("method_decl" in d for d in all_llvm))
+        self.assertTrue(any(d.get("label_stmt", {}).get("name") == "$entry" for d in all_llvm))
+        self.assertTrue(any(d.get("assign_stmt", {}).get("operator") == "-" for d in all_llvm))
+
+        # 4. smali_parser
+        smali_code = """
+        .class public LDoom;
+        .super Ljava/lang/Object;
+        .field public count:I
+        .method public f(I)I
+            .locals 2
+            .param p1, "arg"
+            rsub-int v0, p1, 0x5
+            const/4 v1, 0x1
+            aput v1, v0, v1
+            return v0
+        .end method
+        .method public g()V
+            .locals 1
+            return-void
+        .end method
+        """
+        smali_stmts = parse_lang("smali", smali_code, "Doom.smali")
+        all_smali = list(walk_dicts(smali_stmts))
+        self.assertTrue(any(
+            d.get("assign_stmt", {}).get("operator") == "-" and d["assign_stmt"].get("operand2") == "p1"
+            for d in all_smali
+        ))
+        self.assertTrue(any("array_write" in d and "source" in d["array_write"] for d in all_smali))
+        self.assertTrue(any(d.get("variable_decl", {}).get("data_type") == "I" for d in all_smali))
+
+        # 5. mir_parser
+        mp = mir_parser.Parser(SimpleNamespace(debug=False, print_stmts=False, strict_parse_mode=False), SimpleNamespace(original_path="t.mir"))
+        empty_fn = SimpleNamespace(type="function_declaration", named_children=[], children=[])
+        stmts = []
+        mp.function_declaration(empty_fn, stmts)
+        self.assertEqual(stmts[0]["function_decl"]["name"], "Unknown")
+        fake_switch = SimpleNamespace(type="switchInt_terminator", named_children=[], children=[], child_by_field_name=lambda n: None)
+        sw_ret = mp.handle_switchInt_terminator(fake_switch, [])
+        self.assertIn("switchInt_terminator", sw_ret)
+        self.assertFalse(mp.has_child_with_field(SimpleNamespace(child_by_field_name=lambda n: None), "mutable"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,7 +24,7 @@ def yaml_safe_load(stream):
 
 
 def is_empty(element):
-    if element is None:
+    if element is None or element is pd.NA or element is pd.NaT:
         return True
     t = type(element)
     if t is int or t is bool:
@@ -33,8 +33,8 @@ def is_empty(element):
         return element != element
     if t in _CONTAINER_TYPES:
         return not element
-    if isinstance(element, (int, float)):
-        return math.isnan(element)
+    if isinstance(element, (np.floating, float)):
+        return bool(math.isnan(element))
     if isinstance(element, (pd.DataFrame, np.ndarray)):
         return element.size == 0
     return not element
@@ -256,14 +256,12 @@ def is_variable(name):
     return False
 
 def is_quoted_properly(s):
-    if isinstance(s, (int, np.int64)):
-        return False
-    if len(s) < 2:  # 如果字符串长度小于2，无法成对出现引号
+    if not isinstance(s, str) or len(s) < 2:
         return False
     return (s[0] == s[-1]) and (s[0] in ("'", '"'))
 
 def remove_outer_quotes(s):
-    if (s.startswith("'") and s.endswith("'")) or (s.startswith('"') and s.endswith('"')):
+    if is_quoted_properly(s):
         return s[1:-1]
     return s
 
@@ -294,7 +292,9 @@ class SimpleEnum:
         return self._reverse_lookup[value]
 
     def __getattr__(self, item):
-        return self._members[item]
+        if item in self._members:
+            return self._members[item]
+        raise AttributeError(item)
 
     def __contains__(self, name):
         return name in self._reverse_lookup
@@ -569,14 +569,19 @@ def add_to_list_with_default_set(l: list, index, value, max_len=None):
     return True
 
 def str_to_int(s):
+    if isinstance(s, bool):
+        return None
+    try:
+        return int(s)
+    except (ValueError, TypeError, OverflowError):
+        pass
     try:
         num = float(s)
-        if num.is_integer():
+        if math.isfinite(num) and num.is_integer():
             return int(num)
-        else:
-            return None
-    except ValueError:
-        return None
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None
 
 def process_string(s):
     if type(s) != str:
@@ -590,9 +595,11 @@ def process_string(s):
     return s
 def determine_comment_line(lang_name, comment_start, lines):
         line_end = 0
+        if not lines or comment_start >= len(lines):
+            return comment_start
 
         while comment_start > 0:
-            line = lines[comment_start].lstrip()
+            line = lines[comment_start].strip()
             if lang_name == 'java':
                 if  line.startswith('//') or line.startswith('/*') and line.endswith('*/'):
                     comment_start -= 1
@@ -630,6 +637,8 @@ def determine_comment_line(lang_name, comment_start, lines):
                         break
                     else:
                         comment_start -= 1
+            else:
+                break
 
         return comment_start + 1
 
