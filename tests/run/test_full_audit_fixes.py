@@ -19,8 +19,15 @@ from lian.common_structs import (
     SymbolStateSpace,
 )
 from lian.config import config, lang_config
-from lian.config.constants import ANALYSIS_PHASE_ID, LIAN_INTERNAL
+from lian.config.constants import (
+    ANALYSIS_PHASE_ID,
+    LIAN_INTERNAL,
+    STATE_TYPE_KIND,
+    SYMBOL_OR_STATE,
+)
+from lian.core.global_semantics import P3GlobalSemanticAnalysis
 from lian.core.global_stmt_states import GlobalStmtStates
+from lian.core.resolver import Resolver
 from lian.core.stmt_states import StmtStates
 from lian.events.default_event_handlers.this_field_write import appstorage_read_and_write
 from lian.events.handler_template import EventData
@@ -494,6 +501,59 @@ class TestFullAuditFixes(unittest.TestCase):
         gss = GlobalStmtStates.__new__(GlobalStmtStates)
         gss.frame = SimpleNamespace(symbol_state_space=space)
         self.assertEqual(gss._summarize_state_sig(c0), gss._summarize_state_sig(c1))
+
+    def test_resolve_symbol_states_stops_at_immediate_caller_this(self):
+        resolver = Resolver.__new__(Resolver)
+        resolver.get_this_state = lambda caller_frame, out_set: out_set.add(caller_frame.this_idx)
+        resolver.get_state_from_path = lambda space, access_path, source_state_indexes: set(source_state_indexes)
+
+        meta_frame = SimpleNamespace(is_meta_frame=True, stmt_worklist=[1])
+        grandparent_frame = SimpleNamespace(is_meta_frame=False, stmt_worklist=[1], this_idx=10)
+        caller_frame = SimpleNamespace(is_meta_frame=False, stmt_worklist=[1], this_idx=20)
+        callee_frame = SimpleNamespace(
+            is_meta_frame=False,
+            stmt_worklist=[1],
+            symbol_state_space=SymbolStateSpace(),
+            method_def_use_summary=None,
+        )
+        frame_stack = [meta_frame, grandparent_frame, caller_frame, callee_frame]
+        this_state = State(stmt_id=1, source_symbol_id=99, data_type=LIAN_INTERNAL.THIS, access_path=[])
+        resolved = resolver.resolve_symbol_states(this_state, frame_stack, callee_frame, 1, None, None)
+        self.assertEqual(resolved, {20})
+
+    def test_collect_external_symbol_states_preserves_existing_state_ids(self):
+        space = SymbolStateSpace()
+        existing_idx = space.add(State(stmt_id=1, state_id=111, value="existing"))
+        key_idx = space.add(
+            State(
+                stmt_id=2,
+                state_id=222,
+                data_type="var",
+                state_type=STATE_TYPE_KIND.ANYTHING,
+                symbol_or_state=SYMBOL_OR_STATE.EXTERNAL_KEY_STATE,
+            )
+        )
+        old_len = len(space)
+        analysis = P3GlobalSemanticAnalysis.__new__(P3GlobalSemanticAnalysis)
+        analysis.resolver = SimpleNamespace(
+            resolve_symbol_states=lambda *a, **kw: {
+                existing_idx,
+                space.add(State(stmt_id=2, state_id=999, value="fresh")),
+            }
+        )
+        status = StmtStatus(stmt_id=2, defined_states=set())
+        frame = SimpleNamespace(
+            is_first_round={2: True},
+            stmt_id_to_status={2: status},
+            symbol_state_space=space,
+            frame_stack=[],
+            method_summary_instance=SimpleNamespace(resolver_result={}),
+        )
+        stmt = SimpleNamespace(stmt_id=2, operation="assign_stmt")
+        res = analysis.collect_external_symbol_states(frame, 2, stmt, 1, None, {key_idx})
+        self.assertEqual(space[existing_idx].state_id, 111)
+        new_idx = next(idx for idx in res if idx >= old_len)
+        self.assertEqual(space[new_idx].state_id, 222)
 
 
 if __name__ == "__main__":

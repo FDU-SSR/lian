@@ -728,6 +728,8 @@ class StateResolutionMixin:
                     break
 
                 self.get_this_state(caller_frame, source_state_indexes)
+                if source_state_indexes:
+                    break
 
             else:
                 if self.loader.is_method_decl(source_symbol_id):

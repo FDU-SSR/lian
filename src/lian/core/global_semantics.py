@@ -462,8 +462,10 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             resolved_state_indexes = self.resolver.resolve_symbol_states(old_key_state, frame.frame_stack, frame, stmt_id, stmt, status)
             util.add_to_dict_with_default_set(frame.method_summary_instance.resolver_result, old_key_state_index, resolved_state_indexes)
             for each_resolved_state_index in resolved_state_indexes:
-                each_resolved_state: State = frame.symbol_state_space[each_resolved_state_index]
-                each_resolved_state.state_id = old_key_state.state_id
+                if each_resolved_state_index >= old_length:
+                    each_resolved_state = frame.symbol_state_space[each_resolved_state_index]
+                    if isinstance(each_resolved_state, State):
+                        each_resolved_state.state_id = old_key_state.state_id
             new_state_indexes.update(resolved_state_indexes)
 
         # append callee space to caller space

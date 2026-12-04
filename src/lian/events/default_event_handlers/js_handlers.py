@@ -38,7 +38,7 @@ def field_read_prototype(data: EventData):
                 target_set.update(receiver_state.fields[JS_PROTOTYPE.PROTOTYPE])
 
     else:
-        available_state_defs = frame.state_bit_vector_manager.explain(status.in_state_bits)
+        available_state_defs = None
         for receiver_state_index in receiver_states:
             receiver_state = frame.symbol_state_space[receiver_state_index]
             if not isinstance(receiver_state, State):
@@ -49,6 +49,8 @@ def field_read_prototype(data: EventData):
                 target_set.update(index_set)
 
             elif JS_PROTOTYPE.PROTO in receiver_state.fields:
+                if available_state_defs is None:
+                    available_state_defs = frame.state_bit_vector_manager.explain(status.in_state_bits)
                 proto_index_set = receiver_state.fields[JS_PROTOTYPE.PROTO]
                 visited_proto = set()
                 while proto_index_set:
