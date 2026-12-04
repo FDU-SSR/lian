@@ -9,9 +9,19 @@ import tree_sitter
 
 import tests.run.init_test as init_test
 
-from lian.common_structs import P2ResultFlag, State, Symbol
-from lian.config import lang_config
-from lian.config.constants import LIAN_INTERNAL
+from lian.common_structs import (
+    BitVectorManager,
+    MethodSummaryTemplate,
+    P2ResultFlag,
+    State,
+    StmtStatus,
+    Symbol,
+    SymbolStateSpace,
+)
+from lian.config import config, lang_config
+from lian.config.constants import ANALYSIS_PHASE_ID, LIAN_INTERNAL
+from lian.core.global_stmt_states import GlobalStmtStates
+from lian.core.stmt_states import StmtStates
 from lian.events.default_event_handlers.this_field_write import appstorage_read_and_write
 from lian.events.handler_template import EventData
 from lian.lang import (
@@ -419,6 +429,71 @@ class TestFullAuditFixes(unittest.TestCase):
         sw_ret = mp.handle_switchInt_terminator(fake_switch, [])
         self.assertIn("switchInt_terminator", sw_ret)
         self.assertFalse(mp.has_child_with_field(SimpleNamespace(child_by_field_name=lambda n: None), "mutable"))
+
+    def test_fuse_states_reentry_and_lazy_subsuming_copy(self):
+        analysis = StmtStates.__new__(StmtStates)
+        space = SymbolStateSpace()
+        frame = SimpleNamespace(
+            method_id=1,
+            symbol_state_space=space,
+            stmt_counters={1: config.FIRST_ROUND},
+            stmt_id_to_status={},
+            defined_states={},
+            all_state_defs=set(),
+            state_bit_vector_manager=BitVectorManager(),
+            stmt_id_to_callee_info={},
+            method_summary_template=MethodSummaryTemplate(),
+            method_summary_instance=MethodSummaryTemplate(),
+        )
+        analysis.frame = frame
+        analysis.sfg = None
+        analysis.used_symbol_id_to_indexes = {}
+        analysis.context = None
+        analysis.analysis_phase_id = ANALYSIS_PHASE_ID.PRELIM_SEMANTICS
+        analysis.complete_graph = False
+        analysis.loader = None
+        analysis.resolver = None
+        analysis.event_manager = SimpleNamespace(notify=lambda *a, **kw: 0)
+        analysis.lang = "c"
+
+        # Case 1: re-entering _memo with fused_idx not in state_list updates merged_inputs
+        v_leaf = space.add(State(stmt_id=1, state_id=9, value="v"))
+        s0 = space.add(State(stmt_id=1, state_id=10, value="a", fields={"f0": {v_leaf}}))
+        s1 = space.add(State(stmt_id=1, state_id=10, value="b", fields={"f1": {v_leaf}}))
+        s2 = space.add(State(stmt_id=1, state_id=10, value="c", fields={"f2": {v_leaf}}))
+        dst = space.add(Symbol(stmt_id=2, symbol_id=11, name="dst"))
+        status = StmtStatus(stmt_id=2, defined_symbol=dst, defined_states=set())
+        stmt = SimpleNamespace(stmt_id=2, operation="assign_stmt")
+        memo = {}
+        fused1 = analysis.fuse_states_to_one_state({s0, s1}, 2, stmt, status, _memo=memo)
+        fused_idx = next(iter(fused1))
+        self.assertNotIn(fused_idx, {s0, s1})
+        fused2 = analysis.fuse_states_to_one_state({s0, s2}, 2, stmt, status, _memo=memo)
+        self.assertEqual(fused2, fused1)
+        self.assertEqual(memo[10][1], {s0, s1, s2})
+
+        # Case 2: borrowed subsuming state is lazily copied when new to_merge arrives
+        leaf = space.add(State(stmt_id=1, state_id=20, value="leaf"))
+        extra = space.add(State(stmt_id=1, state_id=21, value="extra"))
+        sub_only = space.add(State(stmt_id=1, state_id=30, fields={"a": {leaf}}))
+        sup_state = space.add(State(stmt_id=1, state_id=30, fields={"a": {leaf}, "b": {leaf}}))
+        new_branch = space.add(State(stmt_id=1, state_id=30, fields={"c": {extra}}))
+        memo_sub = {}
+        res_sub = analysis.fuse_states_to_one_state({sub_only, sup_state}, 2, stmt, status, _memo=memo_sub)
+        self.assertEqual(res_sub, {sup_state})
+        res_expanded = analysis.fuse_states_to_one_state({sub_only, new_branch}, 2, stmt, status, _memo=memo_sub)
+        self.assertNotEqual(res_expanded, {sup_state})
+        self.assertNotIn("c", space[sup_state].fields)
+        expanded_state = space[next(iter(res_expanded))]
+        self.assertIn("c", expanded_state.fields)
+
+    def test_global_stmt_states_summarize_state_sig_ignores_space_index(self):
+        space = SymbolStateSpace()
+        c0 = space.add(State(stmt_id=1, state_id=77, value="obj", fields={"x": {99}}))
+        c1 = space.add(State(stmt_id=2, state_id=77, value="obj", fields={"x": {99}}))
+        gss = GlobalStmtStates.__new__(GlobalStmtStates)
+        gss.frame = SimpleNamespace(symbol_state_space=space)
+        self.assertEqual(gss._summarize_state_sig(c0), gss._summarize_state_sig(c1))
 
 
 if __name__ == "__main__":

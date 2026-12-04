@@ -103,8 +103,6 @@ class GlobalStmtStates(StmtStates):
         st = space[i]
         if not isinstance(st, State):
             return ("nonstate", i)
-        if st.fields or st.array or st.tangping_flag:
-            return ("container", i, st.state_id, st.state_type, st.data_type)
         val = st.value
         try:
             hash(val)
@@ -115,9 +113,9 @@ class GlobalStmtStates(StmtStates):
             st.state_type,
             st.data_type,
             val,
-            0,
-            0,
-            False,
+            len(st.fields),
+            len(st.array),
+            bool(st.tangping_flag),
         )
 
     def _summarize_arg_sig(self, arg):

@@ -297,7 +297,7 @@ class StmtStatesBase:
                 else:
                     fused.update(
                         self.fuse_states_to_one_state(
-                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey, frozenset(grp))
+                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey)
                         )
                     )
 
@@ -340,7 +340,7 @@ class StmtStatesBase:
                     fused = {widened_idx}
             else:
                 fused = self.fuse_states_to_one_state(
-                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top", frozenset(fused))
+                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top",)
                 )
 
         if len(passthrough) > limit:

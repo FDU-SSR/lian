@@ -346,14 +346,17 @@ class CallStmtsMixin:
             to_merge = [idx for idx in state_list if idx not in merged_inputs and idx != fused_idx]
             if not to_merge:
                 return {fused_idx}
-            if fused_idx in state_list and merged_inputs == set(merged_inputs):
-                merged_inputs.update(to_merge)
+            is_borrowed = fused_idx in merged_inputs
+            merged_inputs.update(to_merge)
+            if is_borrowed:
+                fused_idx = self.create_copy_of_state_and_add_space(
+                    status, stmt_id, fused_idx, stmt, copy_containers=True
+                )
+                _memo[memo_key] = (fused_idx, merged_inputs)
         else:
             if _memo_key is None and isinstance(memo_key, (int, np.integer)):
                 subsuming = self._find_subsuming_state_index(state_list)
                 if subsuming != -1:
-                    # Copy subsuming state before any later merge can mutate it, or mark non-owned via negative sentinel?
-                    # Even cleaner: copy subsuming lazily if new inputs arrive; here simply cache it.
                     _memo[memo_key] = (subsuming, set(state_list))
                     return {subsuming}
             # 以集合中的任一个元素作为模板，创建一个fusion_state。create_copy过程中会自动将fusion_state加入status.defined_states中。
