@@ -291,16 +291,57 @@ class StmtStatesBase:
             if len(grp) == 1:
                 fused.add(grp[0])
             else:
-                fused.update(
-                    self.fuse_states_to_one_state(
-                        set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey)
+                subsuming = self._find_subsuming_state_index(grp)
+                if subsuming != -1:
+                    fused.add(subsuming)
+                else:
+                    fused.update(
+                        self.fuse_states_to_one_state(
+                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey)
+                        )
                     )
-                )
 
         if len(passthrough) + len(fused) > limit and len(fused) > 1:
-            fused = self.fuse_states_to_one_state(
-                fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top",)
+            is_flat_leaves = all(
+                0 <= i < space_len
+                and isinstance((st := space[i]), State)
+                and not st.fields
+                and not st.array
+                and not st.tangping_elements
+                and not st.tangping_flag
+                for i in fused
             )
+            if is_flat_leaves:
+                any_idx = next(
+                    (i for i in fused if space[i].state_type == STATE_TYPE_KIND.ANYTHING),
+                    -1,
+                )
+                if any_idx != -1:
+                    fused = {any_idx}
+                else:
+                    dts = {space[i].data_type for i in fused}
+                    common_dt = next(iter(dts)) if len(dts) == 1 else ""
+                    widened_idx = space.add(
+                        State(
+                            stmt_id=stmt_id,
+                            data_type=common_dt,
+                            state_type=STATE_TYPE_KIND.ANYTHING,
+                        )
+                    )
+                    if self.sfg:
+                        widened_node = self.make_state_sfg_node(widened_idx)
+                        edge = self.make_stmt_sfg_edge(
+                            stmt_id,
+                            SFG_EDGE_KIND.STATE_COPY,
+                            name=stmt.operation if stmt is not None else "",
+                        )
+                        for src_idx in fused:
+                            self.sfg.add_edge(self.make_state_sfg_node(src_idx), widened_node, edge)
+                    fused = {widened_idx}
+            else:
+                fused = self.fuse_states_to_one_state(
+                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top",)
+                )
 
         if len(passthrough) > limit:
             passthrough = space.cap_state_indexes(passthrough, limit)

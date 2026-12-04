@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import subprocess
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from lian.util import util
 from lian.config import constants, config, lang_config
 import lian.util.data_model as dm
@@ -14,6 +15,15 @@ import lian.util.data_model as dm
 SymbolKind = constants.LIAN_SYMBOL_KIND
 LANG_EXTENSIONS = lang_config.LANG_EXTENSIONS
 EXTENSIONS_LANG = lang_config.EXTENSIONS_LANG
+
+
+def _use_direct_source_mode(options):
+    return (
+        not getattr(options, "enable_header_preprocess", False)
+        and not getattr(options, "incremental", False)
+        and not getattr(options, "strict_parse_mode", False)
+    )
+
 
 class WorkspaceBuilder:
     def __init__(self, options):
@@ -180,7 +190,7 @@ class WorkspaceBuilder:
                 pass
         shutil.copyfile(src_file, dst_file)
 
-    def copytree_with_extension(self, src, dst_path):
+    def copytree_with_extension(self, src, dst_path, place_files=True):
         if os.path.islink(src):
             return
 
@@ -189,36 +199,67 @@ class WorkspaceBuilder:
             src_real = os.path.realpath(src)
             dst_abs = os.path.abspath(dst_path)
             skip_dirs = {".git", ".hg", ".svn", "__pycache__"}
-            stack = [(src_real, dst_abs)]
-            while stack:
-                cur_src, cur_dst = stack.pop()
-                matched = []
+
+            def _scan_dir(pair):
+                cur_src, cur_dst = pair
                 subdirs = []
-                with os.scandir(cur_src) as it:
-                    for entry in it:
-                        name = entry.name
-                        if entry.is_dir(follow_symlinks=False):
-                            if name not in skip_dirs:
-                                subdirs.append((entry.path, os.path.join(cur_dst, name)))
-                        elif entry.is_file(follow_symlinks=False):
-                            if os.path.splitext(name)[1].lower() in lang_exts:
-                                matched.append((entry.path, os.path.join(cur_dst, name)))
-                if subdirs:
-                    stack.extend(reversed(subdirs))
-                if not matched:
-                    continue
-                os.makedirs(cur_dst, exist_ok=True)
-                for src_file, dst_file in matched:
-                    self._place_workspace_file(src_file, dst_file)
-                    self.dst_file_to_src_file[dst_file] = src_file
+                matched = []
+                try:
+                    with os.scandir(cur_src) as it:
+                        for entry in it:
+                            name = entry.name
+                            if entry.is_dir(follow_symlinks=False):
+                                if name not in skip_dirs:
+                                    subdirs.append((name, entry.path, os.path.join(cur_dst, name)))
+                            elif entry.is_file(follow_symlinks=False):
+                                if os.path.splitext(name)[1].lower() in lang_exts:
+                                    matched.append((name, entry.path, os.path.join(cur_dst, name)))
+                except OSError:
+                    return cur_dst, [], []
+                subdirs.sort(key=lambda item: item[0])
+                matched.sort(key=lambda item: item[0])
+                return (
+                    cur_dst,
+                    [(src_sub, dst_sub) for _, src_sub, dst_sub in subdirs],
+                    [(src_file, dst_file) for _, src_file, dst_file in matched],
+                )
+
+            frontier = [(src_real, dst_abs)]
+            pool = None
+            try:
+                while frontier:
+                    if len(frontier) == 1:
+                        scanned = [_scan_dir(frontier[0])]
+                    else:
+                        if pool is None:
+                            pool = ThreadPoolExecutor(max_workers=24)
+                        scanned = list(pool.map(_scan_dir, frontier))
+                    next_frontier = []
+                    for cur_dst, subdirs, matched in scanned:
+                        if subdirs:
+                            next_frontier.extend(subdirs)
+                        if not matched:
+                            continue
+                        if place_files:
+                            os.makedirs(cur_dst, exist_ok=True)
+                        for src_file, dst_file in matched:
+                            if place_files:
+                                self._place_workspace_file(src_file, dst_file)
+                            self.dst_file_to_src_file[dst_file] = src_file
+                    frontier = next_frontier
+            finally:
+                if pool is not None:
+                    pool.shutdown(wait=True)
         elif os.path.isfile(src):
             ext = os.path.splitext(src)[1].lower()
             if ext in lang_exts:
                 dst_abs = os.path.abspath(dst_path)
-                os.makedirs(dst_abs, exist_ok=True)
+                if place_files:
+                    os.makedirs(dst_abs, exist_ok=True)
                 src_file = os.path.realpath(src)
                 dst_file = os.path.join(dst_abs, os.path.basename(src))
-                self._place_workspace_file(src_file, dst_file)
+                if place_files:
+                    self._place_workspace_file(src_file, dst_file)
                 self.dst_file_to_src_file[dst_file] = src_file
 
     def backup_workspace(self):
@@ -254,6 +295,7 @@ class WorkspaceBuilder:
             subdir_path = os.path.join(workspace_path, subdir)
             os.makedirs(subdir_path, exist_ok=True)
 
+        place_src_files = not _use_direct_source_mode(self.options)
         src_dir_path = os.path.join(workspace_path, config.SOURCE_CODE_DIR)
         for path in self.options.in_path:
             real_path = os.path.realpath(path)
@@ -261,10 +303,9 @@ class WorkspaceBuilder:
                 continue
             if os.path.isdir(path):
                 path_name = os.path.basename(path)
-                self.copytree_with_extension(path, os.path.join(src_dir_path, path_name))
+                self.copytree_with_extension(path, os.path.join(src_dir_path, path_name), place_files=place_src_files)
             else:
-                self.copytree_with_extension(path, src_dir_path)
-            #self.copytree_with_extension(path, src_dir_path)
+                self.copytree_with_extension(path, src_dir_path, place_files=place_src_files)
 
         self.change_c_like_files(src_dir_path)
 
@@ -351,12 +392,16 @@ class ModuleSymbolsBuilder:
 
     def scan_modules_by_scanning_module_symbol_table(self):
         self.file_path_to_id = {}
+        target_src_abs = os.path.abspath(self.target_src_path)
+        target_src_prefix = target_src_abs + os.sep
         for dst_file in self.dst_file_to_src_file:
-            remaining_path = dst_file.replace(self.target_src_path + "/", "")
+            if not dst_file.startswith(target_src_prefix):
+                continue
+            remaining_path = dst_file[len(target_src_prefix):]
             path_list = remaining_path.split(os.sep)
             counter = 0
             while counter < len(path_list):
-                parent_path = os.path.join(self.target_src_path, os.sep.join(path_list[:counter]))
+                parent_path = os.path.join(target_src_abs, os.sep.join(path_list[:counter]))
                 parent_module_id = self.file_path_to_id.get(parent_path, 0)
                 real_path = os.path.join(parent_path, path_list[counter])
                 if real_path in self.file_path_to_id:
@@ -398,6 +443,7 @@ class ModuleSymbolsBuilder:
                         "original_path": self.dst_file_to_src_file.get(dst_file, ""),
                         "is_extern": False,
                         "exported_name": exported_name,
+                        "hash": "",
                     })
 
                 counter += 1
@@ -410,8 +456,11 @@ class ModuleSymbolsBuilder:
             self.loader.save_module_symbols(self.module_symbol_results)
             return
 
-        target_path = os.path.join(self.options.workspace, config.SOURCE_CODE_DIR + "/")
-        self.scan_modules_by_scanning_workspace_dir(module_path = target_path, prefix_path = target_path)
+        if _use_direct_source_mode(self.options):
+            self.scan_modules_by_scanning_module_symbol_table()
+        else:
+            target_path = os.path.join(self.options.workspace, config.SOURCE_CODE_DIR + "/")
+            self.scan_modules_by_scanning_workspace_dir(module_path = target_path, prefix_path = target_path)
         if len(self.module_symbol_results) == 0:
             util.error_and_quit("No target file found.")
         target_path = os.path.join(self.options.workspace, config.EXTERNS_DIR + "/")

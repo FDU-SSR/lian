@@ -12,6 +12,7 @@ from lian.common_structs import (
     ComputeFrameStack,
     SourceSymbolScopeInfo,
     State,
+    Symbol,
     SymbolDefNode,
     UnitSymbolDeclSummary,
 )
@@ -306,15 +307,24 @@ class SymbolLookupMixin:
 
     def recover_callee_name(self, stmt, status, s2space):
         if stmt.operation == "object_call_stmt":
-            if stmt.receiver_object and not stmt.receiver_object.startswith("%vv"):
-                return stmt.receiver_object + '.' + stmt.field
-            else:
-                return stmt.field
+            field = stmt.field or "None"
+            recv = stmt.receiver_object
+            if isinstance(recv, str) and recv and not recv.startswith("%vv"):
+                return recv + '.' + field
+            return field
         if not status.used_symbols:
             return "None"
 
         name_index = status.used_symbols[0]
         name_symbol = s2space[name_index]
+        if isinstance(name_symbol, State):
+            if name_symbol.access_path:
+                return util.access_path_formatter(name_symbol.access_path, skip_temp_call=True)
+            if name_symbol.value not in (None, ""):
+                return str(name_symbol.value)
+            return "None"
+        if not isinstance(name_symbol, Symbol) or not isinstance(name_symbol.name, str):
+            return "None"
 
         if name_symbol.name.startswith("%vv"):
             access_path = "None"
@@ -327,7 +337,7 @@ class SymbolLookupMixin:
                     break
 
             return access_path
-        
+
         return name_symbol.name
 
     def get_class_method(self, class_id):

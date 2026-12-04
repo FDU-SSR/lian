@@ -29,6 +29,41 @@ from lian.common_structs import (
 )
 
 
+_IMMUTABLE_PRIMITIVE_TYPES = frozenset({
+    LIAN_INTERNAL.BOOL,
+    LIAN_INTERNAL.INT,
+    LIAN_INTERNAL.FLOAT,
+    LIAN_INTERNAL.STRING,
+    LIAN_INTERNAL.NULL,
+    LIAN_INTERNAL.UNDEFINED,
+    LIAN_INTERNAL.TRUE,
+    LIAN_INTERNAL.FALSE,
+    LIAN_INTERNAL.I8,
+    LIAN_INTERNAL.I16,
+    LIAN_INTERNAL.I32,
+    LIAN_INTERNAL.I64,
+    LIAN_INTERNAL.U8,
+    LIAN_INTERNAL.U16,
+    LIAN_INTERNAL.U32,
+    LIAN_INTERNAL.U64,
+    LIAN_INTERNAL.F32,
+    LIAN_INTERNAL.F64,
+    LIAN_INTERNAL.F128,
+    LIAN_INTERNAL.METHOD_DECL,
+    LIAN_INTERNAL.CLASS_DECL,
+    LIAN_INTERNAL.UNIT,
+})
+
+_RECEIVER_ONLY_OPS = frozenset({
+    "field_write",
+    "array_write",
+    "map_write",
+    "record_write",
+    "field_read",
+    "array_read",
+})
+
+
 class ReachabilityMixin:
     def adjust_defined_symbols_and_init_bit_vector(self, frame: ComputeFrame, method_id):
         symbol_id_to_stmt_ids = self.loader.get_method_defined_symbols_p1(method_id)
@@ -118,7 +153,7 @@ class ReachabilityMixin:
 
         def_stmts_by_sym = {}
         uses_by_sym = {}
-        non_self_use_stmts = {}
+        escape_use_stmts = {}
         addr_of_sym_ids = set()
 
         for stmt_id, status in frame.stmt_id_to_status.items():
@@ -139,8 +174,9 @@ class ReachabilityMixin:
             stmt_op = stmt.operation if stmt is not None else None
             is_ret = stmt_op in RETURN_STMT_OPERATION
             is_addr_of = stmt_op == "addr_of"
+            is_receiver_op = stmt_op in _RECEIVER_ONLY_OPS
 
-            for sym_idx in (*status.used_symbols, *status.implicitly_used_symbols):
+            for pos, sym_idx in enumerate((*status.used_symbols, *status.implicitly_used_symbols)):
                 u_sym = space[sym_idx]
                 if isinstance(u_sym, Symbol):
                     u_sym_id = u_sym.symbol_id
@@ -150,7 +186,9 @@ class ReachabilityMixin:
                     if is_addr_of:
                         addr_of_sym_ids.add(u_sym_id)
                     if u_sym_id != def_sym_id:
-                        non_self_use_stmts.setdefault(u_sym_id, set()).add(stmt_id)
+                        is_recv_pos = is_receiver_op and pos == 0 and pos < len(status.used_symbols)
+                        if not is_recv_pos:
+                            escape_use_stmts.setdefault(u_sym_id, set()).add(stmt_id)
 
         if not def_stmts_by_sym:
             return
@@ -188,7 +226,10 @@ class ReachabilityMixin:
                 continue
 
             frame.dead_temp_symbols_after_stmt.setdefault(last_use_stmt, set()).add(sym_id)
-            if sym_id not in addr_of_sym_ids and len(non_self_use_stmts.get(sym_id, ())) <= 1:
+            esc_stmts = escape_use_stmts.get(sym_id)
+            if sym_id not in addr_of_sym_ids and (
+                not esc_stmts or (len(esc_stmts) == 1 and next(iter(esc_stmts)) == last_use_stmt)
+            ):
                 frame.dead_temp_state_owners_after_stmt.setdefault(last_use_stmt, set()).add(sym_id)
                 frame.tracked_dead_temp_owners.add(sym_id)
 
@@ -263,11 +304,26 @@ class ReachabilityMixin:
         defined_state_pairs = []
         target_state_ids = set()
         tracked_owners = getattr(frame, "tracked_dead_temp_owners", None)
+        defined_states_map = frame.defined_states
         for defined_state_index in defined_states:
             defined_state: State = frame.symbol_state_space[defined_state_index]
             if not isinstance(defined_state, State):
                 continue
             state_id = defined_state.state_id
+            existing_defs = defined_states_map.get(state_id)
+            if (
+                (
+                    not existing_defs
+                    or (len(existing_defs) == 1 and next(iter(existing_defs)).index == defined_state_index)
+                )
+                and defined_state.state_type == STATE_TYPE_KIND.REGULAR
+                and defined_state.data_type in _IMMUTABLE_PRIMITIVE_TYPES
+                and not defined_state.fields
+                and not defined_state.array
+                and not defined_state.tangping_elements
+                and not defined_state.tangping_flag
+            ):
+                continue
             defined_state_pairs.append((defined_state_index, state_id))
             target_state_ids.add(state_id)
             if tracked_owners:
@@ -279,7 +335,6 @@ class ReachabilityMixin:
             if state_current_bits is status.in_state_bits:
                 state_current_bits = state_current_bits.copy()
             stale_by_state_id = {}
-            defined_states_map = frame.defined_states
             side_cost = sum(len(defined_states_map.get(sid, ())) for sid in target_state_ids)
             if side_cost < len(state_current_bits):
                 for sid in target_state_ids:

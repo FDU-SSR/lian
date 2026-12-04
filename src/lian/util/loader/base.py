@@ -113,13 +113,21 @@ class GeneralLoader:
     def flatten_item_when_saving(self, _id, item_content):
         return None
 
-    def convert_active_bundle_to_dataframe(self):
+    def _collect_active_bundle_rows(self):
         accumulated_rows = []
         for key in sorted(self.active_bundle.keys()):
-            value = self.active_bundle[key]
-            accumulated_rows.extend(value.flattened_item)
+            accumulated_rows.extend(self.active_bundle[key].flattened_item)
+        return accumulated_rows
 
-        return DataModel(accumulated_rows, columns=self.item_schema)
+    def convert_active_bundle_to_dataframe(self):
+        return DataModel(self._collect_active_bundle_rows(), columns=self.item_schema)
+
+    def _export_active_bundle_direct(self, bundle_path):
+        return DataModel.save_rows_direct(
+            self._collect_active_bundle_rows(),
+            bundle_path,
+            columns=self.item_schema,
+        )
 
     def get_bundle_path(self, bundle_id):
         return f"{self.bundle_path_summary}.bundle{bundle_id}"
@@ -268,10 +276,14 @@ class GeneralLoader:
     def export(self):
         if self.active_bundle_length > 0:
             new_bundle_id = self.new_bundle_id()
-            bundle_df = self.convert_active_bundle_to_dataframe()
             bundle_path = f"{self.bundle_path_summary}.bundle{new_bundle_id}"
-            saved = bundle_df.save(bundle_path)
-            if saved is None or not os.path.exists(bundle_path):
+            bundle_df = None
+            if not self.cache_on_export and self._export_active_bundle_direct(bundle_path):
+                saved = True
+            else:
+                bundle_df = self.convert_active_bundle_to_dataframe()
+                saved = bundle_df.save(bundle_path)
+            if not saved or not os.path.exists(bundle_path):
                 util.error(f"Failed to export bundle to {bundle_path}; clearing corrupted active bundle.")
                 self.active_bundle = {}
                 self.active_bundle_length = 0
@@ -279,7 +291,7 @@ class GeneralLoader:
                 self.active_item_bytes = {}
                 return
 
-            if self.cache_on_export:
+            if self.cache_on_export and bundle_df is not None:
                 self.bundle_cache.put(new_bundle_id, bundle_df)
             for item_id in self.active_bundle:
                 self.item_id_to_bundle_id[item_id] = new_bundle_id

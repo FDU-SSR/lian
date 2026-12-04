@@ -82,9 +82,11 @@ class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
 
 class StmtStatusLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
+    _DELTA_MIN_BITS = 8
 
     def _copy_decoded_item(self, item):
         return {k: v.copy() for k, v in item.items()}
+
     def estimate_flattened_bytes(self, flattened_item) -> int:
         if not flattened_item:
             return 0
@@ -102,24 +104,39 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
         stmt_to_status = {}
         sym_node_cache, state_node_cache = {}, {}
         sym_bits_str_cache, state_bits_str_cache = {}, {}
+        prev_sym_set = set()
+        prev_state_set = set()
 
-        def _parse_def_bits(raw_str, cls, id_key, str_cache, node_cache):
+        def _decode_node(item, cls, id_key, node_cache):
+            if isinstance(item, list):
+                key = (int(item[0]), int(item[1]), int(item[2]))
+            else:
+                key = (int(item["index"]), int(item[id_key]), int(item["stmt_id"]))
+            node = node_cache.get(key)
+            if node is None:
+                node = cls(key[0], key[1], key[2])
+                node_cache[key] = node
+            return node
+
+        def _parse_def_bits(raw_str, prev_set, cls, id_key, str_cache, node_cache):
             if not raw_str or raw_str == "[]":
                 return set()
+            if raw_str == "=":
+                return set(prev_set)
+            if raw_str[0] == "{":
+                delta = json.loads(raw_str)
+                cur = set(prev_set)
+                for item in delta.get("r", ()):
+                    cur.discard(_decode_node(item, cls, id_key, node_cache))
+                for item in delta.get("a", ()):
+                    cur.add(_decode_node(item, cls, id_key, node_cache))
+                return cur
             cached = str_cache.get(raw_str)
             if cached is None:
-                nodes = []
-                for item in json.loads(raw_str):
-                    if isinstance(item, list):
-                        key = (int(item[0]), int(item[1]), int(item[2]))
-                    else:
-                        key = (int(item["index"]), int(item[id_key]), int(item["stmt_id"]))
-                    node = node_cache.get(key)
-                    if node is None:
-                        node = cls(key[0], key[1], key[2])
-                        node_cache[key] = node
-                    nodes.append(node)
-                cached = tuple(nodes)
+                cached = tuple(
+                    _decode_node(item, cls, id_key, node_cache)
+                    for item in json.loads(raw_str)
+                )
                 str_cache[raw_str] = cached
             return set(cached)
 
@@ -152,17 +169,33 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
             out_state_bits,
             field_name,
         ) in _iter_loader_columns(flattened_item, cols):
+            in_sym_bits = _parse_def_bits(
+                in_symbol_bits, prev_sym_set, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache
+            )
+            prev_sym_set = in_sym_bits
+            out_sym_bits = _parse_def_bits(
+                out_symbol_bits, prev_sym_set, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache
+            )
+            prev_sym_set = out_sym_bits
+            in_st_bits = _parse_def_bits(
+                in_state_bits, prev_state_set, StateDefNode, "state_id", state_bits_str_cache, state_node_cache
+            )
+            prev_state_set = in_st_bits
+            out_st_bits = _parse_def_bits(
+                out_state_bits, prev_state_set, StateDefNode, "state_id", state_bits_str_cache, state_node_cache
+            )
+            prev_state_set = out_st_bits
             stmt_to_status[stmt_id] = StmtStatus(
                 stmt_id = int(stmt_id),
                 defined_symbol = int(defined_symbol),
                 used_symbols = _parse_int_list(used_symbols),
                 implicitly_defined_symbols = _parse_int_list(implicitly_defined_symbols),
                 implicitly_used_symbols = _parse_int_list(implicitly_used_symbols),
-                in_symbol_bits = _parse_def_bits(in_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
-                out_symbol_bits = _parse_def_bits(out_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
+                in_symbol_bits = in_sym_bits,
+                out_symbol_bits = out_sym_bits,
                 defined_states = set() if (not defined_states or defined_states == "[]") else set(json.loads(defined_states)),
-                in_state_bits = _parse_def_bits(in_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
-                out_state_bits = _parse_def_bits(out_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
+                in_state_bits = in_st_bits,
+                out_state_bits = out_st_bits,
                 field_name = field_name,
             )
         return stmt_to_status
@@ -173,6 +206,8 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
         # Hold references to cached bit sets for the duration of the loop so
         # Python cannot recycle id(bit_set) while iterating.
         kept_sets = []
+        prev_sym_set = set()
+        prev_state_set = set()
 
         def _dump_int_seq(seq):
             if not seq:
@@ -185,30 +220,54 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
                     return json.dumps(list(seq) if isinstance(seq, set) else seq)
             return "[" + ", ".join(parts) + "]"
 
-        def _dump_def_bits(bit_set, cls, id_key, node_cache, bits_cache):
+        def _fmt_node(b, cls, id_key, node_cache):
+            s = node_cache.get(b)
+            if s is None:
+                if isinstance(b, cls):
+                    s = f"[{int(b.index)},{int(getattr(b, id_key))},{int(b.stmt_id)}]"
+                else:
+                    s = json.dumps(b.to_simple_dict())
+                node_cache[b] = s
+            return s
+
+        def _dump_def_bits(bit_set, prev_set, cls, id_key, node_cache, bits_cache):
             if not bit_set:
-                return "[]"
+                return "[]", ()
+            n = len(bit_set)
+            if n >= self._DELTA_MIN_BITS and prev_set:
+                if bit_set is prev_set or (n == len(prev_set) and bit_set == prev_set):
+                    return "=", prev_set
+                added = bit_set - prev_set
+                removed = prev_set - bit_set
+                if len(added) + len(removed) < n:
+                    parts = []
+                    if added:
+                        parts.append('"a":[' + ",".join(_fmt_node(b, cls, id_key, node_cache) for b in added) + "]")
+                    if removed:
+                        parts.append('"r":[' + ",".join(_fmt_node(b, cls, id_key, node_cache) for b in removed) + "]")
+                    return "{" + ",".join(parts) + "}", bit_set
             sid = id(bit_set)
             cached = bits_cache.get(sid)
-            if cached is not None:
-                return cached
-            parts = []
-            for b in bit_set:
-                s = node_cache.get(b)
-                if s is None:
-                    if isinstance(b, cls):
-                        s = f"[{int(b.index)},{int(getattr(b, id_key))},{int(b.stmt_id)}]"
-                    else:
-                        s = json.dumps(b.to_simple_dict())
-                    node_cache[b] = s
-                parts.append(s)
-            res = "[" + ",".join(parts) + "]"
-            kept_sets.append(bit_set)
-            bits_cache[sid] = res
-            return res
+            if cached is None:
+                cached = "[" + ",".join(_fmt_node(b, cls, id_key, node_cache) for b in bit_set) + "]"
+                kept_sets.append(bit_set)
+                bits_cache[sid] = cached
+            return cached, bit_set
 
         all_status = []
         for _, status in stmt_to_status.items():
+            in_sym_s, prev_sym_set = _dump_def_bits(
+                status.in_symbol_bits, prev_sym_set, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache
+            )
+            out_sym_s, prev_sym_set = _dump_def_bits(
+                status.out_symbol_bits, prev_sym_set, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache
+            )
+            in_st_s, prev_state_set = _dump_def_bits(
+                status.in_state_bits, prev_state_set, StateDefNode, "state_id", state_node_str, state_bits_cache
+            )
+            out_st_s, prev_state_set = _dump_def_bits(
+                status.out_state_bits, prev_state_set, StateDefNode, "state_id", state_node_str, state_bits_cache
+            )
             all_status.append({
                 "method_id"                 : method_id,
                 "stmt_id"                   : status.stmt_id,
@@ -216,11 +275,11 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
                 "used_symbols"              : _dump_int_seq(status.used_symbols),
                 "implicitly_defined_symbols": _dump_int_seq(status.implicitly_defined_symbols),
                 "implicitly_used_symbols"   : _dump_int_seq(status.implicitly_used_symbols),
-                "in_symbol_bits"            : _dump_def_bits(status.in_symbol_bits, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache),
-                "out_symbol_bits"           : _dump_def_bits(status.out_symbol_bits, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache),
+                "in_symbol_bits"            : in_sym_s,
+                "out_symbol_bits"           : out_sym_s,
                 "defined_states"            : _dump_int_seq(status.defined_states),
-                "in_state_bits"             : _dump_def_bits(status.in_state_bits, StateDefNode, "state_id", state_node_str, state_bits_cache),
-                "out_state_bits"            : _dump_def_bits(status.out_state_bits, StateDefNode, "state_id", state_node_str, state_bits_cache),
+                "in_state_bits"             : in_st_s,
+                "out_state_bits"            : out_st_s,
                 "field"                     : status.field_name,
             })
         return all_status
@@ -316,10 +375,9 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
     def flatten_item_when_saving(self, _id, symbol_state_space: SymbolStateSpace):
         return symbol_state_space.to_dict(_id)
 
-    def convert_active_bundle_to_dataframe(self):
+    def _build_active_bundle_columns(self, missing=numpy.nan):
         if self.active_bundle_length == 0:
-            return DataModel([], columns=self.item_schema)
-        nan = numpy.nan
+            return None
         c_index = []
         c_sos = []
         c_stmt_id = []
@@ -342,21 +400,22 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
         c_ap = []
         SYM = SYMBOL_OR_STATE.SYMBOL
         ST = SYMBOL_OR_STATE.STATE
+        EXT_ST = SYMBOL_OR_STATE.EXTERNAL_KEY_STATE
         for key in sorted(self.active_bundle.keys()):
             for row in self.active_bundle[key].flattened_item:
                 sos = row.get("symbol_or_state")
                 if sos == SYM:
                     c_src_unit.append(row["source_unit_id"])
                     c_sym_id.append(row["symbol_id"])
-                    c_state_type.append(nan)
-                    c_tp_flag.append(nan)
-                    c_tp_elems.append(nan)
-                    c_src_sym.append(nan)
-                    c_src_state.append(nan)
-                    c_ap.append(nan)
-                elif sos == ST:
-                    c_src_unit.append(nan)
-                    c_sym_id.append(nan)
+                    c_state_type.append(missing)
+                    c_tp_flag.append(missing)
+                    c_tp_elems.append(missing)
+                    c_src_sym.append(missing)
+                    c_src_state.append(missing)
+                    c_ap.append(missing)
+                elif sos == ST or sos == EXT_ST:
+                    c_src_unit.append(missing)
+                    c_sym_id.append(missing)
                     c_state_type.append(row["state_type"])
                     c_tp_flag.append(row["tangping_flag"])
                     c_tp_elems.append(row["tangping_elements"])
@@ -364,7 +423,7 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                     c_src_state.append(row["source_state_id"])
                     c_ap.append(row["access_path"])
                 else:
-                    return super().convert_active_bundle_to_dataframe()
+                    return None
                 c_index.append(row["index"])
                 c_sos.append(sos)
                 c_stmt_id.append(row["stmt_id"])
@@ -377,7 +436,7 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                 c_fields.append(row["fields"])
                 c_array.append(row["array"])
                 c_method_id.append(row["method_id"])
-        return DataModel(pd.DataFrame({
+        return {
             "index": c_index,
             "symbol_or_state": c_sos,
             "stmt_id": c_stmt_id,
@@ -398,7 +457,21 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             "source_symbol_id": c_src_sym,
             "source_state_id": c_src_state,
             "access_path": c_ap,
-        }))
+        }
+
+    def convert_active_bundle_to_dataframe(self):
+        if self.active_bundle_length == 0:
+            return DataModel([], columns=self.item_schema)
+        cols_map = self._build_active_bundle_columns(missing=numpy.nan)
+        if cols_map is None:
+            return super().convert_active_bundle_to_dataframe()
+        return DataModel(pd.DataFrame(cols_map))
+
+    def _export_active_bundle_direct(self, bundle_path):
+        cols_map = self._build_active_bundle_columns(missing=None)
+        if cols_map is None:
+            return super()._export_active_bundle_direct(bundle_path)
+        return DataModel.save_columns_direct(cols_map, bundle_path)
 
     def estimate_flattened_bytes(self, flattened_item) -> int:
         if not flattened_item:

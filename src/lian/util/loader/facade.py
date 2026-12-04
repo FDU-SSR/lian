@@ -273,8 +273,8 @@ class Loader(LoaderQueryMixin):
             config.LRU_CACHE_CAPACITY,
             config.P2_BUNDLE_CACHE_CAPACITY,
             cache_on_export=False,
-            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
-            cache_on_save=True,
+            decoded_cache_capacity=0,
+            cache_on_save=False,
         )
 
         self._class_id_to_members_loader = ClassIDToMembersLoader(
@@ -307,8 +307,8 @@ class Loader(LoaderQueryMixin):
             config.LRU_CACHE_CAPACITY,
             config.P2_BUNDLE_CACHE_CAPACITY,
             cache_on_export=False,
-            decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
-            cache_on_save=True,
+            decoded_cache_capacity=0,
+            cache_on_save=False,
         )
 
         self._state_bit_vector_manager_p3_loader = BitVectorManagerLoader(
@@ -594,7 +594,7 @@ class Loader(LoaderQueryMixin):
             config.METHOD_HEADER_CACHE_CAPACITY
         )
         self.method_body_cache = util.LRUCache(config.METHOD_BODY_CACHE_CAPACITY)
-        self._method_gir_viewer_cache = util.LRUCache(config.METHOD_HEADER_CACHE_CAPACITY)
+        self._method_gir_viewer_cache = util.LRUCache(config.METHOD_BODY_CACHE_CAPACITY)
         self.stmt_scope_cache = util.LRUCache(config.STMT_SCOPE_CACHE_CAPACITY)
 
         self._all_loaders = self.init_loading()
@@ -1255,6 +1255,12 @@ class Loader(LoaderQueryMixin):
             self._state_bit_vector_manager_p2_loader,
             self._symbol_graph_p2_loader,
             self._callee_parameter_mapping_p2_loader,
+            self._cfg_loader,
+            self._scope_id_to_available_scope_ids_loader,
+            self._symbol_name_to_scope_ids_loader,
+            self._symbol_name_to_decl_ids_loader,
+            self._scope_id_to_symbol_info_loader,
+            self._unit_id_to_export_symbols_loader,
         ):
             sub_loader.export()
             sub_loader.bundle_cache.clean()
@@ -1265,6 +1271,9 @@ class Loader(LoaderQueryMixin):
                 sub_loader.decoded_cache.clean()
 
         self._symbol_state_space_p1_decoded_cache.clean()
+        self._method_gir_viewer_cache.clean()
+        self.method_body_cache.clean()
+        self.stmt_gir_cache.clean()
 
     def evict_p1_decoded_method(self, method_id):
         """Drop per-method P1 decoded entries once P2 finishes initializing the method."""

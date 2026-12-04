@@ -338,12 +338,23 @@ class State(BasicElement):
             tp_copy = set()
         elif not copy_fields:
             fields_copy = {}
-            array_copy = array_override if array_override is not None else [set(value) for value in self.array]
-            tp_copy = self.tangping_elements.copy()
+            array_copy = (
+                array_override
+                if array_override is not None
+                else ([v.copy() if type(v) is set else set(v) for v in self.array] if self.array else [])
+            )
+            tp_copy = self.tangping_elements.copy() if self.tangping_elements else set()
         else:
-            fields_copy = {key: set(value) for key, value in self.fields.items()}
-            array_copy = array_override if array_override is not None else [set(value) for value in self.array]
-            tp_copy = self.tangping_elements.copy()
+            fields_copy = (
+                {key: v.copy() if type(v) is set else set(v) for key, v in self.fields.items()}
+                if self.fields else {}
+            )
+            array_copy = (
+                array_override
+                if array_override is not None
+                else ([v.copy() if type(v) is set else set(v) for v in self.array] if self.array else [])
+            )
+            tp_copy = self.tangping_elements.copy() if self.tangping_elements else set()
 
         return State(
             stmt_id = stmt_id,
@@ -358,7 +369,7 @@ class State(BasicElement):
             tangping_flag = self.tangping_flag,
             source_symbol_id = self.source_symbol_id,
             source_state_id= self.source_state_id,
-            access_path = self.access_path.copy(),
+            access_path = self.access_path.copy() if self.access_path else [],
         )
 
     def __hash__(self):
@@ -599,38 +610,50 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
 
     def copy_shifted_into(self, target_space, baseline_index: int):
         shift = baseline_index
-        def _shift_set(s):
-            if not s:
-                return set()
-            return {i if i == -1 else i + shift for i in s} if shift else set(s)
-
+        target_list = target_space.space
+        state_idx_map = target_space.state_index_to_id
         for item in self.space:
-            if isinstance(item, Symbol):
-                target_space.add(Symbol(
+            t = type(item)
+            if t is Symbol or (t is not State and isinstance(item, Symbol)):
+                if item.states:
+                    states = {i if i == -1 else i + shift for i in item.states} if shift else item.states.copy()
+                else:
+                    states = set()
+                target_list.append(Symbol(
                     stmt_id=item.stmt_id,
                     name=item.name,
                     default_data_type=item.default_data_type,
-                    states=_shift_set(item.states),
+                    states=states,
                     symbol_or_state=item.symbol_or_state,
                     symbol_id=item.symbol_id,
                     source_unit_id=item.source_unit_id,
                 ))
-            elif isinstance(item, State):
-                target_space.add(State(
+            elif t is State or isinstance(item, State):
+                if shift:
+                    fields = {k: ({i if i == -1 else i + shift for i in v} if v else set()) for k, v in item.fields.items()} if item.fields else {}
+                    array = [({i if i == -1 else i + shift for i in v} if v else set()) for v in item.array] if item.array else []
+                    tp = {i if i == -1 else i + shift for i in item.tangping_elements} if item.tangping_elements else set()
+                else:
+                    fields = {k: v.copy() for k, v in item.fields.items()} if item.fields else {}
+                    array = [v.copy() for v in item.array] if item.array else []
+                    tp = item.tangping_elements.copy() if item.tangping_elements else set()
+                idx = len(target_list)
+                target_list.append(State(
                     stmt_id=item.stmt_id,
                     state_id=item.state_id,
                     symbol_or_state=item.symbol_or_state,
                     state_type=item.state_type,
                     data_type=item.data_type,
                     value=item.value,
-                    fields={k: _shift_set(v) for k, v in item.fields.items()},
-                    array=[_shift_set(v) for v in item.array],
-                    tangping_elements=_shift_set(item.tangping_elements),
+                    fields=fields,
+                    array=array,
+                    tangping_elements=tp,
                     tangping_flag=item.tangping_flag,
                     source_symbol_id=item.source_symbol_id,
                     source_state_id=item.source_state_id,
-                    access_path=item.access_path.copy(),
+                    access_path=item.access_path.copy() if item.access_path else [],
                 ))
+                state_idx_map[idx] = item.state_id
             elif not util.is_empty(item):
                 target_space.add(item.copy())
 

@@ -3,9 +3,47 @@
 import os
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.feather as paf
 
 from lian.config import config
 from lian.util import util
+
+
+def _dict_rows_to_columns(rows, columns=None, missing=np.nan):
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return None
+    n = len(rows)
+    first = rows[0]
+    kv = first.keys()
+    if columns is not None and len(columns) != 0:
+        cols = list(columns.keys()) if isinstance(columns, dict) else list(columns)
+        if type(first) is dict and len(first) == len(cols) and set(cols) == set(kv) and all(type(d) is dict and d.keys() == kv for d in rows):
+            return {k: [d[k] for d in rows] for k in cols}
+        cols_map = {k: [missing] * n for k in cols}
+        for i, d in enumerate(rows):
+            if not isinstance(d, dict):
+                return None
+            for k, v in d.items():
+                col = cols_map.get(k)
+                if col is not None:
+                    col[i] = v
+        return cols_map
+
+    if type(first) is dict and all(type(d) is dict and d.keys() == kv for d in rows):
+        return {k: [d[k] for d in rows] for k in kv}
+    cols_map = {}
+    for i, d in enumerate(rows):
+        if not isinstance(d, dict):
+            return None
+        for k, v in d.items():
+            col = cols_map.get(k)
+            if col is None:
+                col = [missing] * n
+                cols_map[k] = col
+            col[i] = v
+    return cols_map
+
 
 class DataModel:
     def __init__(self, data = None, columns = None, reset_index = False, is_copy = False):
@@ -39,29 +77,12 @@ class DataModel:
             self._column_indexer = data._column_indexer
 
         else:
-            if columns is not None and len(columns) != 0:
+            cols_map = _dict_rows_to_columns(data, columns=columns)
+            if cols_map is not None:
+                self._data = pd.DataFrame(cols_map)
+            elif columns is not None and len(columns) != 0:
                 cols = list(columns.keys()) if isinstance(columns, dict) else list(columns)
-                if isinstance(data, list) and data and all(isinstance(d, dict) for d in data):
-                    nan = np.nan
-                    self._data = pd.DataFrame({k: [d.get(k, nan) for d in data] for k in cols})
-                else:
-                    self._data = pd.DataFrame(data, columns=cols)
-            elif isinstance(data, list) and data and isinstance(data[0], dict):
-                first = data[0]
-                kv = first.keys()
-                first_keys = list(kv)
-                if all(type(d) is dict and d.keys() == kv for d in data):
-                    self._data = pd.DataFrame({k: [d[k] for d in data] for k in first_keys})
-                elif all(isinstance(d, dict) for d in data):
-                    nan = np.nan
-                    seen = dict.fromkeys(first_keys)
-                    for d in data[1:]:
-                        if d.keys() != kv:
-                            for k in d:
-                                seen[k] = None
-                    self._data = pd.DataFrame({k: [d.get(k, nan) for d in data] for k in seen})
-                else:
-                    self._data = pd.DataFrame(data)
+                self._data = pd.DataFrame(data, columns=cols)
             else:
                 self._data = pd.DataFrame(data)
 
@@ -204,6 +225,39 @@ class DataModel:
         self._data = pd.read_feather(path)
         self.set_refresh_flag()
         return self
+
+    @staticmethod
+    def save_columns_direct(cols_map, path) -> bool:
+        """Write a dict of column lists directly to feather via PyArrow; return False on fallback cases."""
+        if not cols_map:
+            return False
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        try:
+            table = pa.Table.from_pydict(cols_map)
+            paf.write_feather(table, path)
+            return True
+        except Exception:
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            return False
+
+    @staticmethod
+    def save_rows_direct(rows, path, columns=None) -> bool:
+        """Write homogeneous or sparse list-of-dicts rows directly to feather via PyArrow."""
+        if not rows:
+            if columns:
+                cols = list(columns.keys()) if isinstance(columns, dict) else list(columns)
+                return DataModel.save_columns_direct({k: [] for k in cols}, path)
+            return False
+        cols_map = _dict_rows_to_columns(rows, columns=columns, missing=None)
+        if cols_map is None:
+            return False
+        return DataModel.save_columns_direct(cols_map, path)
 
     def save(self, path):
         data = self.reset_index()._data

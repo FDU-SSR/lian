@@ -189,7 +189,7 @@ class GlobalStmtStates(StmtStates):
     ):
         callee_ids_to_be_analyzed = []
         caller_id = self.frame.method_id
-        if config.DEBUG_FLAG:
+        if config.DEBUG_FLAG and args is not None:
             util.debug(f"positional_args of stmt <{stmt_id}>: {args.positional_args}")
             util.debug(f"named_args of stmt <{stmt_id}>: {args.named_args}")
             util.debug(f"callee_method_ids: {callee_method_ids}")
@@ -279,12 +279,14 @@ class GlobalStmtStates(StmtStates):
 
         if len(callee_ids_to_be_analyzed) != 0:
             this_class_ids = []
-            name_symbol_index = status.used_symbols[0]
-            name_symbol = self.frame.symbol_state_space[name_symbol_index]
-            for name_state_index in name_symbol.states:
-                name_state = self.frame.symbol_state_space[name_state_index]
-                if isinstance(name_state, State) and self.is_state_a_class_decl(name_state):
-                   this_class_ids.append(name_state.value)
+            if status.used_symbols:
+                name_symbol_index = status.used_symbols[0]
+                name_symbol = self.frame.symbol_state_space[name_symbol_index]
+                if isinstance(name_symbol, Symbol):
+                    for name_state_index in name_symbol.states:
+                        name_state = self.frame.symbol_state_space[name_state_index]
+                        if isinstance(name_state, State) and self.is_state_a_class_decl(name_state):
+                            this_class_ids.append(name_state.value)
 
             return P2ResultFlag(
                 # states_changed = True,
@@ -324,8 +326,8 @@ class GlobalStmtStates(StmtStates):
 
     def parameter_decl_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
         parameter_name_symbol = self.frame.symbol_state_space[status.defined_symbol]
-        symbol_id = parameter_name_symbol.symbol_id
         if isinstance(parameter_name_symbol, Symbol) and self.frame.params_list:
+            symbol_id = parameter_name_symbol.symbol_id
             parameter_name_symbol.states = set()
             for each_pair in self.frame.params_list:
                 if each_pair.parameter_symbol_id == symbol_id:

@@ -649,7 +649,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             self.entry_summary_instances.clear()
             self.entry_last_summary.clear()
             self.entry_context_memo.clear()
-            need_gc = len(global_space) >= 50000
+            need_gc = len(global_space) >= 200000
             del frame_stack, sfg, global_space
             if need_gc:
                 gc.collect()

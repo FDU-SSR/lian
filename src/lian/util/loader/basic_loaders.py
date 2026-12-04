@@ -153,21 +153,8 @@ class ModuleSymbolsLoader:
 
 
 class UnitGIRLoader(UnitLevelLoader):
-    def export(self):
-        if self.active_bundle_length > 0:
-            new_bundle_id = self.new_bundle_id()
-            bundle_df = self.convert_active_bundle_to_dataframe()
-            bundle_path = f"{self.bundle_path_summary}.bundle{new_bundle_id}"
-            saved = bundle_df.save(bundle_path)
-            if saved is None or not os.path.exists(bundle_path):
-                return
-
-            for item_id in self.active_bundle:
-                self.item_id_to_bundle_id[item_id] = new_bundle_id
-
-            self.active_bundle = {}
-            self.active_bundle_length = 0
-            self._indexing_dirty = True
+    def __init__(self, *args, cache_on_export=False, **kwargs):
+        super().__init__(*args, cache_on_export=cache_on_export, **kwargs)
 
 
 class UniqueSymbolIDAssignerLoader:

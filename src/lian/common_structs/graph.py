@@ -74,15 +74,16 @@ class BasicSpace:
         return result
 
     def __getitem__(self, index):
+        space = self.space
         if type(index) is int:
-            return self.space[index] if 0 <= index < len(self.space) else None
+            return space[index] if 0 <= index < len(space) else None
         if not isinstance(index, (int, numpy.int64)):
             if int_index := util.str_to_int(index):
                 index = int_index
             else:
                 return None
-        if index >= 0 and index < len(self.space):
-            return self.space[index]
+        if index >= 0 and index < len(space):
+            return space[index]
         return None
 
     def add(self, item):

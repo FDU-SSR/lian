@@ -2,7 +2,7 @@
 
 import builtins
 from collections import deque
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 import multiprocessing
 import os,sys
@@ -130,45 +130,91 @@ class GIRProcessing:
         """
         last_node = {} if initial_last_node is None else initial_last_node
         stack = [{
-            "kind": "block",
             "stmts": stmts,
             "index": 0,
             "last_node": last_node,
             "parent_stmt_id": parent_stmt_id,
             "block_id": None,
+            "pending_items": None,
+            "pending_idx": 0,
+            "pending_node": None,
         }]
+        assign_id = self.assign_id
+        init_stmt_id = self.init_stmt_id
+        is_gir_format = self.is_gir_format
+        df_append = dataframe.append
+
+        def _process_items(frame, items, idx, flattened_node):
+            n_items = len(items)
+            while idx < n_items:
+                mykey, myvalue = items[idx]
+                idx += 1
+                if type(myvalue) is list or isinstance(myvalue, list):
+                    if is_gir_format(myvalue) or ("body" in mykey and mykey not in OPTIONAL_CLAUSE_BODY_KEYS):
+                        block_id = assign_id()
+                        df_append({
+                            "operation": "block_start",
+                            "stmt_id": block_id,
+                            "parent_stmt_id": flattened_node["stmt_id"],
+                        })
+                        flattened_node[mykey] = block_id
+                        frame["pending_items"] = items
+                        frame["pending_idx"] = idx
+                        frame["pending_node"] = flattened_node
+                        stack.append({
+                            "stmts": myvalue,
+                            "index": 0,
+                            "last_node": {},
+                            "parent_stmt_id": block_id,
+                            "block_id": block_id,
+                            "outer_parent_stmt_id": flattened_node["stmt_id"],
+                            "pending_items": None,
+                            "pending_idx": 0,
+                            "pending_node": None,
+                        })
+                        return True
+                    if len(myvalue) == 0:
+                        flattened_node[mykey] = None
+                    else:
+                        flattened_node[mykey] = str(myvalue)
+                elif type(myvalue) is dict or isinstance(myvalue, dict):
+                    util.error_and_quit("[Input format error] Dictionary is not allowed: " + str(myvalue))
+                else:
+                    flattened_node[mykey] = myvalue
+            frame["pending_items"] = None
+            frame["pending_node"] = None
+            return False
 
         while stack:
             frame = stack[-1]
-            if frame["kind"] == "block":
-                idx = frame["index"]
-                block_stmts = frame["stmts"]
-                if idx >= len(block_stmts):
-                    if frame["block_id"] is not None:
-                        dataframe.append({
-                            "operation": "block_end",
-                            "stmt_id": frame["block_id"],
-                            "parent_stmt_id": frame["outer_parent_stmt_id"],
-                        })
-                    stack.pop()
+            p_items = frame["pending_items"]
+            if p_items is not None:
+                if _process_items(frame, p_items, frame["pending_idx"], frame["pending_node"]):
                     continue
 
+            block_stmts = frame["stmts"]
+            idx = frame["index"]
+            n_stmts = len(block_stmts)
+            frame_parent_id = frame["parent_stmt_id"]
+            paused = False
+            while idx < n_stmts:
                 stmt = block_stmts[idx]
-                frame["index"] = idx + 1
+                idx += 1
                 if not isinstance(stmt, dict):
                     util.error("[Input format error] The input node should not be a dictionary: " + str(stmt))
                     frame["last_node"] = None
                     continue
 
                 flattened_node = {}
-                dataframe.append(flattened_node)
-                flattened_node["operation"] = list(stmt.keys())[0]
-                stmt_content = stmt[flattened_node["operation"]]
-                self.init_stmt_id(flattened_node, frame["parent_stmt_id"])
+                df_append(flattened_node)
+                op = next(iter(stmt))
+                flattened_node["operation"] = op
+                stmt_content = stmt[op]
+                init_stmt_id(flattened_node, frame_parent_id)
 
                 prev_node = frame["last_node"]
                 if (
-                    flattened_node["operation"] in ["assign_stmt", "call_stmt"]
+                    op in ("assign_stmt", "call_stmt")
                     and isinstance(prev_node, dict)
                     and prev_node.get("operation") == "variable_decl"
                 ):
@@ -179,54 +225,22 @@ class GIRProcessing:
                     continue
 
                 frame["last_node"] = flattened_node
-                items = list(stmt_content.items())
-                if items:
-                    stack.append({
-                        "kind": "stmt",
-                        "flattened_node": flattened_node,
-                        "items": items,
-                        "index": 0,
-                    })
+                if stmt_content:
+                    if _process_items(frame, list(stmt_content.items()), 0, flattened_node):
+                        frame["index"] = idx
+                        paused = True
+                        break
+
+            if paused:
                 continue
 
-            # frame["kind"] == "stmt"
-            items = frame["items"]
-            idx = frame["index"]
-            if idx >= len(items):
-                stack.pop()
-                continue
-
-            mykey, myvalue = items[idx]
-            frame["index"] = idx + 1
-            flattened_node = frame["flattened_node"]
-
-            if isinstance(myvalue, list):
-                if self.is_gir_format(myvalue) or ("body" in mykey and mykey not in OPTIONAL_CLAUSE_BODY_KEYS):
-                    block_id = self.assign_id()
-                    dataframe.append({
-                        "operation": "block_start",
-                        "stmt_id": block_id,
-                        "parent_stmt_id": flattened_node["stmt_id"],
-                    })
-                    flattened_node[mykey] = block_id
-                    stack.append({
-                        "kind": "block",
-                        "stmts": myvalue,
-                        "index": 0,
-                        "last_node": {},
-                        "parent_stmt_id": block_id,
-                        "block_id": block_id,
-                        "outer_parent_stmt_id": flattened_node["stmt_id"],
-                    })
-                elif len(myvalue) == 0:
-                    flattened_node[mykey] = None
-                else:
-                    flattened_node[mykey] = str(myvalue)
-            elif isinstance(myvalue, dict):
-                util.error_and_quit("[Input format error] Dictionary is not allowed: " + str(myvalue))
-                continue
-            else:
-                flattened_node[mykey] = myvalue
+            if frame["block_id"] is not None:
+                df_append({
+                    "operation": "block_end",
+                    "stmt_id": frame["block_id"],
+                    "parent_stmt_id": frame["outer_parent_stmt_id"],
+                })
+            stack.pop()
 
     def flatten_stmt(self, stmt, last_node: dict, dataframe, parent_stmt_id = 0):
         """
@@ -552,10 +566,24 @@ class LangAnalysis:
                 else:
                     units_to_analyze.append(unit_info)
 
+        def _resolve_readable_unit_path(unit_info):
+            orig = getattr(unit_info, "original_path", "")
+            if self.options.strict_parse_mode:
+                return orig
+            if (
+                not getattr(self.options, "enable_header_preprocess", False)
+                and not getattr(self.options, "incremental", False)
+                and not getattr(unit_info, "is_extern", False)
+                and isinstance(orig, str)
+                and orig
+            ):
+                return orig
+            return unit_info.unit_path
+
         def _parse_sequential():
             nonlocal current_node_id
             for unit_info in units_to_analyze:
-                unit_path = self.options.strict_parse_mode and unit_info.original_path or unit_info.unit_path
+                unit_path = _resolve_readable_unit_path(unit_info)
                 current_node_id, gir = gir_parser.deal_with_file_unit(
                     current_node_id, unit_info, unit_path, lang_table = self.lang_table
                 )
@@ -567,14 +595,15 @@ class LangAnalysis:
             _parse_sequential()
         else:
             def _unit_file_size(unit_info):
-                unit_path = self.options.strict_parse_mode and unit_info.original_path or unit_info.unit_path
+                unit_path = _resolve_readable_unit_path(unit_info)
                 try:
                     return os.path.getsize(unit_path)
                 except OSError:
                     return 0
 
-            # LPT: schedule largest files first so long parses don't become tail stragglers.
-            units_to_analyze = sorted(units_to_analyze, key=_unit_file_size, reverse=True)
+            # LPT: schedule largest files first on smaller repos; keep directory order on large repos for locality.
+            if len(units_to_analyze) <= 256:
+                units_to_analyze = sorted(units_to_analyze, key=_unit_file_size, reverse=True)
             max_in_flight = workers * 2
             pending = deque()
             ctx = multiprocessing.get_context("spawn")
@@ -592,7 +621,25 @@ class LangAnalysis:
                 gir_parser.add_unit_gir(unit_info, gir)
                 current_node_id = self.adjust_node_id(current_node_id)
 
+            def _warm_file(path):
+                try:
+                    with open(path, "rb") as f:
+                        f.read(1 << 20)
+                except OSError:
+                    pass
+
+            prefetch_pool = None
+            prefetch_window = 64
+            prefetch_idx = 0
+            n_units = len(units_to_analyze)
             try:
+                if n_units > 256:
+                    prefetch_pool = ThreadPoolExecutor(max_workers=16)
+                    end_prefetch = min(n_units, prefetch_window)
+                    while prefetch_idx < end_prefetch:
+                        prefetch_pool.submit(_warm_file, _resolve_readable_unit_path(units_to_analyze[prefetch_idx]))
+                        prefetch_idx += 1
+
                 with ProcessPoolExecutor(
                     max_workers=workers,
                     mp_context=ctx,
@@ -600,7 +647,10 @@ class LangAnalysis:
                     initargs=(self.options, self.lang_table),
                 ) as executor:
                     for unit_info in units_to_analyze:
-                        unit_path = self.options.strict_parse_mode and unit_info.original_path or unit_info.unit_path
+                        if prefetch_pool is not None and prefetch_idx < n_units:
+                            prefetch_pool.submit(_warm_file, _resolve_readable_unit_path(units_to_analyze[prefetch_idx]))
+                            prefetch_idx += 1
+                        unit_path = _resolve_readable_unit_path(unit_info)
                         lang_option = determine_lang_by_path(unit_path)
                         future = (
                             executor.submit(
@@ -623,5 +673,8 @@ class LangAnalysis:
                 if started_any:
                     raise
                 _parse_sequential()
+            finally:
+                if prefetch_pool is not None:
+                    prefetch_pool.shutdown(wait=False, cancel_futures=True)
 
         self.loader.save_max_gir_id(current_node_id)
