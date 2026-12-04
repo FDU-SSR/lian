@@ -274,35 +274,8 @@ class ExternSystem:
             elif each_dst_item.kind == CONFIG_ITEM_Kind.RETURN and isinstance(defined_symbol, Symbol):
                 defined_symbol.states = set(src_state_indexes)
 
-    def exec_mock_code(self, rule, data):
-        in_data = data.in_data
-        args = in_data.args
-        data.out_data = in_data.state_analysis.compute_target_method_states(
-            in_data.stmt_id, in_data.stmt, in_data.status, in_data.in_states, {rule.mock_id}, in_data.defined_symbol, args
-        )
-
     def exec_model_method(self, rule, data):
         return rule.model_method(data)
-
-    def is_method_analyzed(self, data, method_id):
-        return method_id in data.in_data.state_analysis.analyzed_method_list
-
-    def are_methods_in_rules_prepared(self, rules, data, unanalyzed_method_ids):
-        for each_rule in rules:
-            if each_rule.kind == RULE_KIND.CODE:
-                if not self.is_method_analyzed(data, each_rule.mock_id):
-                    unanalyzed_method_ids.add(each_rule.mock_id)
-                    return False
-        return True
-
-    def find_and_apply_rules(self, rules, data):
-        for each_rule in rules:
-            if each_rule.kind == RULE_KIND.CODE:
-                self.exec_mock_code(each_rule, data)
-            elif each_rule.kind == RULE_KIND.RULE:
-                self.exec_configuration_rule(each_rule, data)
-            elif each_rule.kind == RULE_KIND.MODEL:
-                self.exec_model_method(each_rule, data)
 
     def init(self):
         self.install_model_methods()
@@ -344,21 +317,30 @@ class ExternSystem:
             return
 
         in_data = data.in_data
-        frame = in_data.frame
-        unanalyzed_method_ids = set()
-        if self.are_methods_in_rules_prepared(all_rules, data, unanalyzed_method_ids):
-            self.find_and_apply_rules(all_rules, data)
-
-        if len(unanalyzed_method_ids) != 0:
-            flag = in_data.p2result_flag
-            flag.interruption_flag = True
-            flag.interruption_data = InterruptionData(
-                caller_id = frame.method_id,
-                call_stmt_id = in_data.stmt_id,
-                callee_ids = list(unanalyzed_method_ids)
+        code_mock_ids = {
+            each_rule.mock_id
+            for each_rule in all_rules
+            if each_rule.kind == RULE_KIND.CODE
+        }
+        if code_mock_ids:
+            result_flag = in_data.state_analysis.compute_target_method_states(
+                in_data.stmt_id,
+                in_data.stmt,
+                in_data.status,
+                in_data.in_states,
+                code_mock_ids,
+                in_data.defined_symbol,
+                in_data.args,
             )
-            data.out_data = flag
-            return er.EventHandlerReturnKind.INTERRUPTION_CALL
+            data.out_data = result_flag
+            if getattr(result_flag, "interruption_flag", False):
+                return er.EventHandlerReturnKind.INTERRUPTION_CALL
+
+        for each_rule in all_rules:
+            if each_rule.kind == RULE_KIND.RULE:
+                self.exec_configuration_rule(each_rule, data)
+            elif each_rule.kind == RULE_KIND.MODEL:
+                self.exec_model_method(each_rule, data)
 
         return er.EventHandlerReturnKind.SUCCESS
 

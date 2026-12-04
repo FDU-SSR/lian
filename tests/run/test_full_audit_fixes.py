@@ -10,6 +10,7 @@ import tree_sitter
 import tests.run.init_test as init_test
 
 from lian.common_structs import (
+    AccessPoint,
     BitVectorManager,
     MethodSummaryTemplate,
     P2ResultFlag,
@@ -22,6 +23,7 @@ from lian.config import config, lang_config
 from lian.config.constants import (
     ANALYSIS_PHASE_ID,
     LIAN_INTERNAL,
+    RULE_KIND,
     STATE_TYPE_KIND,
     SYMBOL_OR_STATE,
 )
@@ -29,8 +31,11 @@ from lian.core.global_semantics import P3GlobalSemanticAnalysis
 from lian.core.global_stmt_states import GlobalStmtStates
 from lian.core.resolver import Resolver
 from lian.core.stmt_states import StmtStates
+from lian.events import event_return as er
 from lian.events.default_event_handlers.this_field_write import appstorage_read_and_write
 from lian.events.handler_template import EventData
+from lian.externs.extern_rule import Rule
+from lian.externs.extern_system import ExternSystem
 from lian.lang import (
     abc_parser,
     arkts_parser,
@@ -554,6 +559,79 @@ class TestFullAuditFixes(unittest.TestCase):
         self.assertEqual(space[existing_idx].state_id, 111)
         new_idx = next(idx for idx in res if idx >= old_len)
         self.assertEqual(space[new_idx].state_id, 222)
+
+    def test_global_stmt_states_forwards_analyzed_method_list(self):
+        stub_frame = SimpleNamespace(
+            frame_stack=None,
+            unit_id=1,
+            lang="python",
+            state_flow_graph=None,
+            loader=None,
+            get_context=lambda: (),
+        )
+        gss = GlobalStmtStates(
+            analysis_phase_id=ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS,
+            event_manager=None,
+            loader=None,
+            resolver=None,
+            compute_frame=stub_frame,
+            path_manager=None,
+            caller_unknown_callee_edge={},
+            analyzed_method_list={100320},
+        )
+        self.assertEqual(gss.analyzed_method_list, {100320})
+
+    def test_extern_system_code_rule_delegates_without_infinite_interruption(self):
+        extern_sys = ExternSystem(SimpleNamespace(debug=False), None, None)
+        model_calls = []
+        extern_sys.install_rule(
+            Rule(kind=RULE_KIND.CODE, lang="python", method_name="append", mock_id=100320)
+        )
+        extern_sys.install_rule(
+            Rule(
+                kind=RULE_KIND.MODEL,
+                lang="python",
+                method_name="append",
+                model_method=lambda d: model_calls.append(d.in_data.stmt_id),
+            )
+        )
+
+        space = SymbolStateSpace()
+        callee_idx = space.add(State(stmt_id=1, access_path=[AccessPoint(key="append")]))
+        call_records = []
+        flags = [P2ResultFlag(interruption_flag=True), P2ResultFlag(interruption_flag=False)]
+
+        def fake_compute_target(stmt_id, stmt, status, in_states, callee_ids, defined_symbol, args):
+            call_records.append(set(callee_ids))
+            return flags.pop(0)
+
+        event = EventData(
+            lang="python",
+            in_data={
+                "frame": SimpleNamespace(symbol_state_space=space),
+                "unsolved_callee_states": {callee_idx},
+                "stmt_id": 42,
+                "stmt": SimpleNamespace(stmt_id=42),
+                "status": StmtStatus(stmt_id=42),
+                "in_states": set(),
+                "defined_symbol": Symbol(stmt_id=42, symbol_id=42, name="dst"),
+                "args": None,
+                "p2result_flag": P2ResultFlag(),
+                "state_analysis": SimpleNamespace(compute_target_method_states=fake_compute_target),
+            },
+        )
+
+        ret1 = extern_sys.handle(event)
+        self.assertEqual(ret1, er.EventHandlerReturnKind.INTERRUPTION_CALL)
+        self.assertTrue(event.out_data.interruption_flag)
+        self.assertEqual(call_records, [{100320}])
+        self.assertEqual(model_calls, [])
+
+        ret2 = extern_sys.handle(event)
+        self.assertEqual(ret2, er.EventHandlerReturnKind.SUCCESS)
+        self.assertFalse(event.out_data.interruption_flag)
+        self.assertEqual(call_records, [{100320}, {100320}])
+        self.assertEqual(model_calls, [42])
 
 
 if __name__ == "__main__":

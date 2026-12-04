@@ -54,7 +54,7 @@ from lian.common_structs import (
 class GlobalStmtStates(StmtStates):
     def __init__(
         self, analysis_phase_id, event_manager, loader: Loader, resolver: Resolver, compute_frame: ComputeFrame,
-        path_manager: PathManager, caller_unknown_callee_edge: dict, complete_graph=None,
+        path_manager: PathManager, caller_unknown_callee_edge: dict, analyzed_method_list=None, complete_graph=None,
         entry_summary_instances=None, entry_last_summary=None, entry_context_memo=None,
     ):
         super().__init__(
@@ -64,6 +64,7 @@ class GlobalStmtStates(StmtStates):
             resolver=resolver,
             compute_frame=compute_frame,
             call_graph=None,
+            analyzed_method_list=analyzed_method_list,
             complete_graph=complete_graph,
         )
         self.path_manager = path_manager
