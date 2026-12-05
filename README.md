@@ -34,8 +34,9 @@ Despite vast syntactic differences across languages, program behaviors at the ex
 ## Key Features
 
 * **Source-code input**: Analyzing source code directly. No compiler is required.  
-* **Multi-language support**: Supporting both static and dynamic languages, including Python, JavaScript, Java, TypeScript, Go, C, LLVM, PHP, OpenHarmony ArkTS and ABC bytecode.  
+* **Multi-language support**: Supporting 11 high-level languages (`Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Ruby`) as well as intermediate/bytecode formats (`OpenHarmony ArkTS / ABC bytecode, LLVM IR, Rust MIR, Smali`).  
 * **Pointer-level precision**: Implementing flow-sensitive and context-sensitive pointer analysis.  
+* **Multi-core parallel scalability**: Supporting Linux multiprocessing parallelization (`-c <cores>`) across frontend parsing and P1/P2/P3 semantic phases with low-memory copy-on-write sharing, validated on million-LOC open-source repositories.  
 * **Dynamic semantics modeling**: Accurately handling prototype chains, higher-order functions, and dynamic property resolution.  
 * **Security-oriented**: Providing a powerful taint analysis engine, enabling rapid development of vulnerability discovery tools.
 
@@ -85,6 +86,16 @@ For ABC bytecode files, use:
 $ ./scripts/lian.sh -l abc <path_to_abc_bytecode.txt>
 ```
 
+To enable Phase II interprocedural summary analysis and multi-core multiprocessing on Linux, use:
+
+```shell
+$ ./scripts/lian.sh -l rust --enable-p2 -c 4 -f <path_to_code>
+```
+
+- `-l <lang>`: Target language name(s), comma-separated (supports `python`, `java`, `javascript`, `typescript`, `go`, `rust`, `c`, `cpp`, `csharp`, `php`, `ruby`, `abc`, `llvm`, `smali`).
+- `--enable-p2`: Enables Phase II preliminary interprocedural summary analysis.
+- `-c <cores>`: Sets CPU worker count for parallel frontend parsing and P1/P2/P3 semantic analysis (Linux `fork`).
+
 **3. Bounding context-sensitive analysis with a context budget:**
 
 The P3 top-down analysis is context-sensitive: a method called from different call sites is analyzed in separate contexts, which can lead to context explosion on large code bases. To keep the analysis tractable, Lian provides an optional *context budget*:
@@ -93,16 +104,17 @@ The P3 top-down analysis is context-sensitive: a method called from different ca
 $ ./scripts/lian.sh --enable-context-budget -l <language> <path_to_code>
 ```
 
-When enabled, the P3 analysis stops expanding a call site once either of the following limits is reached (both are defined in `src/lian/config/config.py`):
+When enabled, the P3 analysis bounds call-site expansion and per-entry runtime using the following limits (all defined in `src/lian/config/config.py`):
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `MAX_METHOD_CONTEXT` | `5` | Maximum number of contexts a single method may be expanded into |
 | `MAX_TOTAL_CONTEXT` | `12000` | Maximum total number of contexts expanded per entry point |
+| `MAX_ENTRY_SECONDS` | `300` | Per-entry wall-clock timeout limit in seconds (`<= 0` to disable) |
 
 Budget-blocked call sites are not expanded inline; instead, the analysis falls back to the callee's existing summary, trading a small amount of precision for bounded analysis time and memory usage.
 
-The budget is **off by default**. Enable it when analyzing large code bases becomes too slow or consumes too much memory, and tune the two constants in `src/lian/config/config.py` to balance precision and performance.
+The context budget is **off by default**. Enable `--enable-context-budget` when analyzing large code bases becomes too slow or consumes too much memory, and tune the constants in `src/lian/config/config.py` to balance precision and performance.
 
 ## Documentation and Support
 
