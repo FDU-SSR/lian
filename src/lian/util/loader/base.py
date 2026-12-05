@@ -100,6 +100,8 @@ class GeneralLoader:
         self.active_item_bytes = {}
         self.item_id_to_bundle_id = {}
         self.bundle_count = 0
+        self._bundle_id_step = 1
+        self._shard_written_bundles = None
         self._indexing_dirty = True
 
     def estimate_flattened_bytes(self, flattened_item) -> int:
@@ -135,8 +137,38 @@ class GeneralLoader:
 
     def new_bundle_id(self):
         result = self.bundle_count
-        self.bundle_count += 1
+        self.bundle_count += self._bundle_id_step
         return result
+
+    def begin_worker_shard(self, worker_idx, num_workers):
+        self.active_bundle = {}
+        self.active_bundle_length = 0
+        self.active_bundle_bytes = 0
+        self.active_item_bytes = {}
+        self.cache_on_save = False
+        self.cache_on_export = False
+        self.bundle_count = self.bundle_count + worker_idx
+        self._bundle_id_step = num_workers
+        self._shard_written_bundles = {}
+
+    def finish_worker_shard(self):
+        self.export()
+        written = self._shard_written_bundles or {}
+        next_bundle_id = self.bundle_count
+        self._shard_written_bundles = None
+        self._bundle_id_step = 1
+        return (written, next_bundle_id)
+
+    def merge_worker_shard(self, written, next_bundle_id):
+        if written:
+            for item_id, bundle_id in written.items():
+                self.item_id_to_bundle_id[item_id] = bundle_id
+                self.item_cache.remove(item_id)
+                if self.decoded_cache is not None:
+                    self.decoded_cache.remove(item_id)
+            if next_bundle_id > self.bundle_count:
+                self.bundle_count = next_bundle_id
+            self._indexing_dirty = True
     
     def contain(self, _id):
         return _id in self.item_id_to_bundle_id
@@ -299,6 +331,9 @@ class GeneralLoader:
                 self.bundle_cache.put(new_bundle_id, bundle_df)
             for item_id in self.active_bundle:
                 self.item_id_to_bundle_id[item_id] = new_bundle_id
+            if self._shard_written_bundles is not None:
+                for item_id in self.active_bundle:
+                    self._shard_written_bundles[item_id] = new_bundle_id
 
             self.active_bundle = {}
             self.active_bundle_length = 0

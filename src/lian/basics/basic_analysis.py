@@ -4,7 +4,12 @@ import pprint
 import sys
 import traceback
 
+from lian.common_structs.state_space import (
+    configure_state_id_stride,
+    get_global_state_id,
+)
 from lian.util import util
+from lian.util.parallel import can_fork_parallel, partition_lpt, run_fork_workers
 from lian.config import config
 import lian.util.data_model as dm
 from lian.config.constants import (
@@ -41,6 +46,65 @@ from lian.basics.type_hierarchy import TypeHierarchy
 from lian.basics.entry_points import EntryPointGenerator
 from lian.basics.control_flow import ControlFlowAnalysis
 from lian.basics.stmt_def_use_analysis import StmtDefUseAnalysis
+
+
+_P1_SHARDED_LOADERS = (
+    "_cfg_loader",
+    "_stmt_status_p1_loader",
+    "_symbol_state_space_p1_loader",
+    "_defined_symbols_p1_loader",
+    "_defined_states_p1_loader",
+    "_used_symbols_loader",
+)
+
+
+def _p1_cfg_defuse_worker(state, worker_idx, num_workers, worker_units):
+    p1, import_analysis = state
+    configure_state_id_stride(get_global_state_id() + worker_idx, num_workers)
+    id_assigner = p1.loader._unique_symbol_id_assigner_loader
+    id_assigner.configure_worker_stride(worker_idx, num_workers)
+
+    sharded_loaders = [getattr(p1.loader, name) for name in _P1_SHARDED_LOADERS]
+    for loader_obj in sharded_loaders:
+        loader_obj.begin_worker_shard(worker_idx, num_workers)
+
+    p1.loader._method_id_to_method_decl_format_loader.method_id_to_method_decl_format = {}
+    p1.loader._call_stmt_id_to_call_format_info_loader.call_stmt_id_to_call_format_info = {}
+    p1.loader._method_internal_callees_loader.method_internal_callees_records = {}
+    p1.loader._method_def_use_summary_loader.method_summary_records = {}
+    p1.loader._external_symbol_id_collection_loader.method_id_to_external_symbol_id_collection = {}
+
+    p1.basic_call_graph = BasicCallGraph()
+    import_analysis.begin_delta_recording()
+
+    for unit_id in worker_units:
+        external_symbol_id_collection = {}
+        all_unit_methods = p1.loader.convert_unit_id_to_method_ids(unit_id)
+        p1.unit_symbol_decl_summary = p1.loader.get_unit_symbol_decl_summary(unit_id)
+        for method_id in all_unit_methods:
+            if p1.options.strict_parse_mode:
+                external_symbol_id_collection = {}
+                p1.analyze_method(method_id, import_analysis, external_symbol_id_collection, False)
+                p1.loader.save_method_external_symbol_id_collection(method_id, external_symbol_id_collection)
+            else:
+                p1.analyze_method(method_id, import_analysis, external_symbol_id_collection, False)
+
+    sharded_results = {
+        name: loader_obj.finish_worker_shard()
+        for name, loader_obj in zip(_P1_SHARDED_LOADERS, sharded_loaders)
+    }
+    return {
+        "sharded_loaders": sharded_results,
+        "method_decl_format": p1.loader._method_id_to_method_decl_format_loader.method_id_to_method_decl_format,
+        "call_stmt_format": p1.loader._call_stmt_id_to_call_format_info_loader.call_stmt_id_to_call_format_info,
+        "internal_callees": p1.loader._method_internal_callees_loader.method_internal_callees_records,
+        "def_use_summary": p1.loader._method_def_use_summary_loader.method_summary_records,
+        "external_symbols": p1.loader._external_symbol_id_collection_loader.method_id_to_external_symbol_id_collection,
+        "call_graph_edges": list(p1.basic_call_graph.graph.edges(data="weight")),
+        "import_deltas": import_analysis.finish_delta_recording(),
+        "next_state_id": get_global_state_id(),
+        "min_negative_id": id_assigner.finish_worker_stride(),
+    }
 
 
 class P1BasicSemanticAnalysis:
@@ -254,22 +318,76 @@ class P1BasicSemanticAnalysis:
         # Conduct basic analysis, i.e., context-insensitive and flow-insensitive analysis
         # reversed() is to improve cache hit rates
         unit_list.reverse()
-        for unit_id in unit_list:
-            external_symbol_id_collection = {}
-            all_unit_methods = self.loader.convert_unit_id_to_method_ids(unit_id)
-            if self.options.incremental:
-                unit_is_analyzed = (self.incremental_checker.check_unit_id_analyzed(unit_id) is not None)
-            else:
-                unit_is_analyzed = False
-            self.unit_symbol_decl_summary = self.loader.get_unit_symbol_decl_summary(unit_id)
-            for method_id in all_unit_methods:
-                if self.options.strict_parse_mode:
-                    external_symbol_id_collection = {}
-                    self.analyze_method(method_id, import_analysis, external_symbol_id_collection, unit_is_analyzed)
-                    self.loader.save_method_external_symbol_id_collection(method_id, external_symbol_id_collection)
+        num_workers = 1 if self.options.incremental else can_fork_parallel(self.options.cores, len(unit_list))
+        if num_workers > 1:
+            self._run_cfg_defuse_parallel(unit_list, import_analysis, num_workers)
+        else:
+            for unit_id in unit_list:
+                external_symbol_id_collection = {}
+                all_unit_methods = self.loader.convert_unit_id_to_method_ids(unit_id)
+                if self.options.incremental:
+                    unit_is_analyzed = (self.incremental_checker.check_unit_id_analyzed(unit_id) is not None)
                 else:
-                    self.analyze_method(method_id, import_analysis, external_symbol_id_collection, unit_is_analyzed)
+                    unit_is_analyzed = False
+                self.unit_symbol_decl_summary = self.loader.get_unit_symbol_decl_summary(unit_id)
+                for method_id in all_unit_methods:
+                    if self.options.strict_parse_mode:
+                        external_symbol_id_collection = {}
+                        self.analyze_method(method_id, import_analysis, external_symbol_id_collection, unit_is_analyzed)
+                        self.loader.save_method_external_symbol_id_collection(method_id, external_symbol_id_collection)
+                    else:
+                        self.analyze_method(method_id, import_analysis, external_symbol_id_collection, unit_is_analyzed)
         self.loader.save_classified_method_call(self.basic_call_graph)
         self.group_methods_by_callee_types()
 
         return self
+
+    def _run_cfg_defuse_parallel(self, unit_list, import_analysis, num_workers):
+        for name in _P1_SHARDED_LOADERS:
+            getattr(self.loader, name).export()
+
+        buckets = partition_lpt(
+            unit_list,
+            lambda uid: len(self.loader.convert_unit_id_to_stmt_ids(uid)),
+            num_workers,
+        )
+        gir_bundles = self.loader._gir_loader.item_id_to_bundle_id
+        for bucket in buckets:
+            bucket.sort(key=lambda uid: gir_bundles.get(uid, -1))
+
+        results = run_fork_workers((self, import_analysis), _p1_cfg_defuse_worker, buckets)
+
+        decl_loader = self.loader._method_id_to_method_decl_format_loader
+        call_loader = self.loader._call_stmt_id_to_call_format_info_loader
+        callees_loader = self.loader._method_internal_callees_loader
+        summary_loader = self.loader._method_def_use_summary_loader
+        ext_loader = self.loader._external_symbol_id_collection_loader
+        id_assigner = self.loader._unique_symbol_id_assigner_loader
+
+        max_next_state_id = get_global_state_id()
+        for res in results:
+            for name in _P1_SHARDED_LOADERS:
+                written, next_bundle_id = res["sharded_loaders"][name]
+                getattr(self.loader, name).merge_worker_shard(written, next_bundle_id)
+
+            if res["method_decl_format"]:
+                decl_loader.method_id_to_method_decl_format.update(res["method_decl_format"])
+                decl_loader._dirty = True
+            if res["call_stmt_format"]:
+                call_loader.call_stmt_id_to_call_format_info.update(res["call_stmt_format"])
+                call_loader._dirty = True
+            callees_loader.method_internal_callees_records.update(res["internal_callees"])
+            summary_loader.method_summary_records.update(res["def_use_summary"])
+            ext_loader.method_id_to_external_symbol_id_collection.update(res["external_symbols"])
+
+            for u, v, w in res["call_graph_edges"]:
+                self.basic_call_graph.graph.add_edge(u, v, weight=w)
+            import_analysis.replay_delta_log(res["import_deltas"])
+
+            if res["next_state_id"] > max_next_state_id:
+                max_next_state_id = res["next_state_id"]
+            id_assigner.merge_worker_negative_id(res["min_negative_id"])
+
+        self.loader.save_import_graph_nodes(import_analysis.symbol_id_to_symbol_node)
+        summary_loader._normalized_summary_cache.clean()
+        configure_state_id_stride(max_next_state_id, 1)

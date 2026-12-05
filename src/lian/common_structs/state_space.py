@@ -16,6 +16,18 @@ from lian.util import util
 from lian.common_structs.graph import BasicElement, BasicSpace
 
 global_state_id = config.START_INDEX
+global_state_id_step = 1
+
+
+def get_global_state_id() -> int:
+    return global_state_id
+
+
+def configure_state_id_stride(start_id: int, step: int = 1):
+    """Configure strided state_id allocation for parallel workers or restore stride=1."""
+    global global_state_id, global_state_id_step
+    global_state_id = start_id
+    global_state_id_step = step
 _EMPTY_FROZENSET = frozenset()
 _JSON_ESCAPE_RE = re.compile(r'[^\x20-\x21\x23-\x5b\x5d-\x7e]')
 
@@ -149,7 +161,7 @@ class State(BasicElement):
         if self.state_id == -1:
             global global_state_id
             self.state_id = global_state_id
-            global_state_id += 1
+            global_state_id += global_state_id_step
 
         if self.source_state_id == -1:
             self.source_state_id = self.state_id

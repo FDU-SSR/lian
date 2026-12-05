@@ -161,6 +161,9 @@ class UniqueSymbolIDAssignerLoader:
     def __init__(self, path):
         self.path = path
         self.negative_symbol_id = config.BUILTIN_SYMBOL_START_ID
+        self.negative_symbol_id_step = 1
+        self._base_negative_id = self.negative_symbol_id
+        self._assigned_negative = False
         self.max_gir_id = config.DEFAULT_MAX_GIR_ID
         self.positive_symbol_id = self.max_gir_id + config.POSITIVE_GIR_INTERVAL
 
@@ -178,8 +181,24 @@ class UniqueSymbolIDAssignerLoader:
         return symbol_id > self.max_gir_id
 
     def assign_new_unique_negative_id(self):
-        self.negative_symbol_id -= 1
+        self.negative_symbol_id -= self.negative_symbol_id_step
+        self._assigned_negative = True
         return self.negative_symbol_id
+
+    def configure_worker_stride(self, worker_idx, num_workers):
+        self._base_negative_id = self.negative_symbol_id
+        self._assigned_negative = False
+        self.negative_symbol_id = self._base_negative_id - 1 - worker_idx + num_workers
+        self.negative_symbol_id_step = num_workers
+
+    def finish_worker_stride(self):
+        min_neg = self.negative_symbol_id if self._assigned_negative else self._base_negative_id
+        self.negative_symbol_id_step = 1
+        return min_neg
+
+    def merge_worker_negative_id(self, min_negative_id):
+        if min_negative_id < self.negative_symbol_id:
+            self.negative_symbol_id = min_negative_id
 
     def assign_new_unique_positive_id(self):
         self.positive_symbol_id += 1
