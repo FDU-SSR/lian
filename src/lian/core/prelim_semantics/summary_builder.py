@@ -66,6 +66,8 @@ class SummaryBuilderMixin:
 
         remapped = {}
         for sid, (fused_idx, merged_inputs) in memo.items():
+            if sid not in groups:
+                continue
             defined_states.difference_update(merged_inputs)
             defined_states.add(fused_idx)
             for old_idx in merged_inputs:
@@ -129,7 +131,11 @@ class SummaryBuilderMixin:
                 continue
             # only keyword global and nonlocal symbol can be added in defined_external_symbol_ids in python
 
-        for symbol_id in status.implicitly_used_symbols:
+        for sym_idx in status.implicitly_used_symbols:
+            used_sym = frame.symbol_state_space[sym_idx]
+            if not isinstance(used_sym, Symbol):
+                continue
+            symbol_id = used_sym.symbol_id
             if symbol_id in frame.all_local_symbol_ids:
                 continue
             summary.used_external_symbol_ids.add(symbol_id)
@@ -187,7 +193,9 @@ class SummaryBuilderMixin:
 
         for stmt_id in util.find_cfg_last_nodes(frame.cfg):
             stmt = frame.unit_gir.get_stmt_by_id(stmt_id)
-            status = frame.stmt_id_to_status[stmt_id]
+            status = frame.stmt_id_to_status.get(stmt_id)
+            if status is None:
+                continue
             last_exit_info = (stmt_id, stmt, status)
             current_symbol_bits = status.out_symbol_bits
             current_state_bits = status.out_state_bits
@@ -195,7 +203,7 @@ class SummaryBuilderMixin:
             # obtain target symbol_ids
             returned_states = set()
             current_symbol_ids = basic_target_symbol_ids.copy()
-            if stmt.operation in RETURN_STMT_OPERATION and len(status.used_symbols) != 0: # 说明该语句有return_symbol
+            if stmt is not None and stmt.operation in RETURN_STMT_OPERATION and len(status.used_symbols) != 0: # 说明该语句有return_symbol
                 returned_symbol_index = status.used_symbols[0]
                 returned_symbol = symbol_state_space[returned_symbol_index]
                 if isinstance(returned_symbol, Symbol):
@@ -222,6 +230,8 @@ class SummaryBuilderMixin:
             # 统一更新所有小弟
             state_index_old_to_new = {}
             available_state_indexes = None
+            unchanged_state_indexes = set()
+            required_state_indexes = set()
             index_available_state_definitions = getattr(
                 self.resolver, "_index_available_state_definitions", None
             )
@@ -251,6 +261,8 @@ class SummaryBuilderMixin:
                     available_defined_states,
                     state_index_old_to_new,
                     available_state_indexes=available_state_indexes,
+                    unchanged_state_indexes=unchanged_state_indexes,
+                    required_state_indexes=required_state_indexes,
                 )
 
             symbol_id_to_latest_state_indexes = {}
@@ -264,6 +276,8 @@ class SummaryBuilderMixin:
 
             # 补充defined_external_symbol_ids的情况，因为defined_external_symbol_ids在frame里没有symbol_def_node
             for symbol_id in def_use_summary.defined_external_symbol_ids:
+                if symbol_id in symbol_id_to_latest_state_indexes:
+                    continue
                 state_index = frame.external_symbol_id_to_initial_state_index.get(symbol_id, None)
                 if state_index is not None and state_index >= 0:
                     latest_states = retrieve_latest_summary_states({state_index})
@@ -377,7 +391,7 @@ class SummaryBuilderMixin:
                 traceback.print_exc()
 
     def collect_defined_states_amount_for_debug(self, stmt_id, stmt, new_out_states_len, in_states):
-        op = stmt.operation
+        op = stmt.operation if stmt is not None else ""
 
         if stmt_id not in self.count_stmt_defined_states_for_debug:
             self.count_stmt_defined_states_for_debug[stmt_id] = CountStmtDefStateNode(stmt_id, op, in_states)

@@ -87,9 +87,13 @@ def preprocess_llvm_float_value(data: EventData):
         float_name = match.group(1)
         hex_string = match.group(2)
         int_value = int(hex_string, 16)
-        float_value = struct.unpack('>d', int_value.to_bytes(8, byteorder='big'))[0]
-        formatted_float = float(format(float_value, ".4f"))
-        code = code.replace(match.group(0), f"{float_name} {formatted_float}")
+        try:
+            if len(hex_string) <= 16:
+                float_value = struct.unpack('>d', int_value.to_bytes(8, byteorder='big'))[0]
+                formatted_float = float(format(float_value, ".4f"))
+                code = code.replace(match.group(0), f"{float_name} {formatted_float}")
+        except (OverflowError, ValueError, struct.error):
+            pass
     data.out_data = code
     return er.EventHandlerReturnKind.SUCCESS
 
@@ -231,21 +235,21 @@ def unify_this(data: EventData):
     return er.EventHandlerReturnKind.SUCCESS
 
 def find_python_method_first_parameter(method_decl):
-    if "attrs" in method_decl["method_decl"] and "staticmethod" in method_decl["method_decl"]["attrs"]:
+    if "method_decl" not in method_decl:
         return ""
-    if "method_decl" in method_decl:
-        method_decl = method_decl["method_decl"]
+    method_decl = method_decl["method_decl"]
+    if "attrs" in method_decl and "staticmethod" in method_decl["attrs"]:
+        return ""
+    if "parameters" in method_decl:
+        parameters = method_decl["parameters"]
+        counter = 0
+        while counter < len(parameters):
+            stmt = parameters[counter]
+            if "parameter_decl" in stmt:
+                method_decl["parameters"] = parameters[counter + 1 :]
+                return stmt["parameter_decl"].get("name", "")
 
-        if "parameters" in method_decl:
-            parameters = method_decl["parameters"]
-            counter = 0
-            while counter < len(parameters):
-                stmt = parameters[counter]
-                if "parameter_decl" in stmt:
-                    method_decl["parameters"] = parameters[counter + 1 :]
-                    return stmt["parameter_decl"].get("name", "")
-
-                counter += 1
+            counter += 1
     return ""
 
 def adjust_python_self(obj, first_parameter_name = "", new_name = LIAN_INTERNAL.THIS, under_class_decl = False):
@@ -262,16 +266,17 @@ def adjust_python_self(obj, first_parameter_name = "", new_name = LIAN_INTERNAL.
             if "methods" in current_class:
                 for each_method in current_class["methods"]:
                     first_one = find_python_method_first_parameter(each_method)
-                    if "attrs" not in each_method["method_decl"]:
-                        continue
-                    if first_one and "body" in each_method["method_decl"] and  "staticmethod" not in each_method["method_decl"]["attrs"]:
-                        adjust_python_self(each_method["method_decl"]["body"], first_one, under_class_decl = True)
+                    method_body = each_method.get("method_decl", {}).get("body")
+                    attrs = each_method.get("method_decl", {}).get("attrs") or ()
+                    if first_one and method_body is not None and "staticmethod" not in attrs:
+                        adjust_python_self(method_body, first_one, under_class_decl = True)
+            if "nested" in current_class:
+                adjust_python_self(current_class["nested"], first_parameter_name, new_name, False)
 
         elif "method_decl" in obj:
-            if "body" in obj["method_decl"] and "attrs" not in obj["method_decl"]:
-                adjust_python_self(obj["method_decl"]["body"])
-            if "attrs" in obj["method_decl"] and "staticmethod" not in obj["method_decl"]["attrs"]:
-                adjust_python_self(obj["method_decl"]["body"])
+            method_dict = obj["method_decl"]
+            if "body" in method_dict and "staticmethod" not in (method_dict.get("attrs") or ()):
+                adjust_python_self(method_dict["body"])
         else:
             for key, value in obj.items():
                 if key == "attrs":
@@ -365,21 +370,19 @@ def unify_data_type(data: EventData):
             dt = row["data_type"]
             if "*" in dt or "[" in dt:
                 for i in range(len(dt) - 1, -1, -1):
-                    if dt[i] == '*':
+                    if dt[i] in ('*', '['):
+                        attr_tok = LIAN_INTERNAL.POINTER if dt[i] == '*' else LIAN_INTERNAL.ARRAY
                         row["data_type"] = dt[:i]
-                        if "attrs" not in row:
+                        raw_attrs = row.get("attrs")
+                        if raw_attrs is None or raw_attrs == "":
                             attrs = []
+                        elif isinstance(raw_attrs, list):
+                            attrs = raw_attrs
+                        elif isinstance(raw_attrs, str):
+                            attrs = ast.literal_eval(raw_attrs)
                         else:
-                            attrs = ast.literal_eval(row["attrs"])
-                        util.add_to_dict_with_default_list(row, "attrs", LIAN_INTERNAL.POINTER)
-                        break
-                    elif dt[i] == '[':
-                        row["data_type"] = dt[:i]
-                        if "attrs" not in row:
-                            attrs = []
-                        else:
-                            attrs = ast.literal_eval(row["attrs"])
-                        attrs.append(LIAN_INTERNAL.ARRAY)
+                            attrs = list(raw_attrs)
+                        attrs.append(attr_tok)
                         row["attrs"] = str(attrs)
                         break
 

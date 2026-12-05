@@ -169,12 +169,13 @@ class UnitScopeHierarchyAnalysis:
                 self.variable_ids.add(stmt_id)
 
             elif row.operation in CASE_AS_OPERATION:
+                scope_id = self.determine_scope(row.parent_stmt_id)
+                self.stmt_id_to_scope_id_cache[stmt_id] = scope_id
                 if util.is_available(row.name):
-                    scope_id = row.body
                     variable_decl_scope = Scope(
                         unit_id = self.unit_id,
                         stmt_id = stmt_id,
-                        scope_id = scope_id,
+                        scope_id = row.body if not util.isna(row.body) else scope_id,
                         parent_stmt_id = row.stmt_id,
                         scope_kind = LIAN_SYMBOL_KIND.VARIABLE_DECL,
                         name = util.read_stmt_field(row.name)
@@ -357,9 +358,9 @@ class UnitScopeHierarchyAnalysis:
                         item.scope_id = stmt_id
                         self.stmt_id_to_scope_id_cache[method_decl.stmt_id] = stmt_id
 
-                    util.add_to_dict_with_default_set(
-                        self.class_id_to_class_method_ids, stmt_id, method_decl.stmt_id
-                    )
+                        util.add_to_dict_with_default_set(
+                            self.class_id_to_class_method_ids, stmt_id, method_decl.stmt_id
+                        )
 
             if util.is_available(stmt.nested):
                 nested_block = self.unit_gir.read_block(stmt.nested)
@@ -376,12 +377,13 @@ class UnitScopeHierarchyAnalysis:
             method_parameters = stmt.parameters
             if util.is_available(method_parameters):
                 method_parameters_block = self.unit_gir.read_block(method_parameters)
-                parameter_decl_stmts = method_parameters_block.query_operation("parameter_decl")
-                for parameter_decl in parameter_decl_stmts:
-                    parameter_ids.add(parameter_decl.stmt_id)
-                    item = self.scope_space.find_first_by_id(parameter_decl.stmt_id)
-                    item.scope_id = stmt_id
-                    self.stmt_id_to_scope_id_cache[parameter_decl.stmt_id] = stmt_id
+                if method_parameters_block:
+                    parameter_decl_stmts = method_parameters_block.query_operation("parameter_decl")
+                    for parameter_decl in parameter_decl_stmts:
+                        parameter_ids.add(parameter_decl.stmt_id)
+                        item = self.scope_space.find_first_by_id(parameter_decl.stmt_id)
+                        item.scope_id = stmt_id
+                        self.stmt_id_to_scope_id_cache[parameter_decl.stmt_id] = stmt_id
 
             self.method_id_to_parameter_ids[stmt_id] = parameter_ids
 
@@ -427,11 +429,11 @@ class UnitScopeHierarchyAnalysis:
                     else:
                         symbol_name = row.name.split(".")[-1]
 
-                if symbol_name not in symbol_name_to_scope_ids:
-                    symbol_name_to_scope_ids[symbol_name] = set()
-                symbol_name_to_scope_ids[symbol_name].add(row.scope_id)
-
                 if util.is_available(symbol_name):
+                    if symbol_name not in symbol_name_to_scope_ids:
+                        symbol_name_to_scope_ids[symbol_name] = set()
+                    symbol_name_to_scope_ids[symbol_name].add(row.scope_id)
+
                     if self.options.strict_parse_mode:
                         if row.scope_id in scope_id_to_symbol_info:
                             if symbol_name in scope_id_to_symbol_info[row.scope_id]:

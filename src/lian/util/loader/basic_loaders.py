@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import json
 import os
 
 from lian.config import config, schema
@@ -12,7 +13,7 @@ from lian.common_structs import (
     SymbolNodeInImportGraph,
     UnitSymbolDeclSummary,
 )
-from lian.util.loader.base import GeneralLoader, OneToManyMapLoader, UnitLevelLoader
+from lian.util.loader.base import GeneralLoader, OneToManyMapLoader, UnitLevelLoader, _iter_loader_columns
 
 
 class ModuleSymbolsLoader:
@@ -152,27 +153,17 @@ class ModuleSymbolsLoader:
 
 
 class UnitGIRLoader(UnitLevelLoader):
-    def export(self):
-        if self.active_bundle_length > 0:
-            new_bundle_id = self.new_bundle_id()
-            bundle_df = self.convert_active_bundle_to_dataframe()
-            bundle_path = f"{self.bundle_path_summary}.bundle{new_bundle_id}"
-            saved = bundle_df.save(bundle_path)
-            if saved is None or not os.path.exists(bundle_path):
-                return
-
-            for item_id in self.active_bundle:
-                self.item_id_to_bundle_id[item_id] = new_bundle_id
-
-            self.active_bundle = {}
-            self.active_bundle_length = 0
-            self._indexing_dirty = True
+    def __init__(self, *args, cache_on_export=False, **kwargs):
+        super().__init__(*args, cache_on_export=cache_on_export, **kwargs)
 
 
 class UniqueSymbolIDAssignerLoader:
     def __init__(self, path):
         self.path = path
         self.negative_symbol_id = config.BUILTIN_SYMBOL_START_ID
+        self.negative_symbol_id_step = 1
+        self._base_negative_id = self.negative_symbol_id
+        self._assigned_negative = False
         self.max_gir_id = config.DEFAULT_MAX_GIR_ID
         self.positive_symbol_id = self.max_gir_id + config.POSITIVE_GIR_INTERVAL
 
@@ -190,8 +181,24 @@ class UniqueSymbolIDAssignerLoader:
         return symbol_id > self.max_gir_id
 
     def assign_new_unique_negative_id(self):
-        self.negative_symbol_id -= 1
+        self.negative_symbol_id -= self.negative_symbol_id_step
+        self._assigned_negative = True
         return self.negative_symbol_id
+
+    def configure_worker_stride(self, worker_idx, num_workers):
+        self._base_negative_id = self.negative_symbol_id
+        self._assigned_negative = False
+        self.negative_symbol_id = self._base_negative_id - 1 - worker_idx + num_workers
+        self.negative_symbol_id_step = num_workers
+
+    def finish_worker_stride(self):
+        min_neg = self.negative_symbol_id if self._assigned_negative else self._base_negative_id
+        self.negative_symbol_id_step = 1
+        return min_neg
+
+    def merge_worker_negative_id(self, min_negative_id):
+        if min_negative_id < self.negative_symbol_id:
+            self.negative_symbol_id = min_negative_id
 
     def assign_new_unique_positive_id(self):
         self.positive_symbol_id += 1
@@ -219,17 +226,20 @@ class ScopeHierarchyLoader(UnitLevelLoader):
 
 
 class UnitIDToExportSymbolsLoader(UnitLevelLoader):
+    supports_active_unflatten = True
+
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         unit_export_symbol = {}
-        for row in item_df:
+        cols = ("scope_id", "symbol_type", "symbol_id", "symbol_name", "unit_id")
+        for scope_id, symbol_type, symbol_id, symbol_name, unit_id in _iter_loader_columns(item_df, cols):
             node = SymbolNodeInImportGraph(
-                scope_id=row.scope_id,
-                symbol_type=row.symbol_type,
-                symbol_id=row.symbol_id,
-                symbol_name=row.symbol_name,
-                unit_id=row.unit_id,
+                scope_id=scope_id,
+                symbol_type=symbol_type,
+                symbol_id=symbol_id,
+                symbol_name=symbol_name,
+                unit_id=unit_id,
             )
-            unit_export_symbol[row.symbol_name] = node
+            unit_export_symbol[symbol_name] = node
         return unit_export_symbol
 
 
@@ -237,29 +247,46 @@ class ClassIDToMethodInfoLoader(UnitLevelLoader):
     pass
 
 
-class ClassIDToMembersLoader(UnitLevelLoader):
+class ClassIDToMembersLoader(GeneralLoader):
+    supports_active_unflatten = True
+
+    def query_flattened_item_when_loading(self, class_id, bundle_data):
+        return bundle_data.query_index_column_value("class_id", class_id)
+
     def save_all(self, class_id_to_members:dict):
         for class_id in class_id_to_members:
             self.save(class_id, class_id_to_members[class_id])
 
     def flatten_item_when_saving(self, class_id, item_content):
         results = []
-        for field_name in item_content:
+        for field_name, val in item_content.items():
+            encoded = json.dumps(
+                val,
+                default=lambda x: list(x) if isinstance(x, (set, frozenset)) else (
+                    x.item() if hasattr(x, "item") else str(x)
+                ),
+            )
             results.append({
                 "class_id": class_id,
                 "field_name": field_name,
-                "field_states": list(item_content[field_name])
+                "field_states": encoded,
             })
         return results
 
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         field_name_to_states = {}
-        for row in item_df:
-            field_name_to_states[row.field_name] = set(row.field_states)
+        for field_name, field_states in _iter_loader_columns(item_df, ("field_name", "field_states")):
+            if isinstance(field_states, str):
+                decoded = json.loads(field_states)
+                field_name_to_states[field_name] = decoded if isinstance(decoded, dict) else set(decoded)
+            else:
+                field_name_to_states[field_name] = set(field_states)
         return field_name_to_states
 
 
 class SymbolNameToScopeIDsLoader(GeneralLoader):
+    supports_active_unflatten = True
+
     def query_flattened_item_when_loading(self, unit_id, bundle_data):
         flattened_item = bundle_data.query_index_column_value("unit_id", unit_id)
         return flattened_item
@@ -276,12 +303,14 @@ class SymbolNameToScopeIDsLoader(GeneralLoader):
 
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         symbol_name_to_scope_ids = {}
-        for row in item_df:
-            symbol_name_to_scope_ids[row.symbol_name] = set(row.scope_ids)
+        for symbol_name, scope_ids in _iter_loader_columns(item_df, ("symbol_name", "scope_ids")):
+            symbol_name_to_scope_ids[symbol_name] = set(scope_ids)
         return symbol_name_to_scope_ids
 
 
 class ScopeIDToSymbolInfoLoader(GeneralLoader):
+    supports_active_unflatten = True
+
     def query_flattened_item_when_loading(self, unit_id, bundle_data):
         flattened_item = bundle_data.query_index_column_value("unit_id", unit_id)
         return flattened_item
@@ -307,15 +336,15 @@ class ScopeIDToSymbolInfoLoader(GeneralLoader):
 
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         scope_id_to_symbol_info = {}
-        for row in item_df:
-            results = {}
-            for index, name in enumerate(row.symbol_names):
-                results[name] = row.symbol_stmt_ids[index]
-            scope_id_to_symbol_info[row.scope_id] = results
+        cols = ("scope_id", "symbol_names", "symbol_stmt_ids")
+        for scope_id, symbol_names, symbol_stmt_ids in _iter_loader_columns(item_df, cols):
+            scope_id_to_symbol_info[scope_id] = dict(zip(symbol_names, symbol_stmt_ids))
         return scope_id_to_symbol_info
 
 
 class ScopeIDToAvailableScopeIDsLoader(GeneralLoader):
+    supports_active_unflatten = True
+
     def query_flattened_item_when_loading(self, unit_id, bundle_data):
         flattened_item = bundle_data.query_index_column_value("unit_id", unit_id)
         return flattened_item
@@ -332,8 +361,8 @@ class ScopeIDToAvailableScopeIDsLoader(GeneralLoader):
 
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         scope_id_to_available_scope_ids = {}
-        for row in item_df:
-            scope_id_to_available_scope_ids[row.scope_id] = set(row.available_scope_ids)
+        for scope_id, available_scope_ids in _iter_loader_columns(item_df, ("scope_id", "available_scope_ids")):
+            scope_id_to_available_scope_ids[scope_id] = set(available_scope_ids)
         return scope_id_to_available_scope_ids
 
 
@@ -346,9 +375,9 @@ class UnitSymbolDeclSummaryLoader:
     def get(self, unit_id):
         return UnitSymbolDeclSummary(
             unit_id,
-            self.symbol_name_to_scope_ids_loader.get_item_by_id(unit_id),
-            self.scope_id_to_symbol_info_loader.get_item_by_id(unit_id),
-            self.scope_id_to_available_scope_ids_loader.get_item_by_id(unit_id)
+            self.symbol_name_to_scope_ids_loader.get_item_by_id(unit_id) or {},
+            self.scope_id_to_symbol_info_loader.get_item_by_id(unit_id) or {},
+            self.scope_id_to_available_scope_ids_loader.get_item_by_id(unit_id) or {}
         )
 
     def save(self, unit_id, summary: UnitSymbolDeclSummary):
@@ -396,6 +425,8 @@ class StmtIDToScopeIDLoader:
 
 
 class SymbolNameToDeclIDsLoader(GeneralLoader):
+    supports_active_unflatten = True
+
     def query_flattened_item_when_loading(self, unit_id, bundle_data):
         flattened_item = bundle_data.query_index_column_value("unit_id", unit_id)
         return flattened_item
@@ -412,8 +443,8 @@ class SymbolNameToDeclIDsLoader(GeneralLoader):
 
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         symbol_name_to_scope_ids = {}
-        for row in item_df:
-            symbol_name_to_scope_ids[row.symbol_name] = set(row.decl_ids)
+        for symbol_name, decl_ids in _iter_loader_columns(item_df, ("symbol_name", "decl_ids")):
+            symbol_name_to_scope_ids[symbol_name] = set(decl_ids)
         return symbol_name_to_scope_ids
 
 
@@ -446,7 +477,7 @@ class CallStmtIDToCallFormatInfoLoader:
     def restore(self):
         df = DataModel().load(self.path)
         for row in df:
-            self.call_stmt_id_to_call_format_info[row.stmt_id] = row
+            self.call_stmt_id_to_call_format_info[row.stmt_id] = row.to_dict()
         self._dirty = False
 
 
@@ -476,7 +507,7 @@ class MethodIDToMethodDeclFormatLoader:
     def restore(self):
         df = DataModel().load(self.path)
         for row in df:
-            self.method_id_to_method_decl_format[row.method_id] = row
+            self.method_id_to_method_decl_format[row.method_id] = row.to_dict()
         self._dirty = False
 
 
@@ -540,7 +571,11 @@ class UnitIDToMethodIDLoader(OneToManyMapLoader):
 
     def add_method_id_to_unit_id(self, method_id, unit_id):
         if unit_id in self.one_to_many:
-            self.one_to_many[unit_id].append(method_id)
+            existing = self.one_to_many[unit_id]
+            if not isinstance(existing, list):
+                existing = list(existing)
+                self.one_to_many[unit_id] = existing
+            existing.append(method_id)
         else:
             self.one_to_many[unit_id] = [method_id]
 
@@ -552,9 +587,14 @@ class ClassIDToNameLoader(OneToManyMapLoader):
     def __init__(self, path):
         super().__init__(path, schema.class_id_to_class_name_schema)
 
+    def convert_many_to_one(self, item_in_many):
+        return self.many_to_one.get(item_in_many, "")
+
     def save(self, class_name, class_id):
         if class_name not in self.one_to_many:
             self.one_to_many[class_name] = set()
+        elif not isinstance(self.one_to_many[class_name], set):
+            self.one_to_many[class_name] = set(self.one_to_many[class_name])
         self.one_to_many[class_name].add(class_id)
         self.many_to_one[class_id] = class_name
         self._dirty = True
@@ -567,9 +607,14 @@ class MethodIDToMethodNameLoader(OneToManyMapLoader):
     def __init__(self, path):
         super().__init__(path, schema.method_id_to_method_name_schema)
 
+    def convert_many_to_one(self, item_in_many):
+        return self.many_to_one.get(item_in_many, "")
+
     def save(self, method_name, method_id):
         if method_name not in self.one_to_many:
             self.one_to_many[method_name] = set()
+        elif not isinstance(self.one_to_many[method_name], set):
+            self.one_to_many[method_name] = set(self.one_to_many[method_name])
         self.one_to_many[method_name].add(method_id)
         self.many_to_one[method_id] = method_name
         self._dirty = True
@@ -715,7 +760,7 @@ class ExternalSymbolIDCollectionLoader:
         self.method_id_to_external_symbol_id_collection[method_id] = results
 
     def get_external_symbol_id_collection(self, method_id):
-        return self.method_id_to_external_symbol_id_collection.get(method_id, {})
+        return self.method_id_to_external_symbol_id_collection.get(method_id, set())
 
     def export(self):
         if len(self.method_id_to_external_symbol_id_collection) == 0:
@@ -731,7 +776,8 @@ class ExternalSymbolIDCollectionLoader:
     def restore(self):
         df = DataModel().load(self.path)
         for row in df:
-            self.method_id_to_external_symbol_id_collection[row.method_id] = row.external_symbol_id_collection
+            vals = row.external_symbol_id_collection
+            self.method_id_to_external_symbol_id_collection[row.method_id] = set(vals) if vals is not None else set()
 
 
 class EntryPointsLoader:

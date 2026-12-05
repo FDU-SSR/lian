@@ -188,9 +188,10 @@ class Parser(common_parser.Parser):
         ret = self.read_node_text(node).replace('`', '"')
         if replacement:
             # 逐个进行替换，为了防止在字符串中的多个地方出现expr而发生误替换，因此将${expr}整体替换为${value}
-            for r in replacement:
-                (expr, value) = r
-                ret = ret.replace("${" + self.read_node_text(expr) + "}", "${" + value + "}")
+            for expr, value in replacement:
+                if expr is None or value is None:
+                    continue
+                ret = ret.replace("${" + self.read_node_text(expr) + "}", "${" + str(value) + "}")
 
         ret = self.handle_hex_string(ret)
         return self.escape_string(ret)
@@ -216,7 +217,9 @@ class Parser(common_parser.Parser):
                 return tmp_var
 
     def template_substitution(self, node: Node, statements: list, replacement: list):
-        expr = node.named_children[0]
+        expr = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if expr is None:
+            return ""
         shadow_expr = self.parse(expr, statements)
         replacement.append((expr, shadow_expr))
         return shadow_expr
@@ -345,7 +348,7 @@ class Parser(common_parser.Parser):
                             "name": shadow_right
                         }
                     })
-                    return
+                    return shadow_right
 
                 # 处理exports.xxx
                 elif shadow_object == "exports":
@@ -355,7 +358,7 @@ class Parser(common_parser.Parser):
                             "alias": shadow_field
                         }
                     })
-                    return shadow_field
+                    return shadow_right
 
                 # 处理module.exports.xxx
                 elif object.type == "member_expression":
@@ -367,7 +370,7 @@ class Parser(common_parser.Parser):
                         self.append_stmts(statements, node, {
                             "export_stmt": {"name": shadow_right, "alias": shadow_field}
                         })
-                        return shadow_field
+                        return shadow_right
                     else:
                         self.append_stmts(statements, node,
                             {"field_write": {"receiver_object": shadow_object, "field": shadow_field, "source": shadow_right}})
@@ -419,8 +422,6 @@ class Parser(common_parser.Parser):
 
             for p in left.children:
                 if self.is_comment(p):
-                    previous_was_comma = False
-                    encountered_open_bracket = False
                     continue
                 elif p.type == "[" or p.type == "]":
                     previous_was_comma = False
@@ -432,6 +433,22 @@ class Parser(common_parser.Parser):
                     previous_was_comma = True
                     encountered_open_bracket = False
                     continue
+                elif p.type == "rest_pattern":
+                    previous_was_comma = False
+                    encountered_open_bracket = False
+                    rest_target = p.named_children[-1]
+                    shadow_rest = self.parse(rest_target, statements)
+                    self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_rest, "operand": shadow_right}})
+                elif p.type == "assignment_pattern":
+                    previous_was_comma = False
+                    encountered_open_bracket = False
+                    lhs_node = self.find_child_by_field(p, "left")
+                    rhs_node = self.find_child_by_field(p, "right")
+                    elem = self.parse(lhs_node, statements)
+                    shadow_def = self.parse(rhs_node, statements)
+                    if shadow_def:
+                        self.append_stmts(statements, node, {"assign_stmt": {"target": elem, "operand": shadow_def}})
+                    self.append_stmts(statements, node, {"array_read": {"target": elem, "array": shadow_right, "index": str(index)}})
                 else:
                     previous_was_comma = False
                     encountered_open_bracket = False
@@ -459,6 +476,19 @@ class Parser(common_parser.Parser):
                     shadow_right_child = self.parse(right_child, statements)
 
                     self.append_stmts(statements, node, {"field_read": {"target": shadow_right_child, "receiver_object": shadow_right, "field": shadow_left_child}})
+                elif p.type == "object_assignment_pattern":
+                    left_child = self.find_child_by_field(p, "left")
+                    right_child = self.find_child_by_field(p, "right")
+                    shadow_left_child = self.read_node_text(left_child)
+                    shadow_right_child = self.parse(right_child, statements)
+                    if shadow_right_child:
+                        self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left_child, "operand": shadow_right_child}})
+                    if shadow_right:
+                        self.append_stmts(statements, node, {"field_read": {"target": shadow_left_child, "receiver_object": shadow_right, "field": shadow_left_child}})
+                elif p.type == "rest_pattern":
+                    rest_target = p.named_children[-1]
+                    shadow_rest = self.parse(rest_target, statements)
+                    self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_rest, "operand": shadow_right}})
 
             return shadow_right
 
@@ -532,6 +562,8 @@ class Parser(common_parser.Parser):
                 packed_positional_args = self.pack_args(args, statements)
             else:
                 for child in args.named_children:
+                    if self.is_comment(child):
+                        continue
                     if child.type not in ["spread_element"]:
                         shadow_expr = self.parse(child, statements)
                         positional_args.append(shadow_expr)
@@ -570,8 +602,6 @@ class Parser(common_parser.Parser):
         meet_spread = False
         for p in node.children:
             if self.is_comment(p):
-                previous_was_comma = False
-                encountered_open_bracket = False
                 continue
             if p.type == "[" or p.type == "]":
                 previous_was_comma = False
@@ -603,7 +633,7 @@ class Parser(common_parser.Parser):
                     self.append_stmts(statements, node, {"array_append": {"array": tmp_var, "source": pattern}})
                 else:
                     pattern = self.parse(p, statements)
-                    self.append_stmts(statements, node, {"field_write": {"receiver_object": tmp_var, "field": str(index), "source": pattern}})
+                    self.append_stmts(statements, node, {"array_write": {"array": tmp_var, "index": str(index), "source": pattern}})
             index += 1
         # for child in node.named_children:
         #     if self.is_comment(child):
@@ -713,7 +743,9 @@ class Parser(common_parser.Parser):
         return tmp_var
 
     def await_expression(self, node: Node, statements: list):
-        expr = node.named_children[0]
+        expr = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if expr is None:
+            return ""
         shadow_expr = self.parse(expr, statements)
 
         self.append_stmts(statements, node, {"await_stmt": {"target": shadow_expr}})
@@ -721,8 +753,8 @@ class Parser(common_parser.Parser):
 
     def yield_expression(self, node: Node, statements: list):
         shadow_expr = ""
-        if node.named_child_count > 0:
-            expr = node.named_children[0]
+        expr = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if expr is not None:
             shadow_expr = self.parse(expr, statements)
 
         self.append_stmts(statements, node, {"yield_stmt": {"name": shadow_expr}})
@@ -736,8 +768,8 @@ class Parser(common_parser.Parser):
 
     def return_statement(self, node: Node, statements: list):
         shadow_name = "undefined"   # 单用return时，返回undefined
-        if node.named_child_count > 0:
-            name = node.named_children[0]
+        name = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if name is not None:
             shadow_name = self.parse(name, statements)
 
         self.append_stmts(statements, node, {"return_stmt": {"name": shadow_name}})
@@ -812,13 +844,104 @@ class Parser(common_parser.Parser):
                                 "update_body": update_body,
                                 "body": for_body}})
 
+    def _destructure_binding(self, name_node: Node, shadow_value, attrs: list, node: Node, statements: list, return_vals=None):
+        if name_node.type == "array_pattern":
+            index = 0
+            previous_was_comma = False
+            encountered_open_bracket = False
+            for p in name_node.children:
+                if self.is_comment(p):
+                    continue
+                elif p.type == "[" or p.type == "]":
+                    previous_was_comma = False
+                    encountered_open_bracket = True
+                    continue
+                elif p.type == ",":
+                    if previous_was_comma or encountered_open_bracket:
+                        index += 1
+                    previous_was_comma = True
+                    encountered_open_bracket = False
+                    continue
+                elif p.type == "rest_pattern":
+                    previous_was_comma = False
+                    encountered_open_bracket = False
+                    rest_target = p.named_children[-1]
+                    shadow_name = self.parse(rest_target, statements)
+                    if return_vals is not None:
+                        return_vals.append(shadow_name)
+                    self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": shadow_name}})
+                    self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_name, "operand": shadow_value}})
+                elif p.type == "assignment_pattern":
+                    previous_was_comma = False
+                    encountered_open_bracket = False
+                    lhs_node = self.find_child_by_field(p, "left")
+                    rhs_node = self.find_child_by_field(p, "right")
+                    elem = self.parse(lhs_node, statements)
+                    shadow_def = self.parse(rhs_node, statements)
+                    if return_vals is not None:
+                        return_vals.append(elem)
+                    self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": elem}})
+                    if shadow_def:
+                        self.append_stmts(statements, node, {"assign_stmt": {"target": elem, "operand": shadow_def}})
+                    if shadow_value:
+                        self.append_stmts(statements, node, {"array_read": {"target": elem, "array": shadow_value, "index": str(index)}})
+                else:
+                    previous_was_comma = False
+                    encountered_open_bracket = False
+                    elem = self.parse(p, statements)
+                    if return_vals is not None:
+                        return_vals.append(elem)
+                    self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": elem}})
+                    if shadow_value:
+                        self.append_stmts(statements, node, {"array_read": {"target": elem, "array": shadow_value, "index": str(index)}})
+                index += 1
+
+        elif name_node.type == "object_pattern":
+            for p in name_node.named_children:
+                if self.is_comment(p):
+                    continue
+                if p.type == "shorthand_property_identifier_pattern":
+                    pattern = self.read_node_text(p)
+                    if return_vals is not None:
+                        return_vals.append(pattern)
+                    self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": pattern}})
+                    if shadow_value:
+                        self.append_stmts(statements, node, {"field_read": {"target": pattern, "receiver_object": shadow_value, "field": pattern}})
+                elif p.type == "pair_pattern":
+                    left_child = self.find_child_by_field(p, "key")
+                    right_child = self.find_child_by_field(p, "value")
+                    shadow_left_child = self.property_name(left_child, statements)
+                    shadow_right_child = self.parse(right_child, statements)
+                    if return_vals is not None:
+                        return_vals.append(shadow_right_child)
+                    self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": shadow_right_child}})
+                    if shadow_value:
+                        self.append_stmts(statements, node, {"field_read": {"target": shadow_right_child, "receiver_object": shadow_value, "field": shadow_left_child}})
+                elif p.type == "object_assignment_pattern":
+                    left_child = self.find_child_by_field(p, "left")
+                    right_child = self.find_child_by_field(p, "right")
+                    shadow_left_child = self.read_node_text(left_child)
+                    shadow_right_child = self.parse(right_child, statements)
+                    if return_vals is not None:
+                        return_vals.append(shadow_left_child)
+                    self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": shadow_left_child}})
+                    self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left_child, "operand": shadow_right_child}})
+                    if shadow_value:
+                        self.append_stmts(statements, node, {"field_read": {"target": shadow_left_child, "receiver_object": shadow_value, "field": shadow_left_child}})
+                elif p.type == "rest_pattern":
+                    rest_target = p.named_children[-1]
+                    shadow_rest = self.parse(rest_target, statements)
+                    if return_vals is not None:
+                        return_vals.append(shadow_rest)
+                    self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": shadow_rest}})
+                    if shadow_value:
+                        self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_rest, "operand": shadow_value}})
+
     def each_statement(self, node: Node, statements: list):
         kind = self.find_child_by_field(node, "kind")
         modifiers = self.read_node_text(kind).split()
 
         name = self.find_child_by_field(node, "left")
-        shadow_name = self.parse(name, statements)
-
         operator = self.find_child_by_field(node, "operator")
         shadow_operator = self.read_node_text(operator)
 
@@ -827,6 +950,11 @@ class Parser(common_parser.Parser):
 
         body = self.find_child_by_field(node, "body")
         for_body = []
+        if name and name.type in ("array_pattern", "object_pattern"):
+            shadow_name = self.tmp_variable()
+            self._destructure_binding(name, shadow_name, modifiers, node, for_body)
+        else:
+            shadow_name = self.parse(name, statements)
         self.parse(body, for_body)
 
         self.append_stmts(statements, node, {"variable_decl": {"attrs": modifiers, "name": shadow_name}})
@@ -961,8 +1089,6 @@ class Parser(common_parser.Parser):
 
                     for p in condition.children:
                         if self.is_comment(p):
-                            previous_was_comma = False
-                            encountered_open_bracket = False
                             continue
                         elif p.type == "[" or p.type == "]":
                             previous_was_comma = False
@@ -977,13 +1103,11 @@ class Parser(common_parser.Parser):
                         else:
                             previous_was_comma = False
                             encountered_open_bracket = False
-                            elem = self.parse(p, statements)
+                            elem = self.parse(p, shadow_catch_clause_body)
                             shadow_catch_clause_body.append({"array_read": {"target": elem, "array": shadow_condition, "index": str(index)}})
                         index += 1
 
                 elif condition.type == "object_pattern":
-                    # 处理例如catch({a, b})或catch({a: v1, b: v2})
-
                     shadow_condition = self.tmp_variable()
                     shadow_catch_clause_body.append({"parameter_decl": {"attrs": [], "name": shadow_condition}})
 
@@ -999,13 +1123,13 @@ class Parser(common_parser.Parser):
                             left_child = self.find_child_by_field(p, "key")
                             right_child = self.find_child_by_field(p, "value")
 
-                            shadow_left_child = self.property_name(left_child, statements)
-                            shadow_right_child = self.parse(right_child, catch_body)
+                            shadow_left_child = self.property_name(left_child, shadow_catch_clause_body)
+                            shadow_right_child = self.parse(right_child, shadow_catch_clause_body)
 
                             shadow_catch_clause_body.append({"field_read": {"target": shadow_right_child, "receiver_object": shadow_condition, "field": shadow_left_child}})
 
                 else:
-                    shadow_condition = self.parse(condition, catch_body)
+                    shadow_condition = self.parse(condition, shadow_catch_clause_body)
 
                 catch_op["exception"] = shadow_condition
 
@@ -1027,8 +1151,8 @@ class Parser(common_parser.Parser):
 
     def throw_statement(self, node: Node, statements: list):
         shadow_expr = ""
-        if node.named_child_count > 0:
-            expr = node.named_children[0]
+        expr = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if expr is not None:
             shadow_expr = self.parse(expr, statements)
         self.append_stmts(statements, node, {"throw_stmt": {"name": shadow_expr}})
 
@@ -1091,35 +1215,34 @@ class Parser(common_parser.Parser):
 
         self.append_stmts(statements, node, {"switch_stmt": {"condition": shadow_condition, "body": switch_stmt_list}})
 
+    def _normalize_module_path(self, source_str):
+        if source_str is None:
+            return None
+        if len(source_str) >= 2 and source_str[0] == source_str[-1] and source_str[0] in ('"', "'"):
+            source_str = source_str[1:-1]
+        source_str = source_str.replace("\\", "/")
+        if source_str.endswith(".js"):
+            source_str = source_str[:-3]
+        if source_str.startswith("./"):
+            source_str = "." + source_str[2:]
+        elif source_str.startswith("../"):
+            dots = "."
+            while source_str.startswith("../"):
+                dots += "."
+                source_str = source_str[3:]
+            source_str = dots + source_str
+        return source_str.replace("/", ".")
+
     def import_statement(self, node: Node, statements: list):
         # 为import_stmt和import_as_stmt加了一个名为source的field
 
         import_clause = self.find_child_by_type(node, "import_clause")
         import_source = self.find_child_by_field(node, "source")
 
-        source_str = self.parse(import_source, statements)
-
-        if source_str is not None:
-            # Handle quotes and extension
-            if source_str.startswith("\"") and source_str.endswith("\""):
-                 source_str = source_str[1:-1]
-            source_str = os.path.normpath(source_str)
-            if source_str.endswith(".js"):
-                source_str = source_str[:-3]
-            if source_str.startswith("./"):
-                source_str = "." + source_str[2:]
-            elif source_str.startswith("../"):
-                prefix = "."
-                while source_str.startswith("../"):
-                    prefix += "."
-                    source_str = source_str[3:]
-                source_str = prefix + source_str
-
-            source_str = source_str.replace("/", ".") # for linux
-            source_str = source_str.replace("\\", ".") # for windows
+        source_str = self._normalize_module_path(self.parse(import_source, statements))
         # side effect import, 格式为: import "module-name";
         if not import_clause:
-            self.append_stmts(statements, node, {"import_stmt": {"module_path": source_str, "attrs": ['init']}})
+            self.append_stmts(statements, node, {"import_stmt": {"name": source_str, "attrs": ['init']}})
             return
 
         # 如何区分import x from "yyy" 与import {x} from "yyy"
@@ -1143,7 +1266,7 @@ class Parser(common_parser.Parser):
                 import_specifiers = self.find_children_by_type(import_clause_child, "import_specifier")
                 # 属于另一种格式的side effect import
                 if len(import_specifiers) == 0:
-                    self.append_stmts(statements, node, {"import_stmt": {"module_path": source_str, "attrs": ['init']}})
+                    self.append_stmts(statements, node, {"import_stmt": {"name": source_str, "attrs": ['init']}})
                 else:
                     for specifier in import_specifiers:
                         name = self.find_child_by_field(specifier, "name")
@@ -1164,7 +1287,7 @@ class Parser(common_parser.Parser):
             # {}中没有内容，因此name为""
             # 执行这种代码会运行source_str中的内容，相当于另一种形式的side effect import
             if source_str:
-                self.append_stmts(statements, node, {"import_stmt": {"name": "", "module_path": source_str, "attrs": ['init']}})
+                self.append_stmts(statements, node, {"import_stmt": {"name": source_str, "attrs": ['init']}})
         else:
             for specifier in export_specifiers:     # specifier的格式为：name [as alias]
                 name = self.find_child_by_field(specifier, "name")
@@ -1181,56 +1304,36 @@ class Parser(common_parser.Parser):
         export_source = self.find_child_by_field(node, "source")
 
         if export_source:   # 带有from字句
-            source_str = self.parse(export_source, statements)
-            if source_str is not None:
-                source_str = os.path.normpath(source_str)
-                if source_str[-4:-1] == ".js":
-                    source_str = source_str[:-4]
-                    source_str = source_str[1:]
-                source_str = source_str.replace("/", ".") # for linux
-                source_str = source_str.replace("\\", ".") # for windows
-                for str in source_str:
-                    if str != '.':
-                        break
-                    else:
-                        source_str = source_str[1:]
-                namespace_export = self.find_child_by_type(node, "namespace_export")
+            namespace_export = self.find_child_by_type(node, "namespace_export")
+            source_str = self._normalize_module_path(self.parse(export_source, statements))
 
-            if namespace_export:
-                # 格式为：export * as ... from ...
-                alias = namespace_export.named_children[-1]    # 索引取-1可以将comment过滤掉
+            if namespace_export and namespace_export.named_children:
+                alias = namespace_export.named_children[-1]
                 shadow_alias = self.parse(alias, statements)
-                # self.append_stmts(statements, node, {"from_import_stmt": {"name": "*", "alias": shadow_alias, "module_path": source_str}})
-                # self.append_stmts(statements, node, {"export_stmt": {"name": "*", "alias": shadow_alias, "module_path": source_str}})
                 self.append_stmts(statements, node, {"from_export_stmt": {"name": "*", "alias": shadow_alias, "source": source_str}})
             else:
                 export_clause = self.find_child_by_type(node, "export_clause")
                 if export_clause:
-                    # 格式为：export { name1 , /* …, */ nameN } from ...
-                    #       或者：export { import1 as name1, import2 as name2, /* …, */ nameN } from ...
                     self.parse_export_clause(export_clause, statements, source_str)
                 else:
-                    # 格式为：export * from ...
                     self.append_stmts(statements, node, {"from_export_stmt": {"name": "*", "source": source_str}})
 
         else:   # 不带from字句
             export_clause = self.find_child_by_type(node, "export_clause")
             if export_clause:
-                # 格式为：export { name1, /* …, */ nameN }
-                #       或者：export { variable1 as name1, variable2 as name2, /* …, */ nameN }
                 self.parse_export_clause(export_clause, statements)
             else:
                 declaration = self.find_child_by_field(node, "declaration")
-                if declaration: # 这里不可能存在default
-                    # 格式为：export [default] declaration
-                    # 解析declaration语句得到的返回值，只是用于辅助确定定义了哪些变量
+                is_default = any(not c.is_named and self.read_node_text(c) == "default" for c in node.children)
+                if declaration:
                     declared_list = self.parse(declaration, statements)
-
-                    for i in range(len(declared_list)):
-                        self.append_stmts(statements, node, {"export_stmt": {"name": declared_list[i]}})
+                    for item in declared_list or []:
+                        op = {"name": item}
+                        if is_default:
+                            op["attrs"] = ["default"]
+                        self.append_stmts(statements, node, {"export_stmt": op})
                 else:
                     value = self.find_child_by_field(node, "value")
-                    # 格式为： export default .....
                     if value:
                         shadow_value = self.parse(value, statements)
                         self.append_stmts(statements, node, {"export_stmt": {"name": shadow_value, "attrs": ['default']}})
@@ -1276,84 +1379,8 @@ class Parser(common_parser.Parser):
                 if shadow_value:
                     self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_name, "operand": shadow_value}})
 
-            elif name.type == "array_pattern":  # 数组解构
-                index = 0
-                # 处理空格
-                previous_was_comma = False
-                encountered_open_bracket = False
-
-                for p in name.children:
-                    if self.is_comment(p):
-                        previous_was_comma = False
-                        encountered_open_bracket = False
-                        continue
-                    elif p.type == "[" or p.type == "]":
-                        previous_was_comma = False
-                        encountered_open_bracket = True
-                        continue
-                    elif p.type == ",":
-                        if previous_was_comma or encountered_open_bracket:
-                            index += 1
-                        previous_was_comma = True
-                        encountered_open_bracket = False
-                        continue
-                    elif p.type == "rest_pattern":
-                        previous_was_comma = False
-                        encountered_open_bracket = False
-                        name = p.named_children[-1]
-                        shadow_name = self.parse(name, statements)
-                        self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": shadow_name}})
-                        self.append_stmts(statements, node, {"assign": {"target": shadow_name, "operand": shadow_value}})
-                    else:
-                        previous_was_comma = False
-                        encountered_open_bracket = False
-                        elem = self.parse(p, statements)
-                        self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": elem}})
-                        self.append_stmts(statements, node, {"array_read": {"target": elem, "array": shadow_value, "index": str(index)}})
-                    index += 1
-
-            elif name.type == "object_pattern": # 对象解构
-                for p in name.named_children:
-                    if self.is_comment(p):
-                        continue
-
-                    if p.type == "shorthand_property_identifier_pattern":
-                        # 例如： const {name, age} = {name: "tom", age: 18}
-                        pattern = self.read_node_text(p)
-
-                        return_vals.append(pattern)
-
-                        self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": pattern}})
-
-                        if shadow_value:
-                            self.append_stmts(statements, node, {"field_read": {"target": pattern, "receiver_object": shadow_value, "field": pattern}})
-
-                    elif p.type == "pair_pattern":
-                        # 例如： const {name: n, age: a} = {name: "tom", age: 18}
-                        left_child = self.find_child_by_field(p, "key")
-                        right_child = self.find_child_by_field(p, "value")
-
-                        shadow_left_child = self.property_name(left_child, statements)
-                        shadow_right_child = self.parse(right_child, statements)
-
-                        return_vals.append(shadow_right_child)
-
-                        self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": shadow_right_child}})
-
-                        if shadow_value:
-                            self.append_stmts(statements, node, {"field_read": {"target": shadow_right_child, "receiver_object": shadow_value, "field": shadow_left_child}})
-
-                    elif p.type == "object_assignment_pattern":
-                        left_child = self.find_child_by_field(p, "left")
-                        right_child = self.find_child_by_field(p, "right")
-
-                        shadow_left_child = self.read_node_text(left_child)
-                        shadow_right_child = self.parse(right_child, statements)
-
-                        return_vals.append(shadow_right_child)
-
-                        self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": shadow_left_child}})
-                        self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left_child, "operand": shadow_right_child}})
+            elif name.type in ("array_pattern", "object_pattern"):
+                self._destructure_binding(name, shadow_value, attrs, node, statements, return_vals=return_vals)
 
         return return_vals
 
@@ -1414,8 +1441,8 @@ class Parser(common_parser.Parser):
         simple_param = self.find_child_by_field(node, "parameter")
 
         if simple_param:    # arrow_function, 仅有单个参数，外层没有"()"
-            shadow_name = self.read_node_text(simple_param)
-            gir_node["parameters"].append({"parameter_decl": {"attrs": [], "name": shadow_name}})
+            param_name = self.read_node_text(simple_param)
+            gir_node["parameters"].append({"parameter_decl": {"attrs": [], "name": param_name}})
 
         else:
             parameters = self.find_child_by_field(node, "parameters")
@@ -1428,11 +1455,11 @@ class Parser(common_parser.Parser):
         # field: body
         gir_node["body"] = []
         body = self.find_child_by_field(node, "body")
-        if (self.is_expression(body) or self.is_literal(body) or self.is_identifier(body)):
+        if body is not None and body.type != "statement_block":
             # 函数体为表达式时(arrow_function)
             shadow_expr = self.parse(body, gir_node["body"])
             gir_node["body"].append({"return_stmt": {"name": shadow_expr}})
-        else:
+        elif body is not None:
             # 函数体为代码块时
             self.parse(body, gir_node["body"])
 
@@ -1463,16 +1490,13 @@ class Parser(common_parser.Parser):
 
         elif node.type == "array_pattern":
             tmp_arr = self.tmp_variable()
-            my_arr = []
+            self.append_stmts(statements, node, {"parameter_decl": {"attrs": attrs, "name": tmp_arr}})
             index = 0
-            # 处理空格
             previous_was_comma = False
             encountered_open_bracket = False
 
             for p in node.children:
                 if self.is_comment(p):
-                    previous_was_comma = False
-                    encountered_open_bracket = False
                     continue
                 elif p.type == "[" or p.type == "]":
                     previous_was_comma = False
@@ -1480,7 +1504,6 @@ class Parser(common_parser.Parser):
                     continue
                 elif p.type == ",":
                     if previous_was_comma or encountered_open_bracket:
-                        my_arr.append(" ")
                         index += 1
                     previous_was_comma = True
                     encountered_open_bracket = False
@@ -1489,11 +1512,8 @@ class Parser(common_parser.Parser):
                     previous_was_comma = False
                     encountered_open_bracket = False
                     elem = self.parse(p, statements)
-                    my_arr.append(elem)
                     self.append_stmts(statements, node, {"array_read": {"target": elem, "array": tmp_arr, "index": str(index)}})
                 index += 1
-                for elem in my_arr:
-                    self.append_stmts(statements, node, {"parameter_decl": {"attrs": attrs, "name": elem}})
 
         elif node.type == "object_pattern":
             tmp_var = self.tmp_variable()

@@ -35,6 +35,25 @@ class ImportHierarchy:
 
         self.symbol_id_to_symbol_node = {}
         self.module_name_to_symbol_nodes = {}
+        self._delta_log = None
+
+    def begin_delta_recording(self):
+        self._delta_log = []
+
+    def finish_delta_recording(self):
+        deltas = self._delta_log or []
+        self._delta_log = None
+        return deltas
+
+    def replay_delta_log(self, deltas):
+        for entry in deltas:
+            kind = entry[0]
+            if kind == "node":
+                self.add_import_graph_node(*entry[1:])
+            elif kind == "edge":
+                self.add_import_graph_edge(*entry[1:])
+            elif kind == "dep":
+                self.add_import_deps(*entry[1:])
 
     def add_import_graph_node(self, symbol_type, symbol_id, symbol_name, parent_node_id = -1, unit_id = -1):
         import_node = SymbolNodeInImportGraph(
@@ -48,7 +67,16 @@ class ImportHierarchy:
         if symbol_name not in self.module_name_to_symbol_nodes:
             self.module_name_to_symbol_nodes[symbol_name] = []
         self.module_name_to_symbol_nodes[symbol_name].append(import_node)
-        self.add_import_graph_edge(parent_node_id, symbol_id, symbol_name, symbol_type = symbol_type)
+        if self._delta_log is not None:
+            self._delta_log.append(("node", symbol_type, symbol_id, symbol_name, parent_node_id, unit_id))
+            saved_log = self._delta_log
+            self._delta_log = None
+            try:
+                self.add_import_graph_edge(parent_node_id, symbol_id, symbol_name, symbol_type = symbol_type)
+            finally:
+                self._delta_log = saved_log
+        else:
+            self.add_import_graph_edge(parent_node_id, symbol_id, symbol_name, symbol_type = symbol_type)
         return import_node
 
     def add_import_graph_edge(
@@ -56,6 +84,10 @@ class ImportHierarchy:
         edge_kind = IMPORT_GRAPH_EDGE_KIND.INTERNAL_SYMBOL,
         import_stmt_id = -1, alias = "", symbol_type = None
     ):
+        if self._delta_log is not None:
+            self._delta_log.append(
+                ("edge", parent_node_id, node_id, node_name, edge_kind, import_stmt_id, alias, symbol_type)
+            )
         if alias == "":
             real_name = node_name
         else:
@@ -69,6 +101,8 @@ class ImportHierarchy:
             self.import_graph.add_edge(parent_node_id, node_id, weight = edge_kind, site = import_stmt_id, real_name = real_name, symbol_type = symbol_type)
 
     def add_import_deps(self, unit_id, node_id):
+        if self._delta_log is not None:
+            self._delta_log.append(("dep", unit_id, node_id))
         if self.loader.is_unit_id(node_id):
             self.import_deps.add_edge(unit_id, node_id)
             return
@@ -142,10 +176,9 @@ class ImportHierarchy:
 
         internal_symbols = self.search_public_symbols_from_scope_hierarchy(scope_hierarchy)
         for each_symbol in internal_symbols:
-            if util.is_available(each_symbol.attrs) and "default" in each_symbol.attrs:
-                each_symbol.name = "default"
+            symbol_name = "default" if (util.is_available(each_symbol.attrs) and "default" in each_symbol.attrs) else each_symbol.name
 
-            if each_symbol.name.startswith("%"):
+            if not symbol_name or symbol_name.startswith("%"):
                 continue
             scope_id = each_symbol.scope_id
             if scope_id <= 0:
@@ -153,7 +186,7 @@ class ImportHierarchy:
             self.add_import_graph_node(
                 symbol_type=each_symbol.scope_kind,
                 symbol_id=each_symbol.stmt_id,
-                symbol_name=each_symbol.name,
+                symbol_name=symbol_name,
                 parent_node_id=scope_id,
                 unit_id=unit_id,
             )
@@ -203,15 +236,13 @@ class ImportHierarchy:
         if util.is_available(stmt.source):
             import_path = stmt.source
         if util.is_available(stmt.name):
-            import_path += "." + stmt.name
+            if import_path and not import_path.endswith("."):
+                import_path += "."
+            import_path += stmt.name
         return import_path
 
     def parse_import_path_from_module_worklist(self, import_path_list, initial_worklist):
         matched_nodes = []
-
-        debug_flag = False
-        if import_path_list[-1] == "A":
-            debug_flag = True
 
         # 若导入路径列表或初始工作列表为空，直接返回
         if not import_path_list or not initial_worklist:

@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import re
 import numpy
 
 from lian.config import config
@@ -15,7 +16,93 @@ from lian.util import util
 from lian.common_structs.graph import BasicElement, BasicSpace
 
 global_state_id = config.START_INDEX
+global_state_id_step = 1
+
+
+def get_global_state_id() -> int:
+    return global_state_id
+
+
+def configure_state_id_stride(start_id: int, step: int = 1):
+    """Configure strided state_id allocation for parallel workers or restore stride=1."""
+    global global_state_id, global_state_id_step
+    global_state_id = start_id
+    global_state_id_step = step
 _EMPTY_FROZENSET = frozenset()
+_JSON_ESCAPE_RE = re.compile(r'[^\x20-\x21\x23-\x5b\x5d-\x7e]')
+
+
+def _is_int_like(v):
+    return type(v) is int or (isinstance(v, numpy.integer) and not isinstance(v, bool))
+
+
+def _encode_json_str(s: str) -> str:
+    if not s:
+        return '""'
+    if _JSON_ESCAPE_RE.search(s) is None:
+        return f'"{s}"'
+    return json.dumps(s)
+
+
+def _dump_int_list(items):
+    if not items:
+        return "[]"
+    parts = []
+    for x in items:
+        if _is_int_like(x):
+            parts.append(str(int(x)))
+        else:
+            return None
+    return "[" + ", ".join(parts) + "]"
+
+
+def _dump_fields(fields):
+    parts = []
+    for k, v in fields.items():
+        if type(k) is str:
+            k_json = _encode_json_str(k)
+        elif _is_int_like(k):
+            k_json = f'"{int(k)}"'
+        else:
+            return None
+        if isinstance(v, (set, list, tuple)):
+            v_json = _dump_int_list(v)
+        elif _is_int_like(v):
+            v_json = str(int(v))
+        else:
+            return None
+        if v_json is None:
+            return None
+        parts.append(f"{k_json}: {v_json}")
+    return "{" + ", ".join(parts) + "}"
+
+
+def _dump_array(arr):
+    parts = []
+    for slot in arr:
+        if not isinstance(slot, (set, list, tuple)):
+            return None
+        s_json = _dump_int_list(slot)
+        if s_json is None:
+            return None
+        parts.append(s_json)
+    return "[" + ", ".join(parts) + "]"
+
+
+def _dump_access_path(ap_list):
+    parts = []
+    for ap in ap_list:
+        if type(ap) is not AccessPoint or not _is_int_like(ap.kind) or not _is_int_like(ap.state_id):
+            return None
+        k = ap.key
+        if type(k) is str:
+            k_json = _encode_json_str(k)
+        elif _is_int_like(k):
+            k_json = str(int(k))
+        else:
+            return None
+        parts.append(f'{{"kind": {int(ap.kind)}, "key": {k_json}, "state_id": {int(ap.state_id)}}}')
+    return "[" + ", ".join(parts) + "]"
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class AccessPoint:
@@ -74,7 +161,7 @@ class State(BasicElement):
         if self.state_id == -1:
             global global_state_id
             self.state_id = global_state_id
-            global_state_id += 1
+            global_state_id += global_state_id_step
 
         if self.source_state_id == -1:
             self.source_state_id = self.state_id
@@ -179,6 +266,34 @@ class State(BasicElement):
         if self.fields:
             self._adjust_fields()
 
+        tangping_str = "[]"
+        if self.tangping_elements:
+            fast = _dump_int_list(self.tangping_elements)
+            tangping_str = fast if fast is not None else json.dumps(
+                [x.item() if hasattr(x, "item") else x for x in self.tangping_elements]
+            )
+
+        fields_str = "{}"
+        if self.fields:
+            fast = _dump_fields(self.fields)
+            fields_str = fast if fast is not None else json.dumps(
+                self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)
+            )
+
+        array_str = "[]"
+        if self.array:
+            fast = _dump_array(self.array)
+            array_str = fast if fast is not None else json.dumps(
+                self.array, default=lambda x: x.item() if hasattr(x, "item") else list(x)
+            )
+
+        ap_str = "[]"
+        if self.access_path:
+            fast = _dump_access_path(self.access_path)
+            ap_str = fast if fast is not None else json.dumps(
+                self.access_path, default=lambda x: x.to_dict()
+            )
+
         result = {
             "index"                 : counter,
             "symbol_or_state"       : self.symbol_or_state,
@@ -191,14 +306,14 @@ class State(BasicElement):
 
             "state_type"            : self.state_type,
             "data_type"             : self.data_type,
-            "value"                 : str(self.value), 
+            "value"                 : self._safe_str(self.value),
             "tangping_flag"         : self.tangping_flag,
-            "tangping_elements"     : "[]" if not self.tangping_elements else json.dumps([x.item() if hasattr(x, "item") else x for x in self.tangping_elements]),
-            "fields"                : "{}" if not self.fields else json.dumps(self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
-            "array"                 : "[]" if not self.array else json.dumps(self.array, default=lambda x: x.item() if hasattr(x, "item") else list(x)),
+            "tangping_elements"     : tangping_str,
+            "fields"                : fields_str,
+            "array"                 : array_str,
             "source_symbol_id"      : self.source_symbol_id,
             "source_state_id"       : self.source_state_id,
-            "access_path"           : "[]" if not self.access_path else json.dumps(self.access_path, default=lambda x: x.to_dict()),
+            "access_path"           : ap_str,
             # "unique_id"              : self.unique_id,
             # "analysis_round_number"  : self.analysis_round_number,
             # "analysis_phase_id"      : self.analysis_phase_id,
@@ -225,9 +340,33 @@ class State(BasicElement):
             self.tangping_elements == other.tangping_elements
         )
 
-    def copy(self, stmt_id = None, array_override = None):
+    def copy(self, stmt_id = None, array_override = None, copy_containers: bool = True, copy_fields: bool = True):
         if stmt_id is None:
             stmt_id = self.stmt_id
+
+        if not copy_containers:
+            fields_copy = {}
+            array_copy = [] if array_override is None else array_override
+            tp_copy = set()
+        elif not copy_fields:
+            fields_copy = {}
+            array_copy = (
+                array_override
+                if array_override is not None
+                else ([v.copy() if type(v) is set else set(v) for v in self.array] if self.array else [])
+            )
+            tp_copy = self.tangping_elements.copy() if self.tangping_elements else set()
+        else:
+            fields_copy = (
+                {key: v.copy() if type(v) is set else set(v) for key, v in self.fields.items()}
+                if self.fields else {}
+            )
+            array_copy = (
+                array_override
+                if array_override is not None
+                else ([v.copy() if type(v) is set else set(v) for v in self.array] if self.array else [])
+            )
+            tp_copy = self.tangping_elements.copy() if self.tangping_elements else set()
 
         return State(
             stmt_id = stmt_id,
@@ -235,14 +374,15 @@ class State(BasicElement):
             symbol_or_state = self.symbol_or_state,
             state_type = self.state_type,
             data_type = self.data_type,
+            data_type_ids = self.data_type_ids,
             value = self.value,
-            fields = {key: set(value) for key, value in self.fields.items()},
-            array = array_override if array_override is not None else [set(value) for value in self.array],
-            tangping_elements= self.tangping_elements.copy(),
+            fields = fields_copy,
+            array = array_copy,
+            tangping_elements = tp_copy,
             tangping_flag = self.tangping_flag,
             source_symbol_id = self.source_symbol_id,
             source_state_id= self.source_state_id,
-            access_path = self.access_path.copy(),
+            access_path = self.access_path.copy() if self.access_path else [],
         )
 
     def __hash__(self):
@@ -250,11 +390,7 @@ class State(BasicElement):
 
     def recover_access_path_str(self) -> str:
         """Convert the state access_path back to a.b.c format"""
-        access_path_str = ""
-        for access_point in self.access_path:
-            access_path_str += access_point.key + "."
-
-        return access_path_str[:-1] if access_path_str else ""
+        return ".".join(str(access_point.key) for access_point in self.access_path)
 
 @dataclasses.dataclass(slots=True)
 class Symbol(BasicElement):
@@ -391,12 +527,22 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         return results
 
     def add(self, item):
-        index = -1
-        if util.is_empty(item):
+        t = type(item)
+        if t is State:
+            index = len(self.space)
+            self.space.append(item)
+            self.state_index_to_id[index] = item.state_id
+            return index
+        if t is Symbol:
+            index = len(self.space)
+            self.space.append(item)
             return index
 
+        if util.is_empty(item):
+            return -1
+
+        index = len(self.space)
         self.space.append(item)
-        index = len(self.space) - 1
 
         if isinstance(item, State):
             self.state_index_to_id[index] = item.state_id
@@ -473,38 +619,51 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
 
     def copy_shifted_into(self, target_space, baseline_index: int):
         shift = baseline_index
-        def _shift_set(s):
-            if not s:
-                return set()
-            return {i if i == -1 else i + shift for i in s} if shift else set(s)
-
+        target_list = target_space.space
+        state_idx_map = target_space.state_index_to_id
         for item in self.space:
-            if isinstance(item, Symbol):
-                target_space.add(Symbol(
+            t = type(item)
+            if t is Symbol or (t is not State and isinstance(item, Symbol)):
+                if item.states:
+                    states = {i if i == -1 else i + shift for i in item.states} if shift else item.states.copy()
+                else:
+                    states = set()
+                target_list.append(Symbol(
                     stmt_id=item.stmt_id,
                     name=item.name,
                     default_data_type=item.default_data_type,
-                    states=_shift_set(item.states),
+                    states=states,
                     symbol_or_state=item.symbol_or_state,
                     symbol_id=item.symbol_id,
                     source_unit_id=item.source_unit_id,
                 ))
-            elif isinstance(item, State):
-                target_space.add(State(
+            elif t is State or isinstance(item, State):
+                if shift:
+                    fields = {k: ({i if i == -1 else i + shift for i in v} if v else set()) for k, v in item.fields.items()} if item.fields else {}
+                    array = [({i if i == -1 else i + shift for i in v} if v else set()) for v in item.array] if item.array else []
+                    tp = {i if i == -1 else i + shift for i in item.tangping_elements} if item.tangping_elements else set()
+                else:
+                    fields = {k: v.copy() for k, v in item.fields.items()} if item.fields else {}
+                    array = [v.copy() for v in item.array] if item.array else []
+                    tp = item.tangping_elements.copy() if item.tangping_elements else set()
+                idx = len(target_list)
+                target_list.append(State(
                     stmt_id=item.stmt_id,
                     state_id=item.state_id,
                     symbol_or_state=item.symbol_or_state,
                     state_type=item.state_type,
                     data_type=item.data_type,
+                    data_type_ids=item.data_type_ids,
                     value=item.value,
-                    fields={k: _shift_set(v) for k, v in item.fields.items()},
-                    array=[_shift_set(v) for v in item.array],
-                    tangping_elements=_shift_set(item.tangping_elements),
+                    fields=fields,
+                    array=array,
+                    tangping_elements=tp,
                     tangping_flag=item.tangping_flag,
                     source_symbol_id=item.source_symbol_id,
                     source_state_id=item.source_state_id,
-                    access_path=item.access_path.copy(),
+                    access_path=item.access_path.copy() if item.access_path else [],
                 ))
+                state_idx_map[idx] = item.state_id
             elif not util.is_empty(item):
                 target_space.add(item.copy())
 
@@ -544,8 +703,10 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
             else:
                 new_indexes.add(new_index)
 
-        shift_result.old_index_to_new_index.update(old_index_to_new_index)
-        shift_result.new_index_to_old_index.update(new_index_to_old_index)
+        if util.is_available(shift_result):
+            shift_result.old_index_to_new_index.update(old_index_to_new_index)
+            shift_result.new_index_to_old_index.update(new_index_to_old_index)
+        return new_indexes
 
     def extract_related_elements_to_new_space(self, target_list):
         results = []
@@ -559,7 +720,7 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
             index = target_list_copy.pop()
             if index in all_indexes:
                 continue
-            if not isinstance(index, (int, numpy.integer)) or int(index) < 0:
+            if not isinstance(index, (int, numpy.integer)) or int(index) < 0 or int(index) >= len(self.space):
                 continue
             content = self.space[index]
             if not util.is_available(content):
@@ -732,7 +893,7 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         self.rescan()
         return self
 
-    def append_space_copy(self, another):
+    def append_space_copy(self, another, mutate_source=True):
         baseline_index = len(self.space)
         old_index_to_new_index = {
             old_index: baseline_index + old_index
@@ -760,24 +921,37 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
 
         copied_elements = []
         for source in another:
-            element = source.copy()
-            if isinstance(element, State):
+            t = type(source)
+            if t is State or isinstance(source, State):
+                element = source.copy(copy_containers=False)
                 element.tangping_elements = shift_references(
-                    element.tangping_elements
+                    source.tangping_elements
                 )
                 element.fields = {
                     name: shift_references(indexes)
-                    for name, indexes in element.fields.items()
+                    for name, indexes in source.fields.items()
                 }
                 element.array = [
-                    shift_references(indexes) for indexes in element.array
+                    shift_references(indexes) for indexes in source.array
                 ]
-            elif isinstance(element, Symbol):
-                element.states = shift_references(element.states)
+            elif t is Symbol or isinstance(source, Symbol):
+                element = Symbol(
+                    stmt_id=source.stmt_id,
+                    name=source.name,
+                    default_data_type=source.default_data_type,
+                    states=shift_references(source.states),
+                    symbol_or_state=source.symbol_or_state,
+                    symbol_id=source.symbol_id,
+                    source_unit_id=source.source_unit_id,
+                )
+            else:
+                element = source.copy()
             copied_elements.append(element)
 
         for element in copied_elements:
             self.add(element)
 
-        another.old_index_to_new_index = old_index_to_new_index
-        another.new_index_to_old_index = new_index_to_old_index
+        if mutate_source:
+            another.old_index_to_new_index = old_index_to_new_index
+            another.new_index_to_old_index = new_index_to_old_index
+        return old_index_to_new_index

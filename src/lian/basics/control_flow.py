@@ -42,11 +42,15 @@ class ControlFlowAnalysis:
             "switch_stmt"   : self.analyze_switch_stmt,
             "return_stmt"   : self.analyze_return_stmt,
             "yield"         : self.analyze_yield_stmt,
+            "yield_stmt"    : self.analyze_yield_stmt,
             "method_decl"   : self.analyze_method_decl_stmt,
             "class_decl"    : self.analyze_decl_stmt,
             "record_decl"   : self.analyze_decl_stmt,
             "interface_decl": self.analyze_decl_stmt,
             "struct_decl"   : self.analyze_decl_stmt,
+            "trait_decl"    : self.analyze_decl_stmt,
+            "union_decl"    : self.analyze_decl_stmt,
+            "implement_decl": self.analyze_decl_stmt,
         }
 
     def analyze(self):
@@ -72,10 +76,12 @@ class ControlFlowAnalysis:
             for label in self.label:
                 label_by_name.setdefault(label.name, []).append(label)
             for goto in self.goto:
-                if goto.stmt_id in self.cfg.graph:  # 检查节点是否存在
-                    self.cfg.graph.remove_edges_from(list(self.cfg.graph.out_edges(goto.stmt_id)))
+                if goto.stmt_id not in self.cfg.graph:
+                    continue
+                self.cfg.graph.remove_edges_from(list(self.cfg.graph.out_edges(goto.stmt_id)))
                 for label in label_by_name.get(goto.name, ()):
-                    self.cfg.graph.add_edge(goto.stmt_id, label.stmt_id, weight = CONTROL_FLOW_KIND.EMPTY)
+                    if label.stmt_id in self.cfg.graph:
+                        self.cfg.graph.add_edge(goto.stmt_id, label.stmt_id, weight = CONTROL_FLOW_KIND.EMPTY)
 
 
         self.loader.save_method_cfg(self.method_id, self.cfg.graph)
@@ -103,7 +109,10 @@ class ControlFlowAnalysis:
         self.cfg.graph = new_graph
 
     def read_block(self, block_id):
-        return self.method_body.read_block(block_id)
+        res = self.method_body.read_block(block_id) if self.method_body is not None else None
+        if res is None and self.parameter_decls is not None:
+            res = self.parameter_decls.read_block(block_id)
+        return res
 
     def boundary_of_multi_blocks(self, block: GIRBlockViewer, block_ids):
         return block.boundary_of_multi_blocks(block_ids)
@@ -187,11 +196,11 @@ class ControlFlowAnalysis:
         boundary = self.boundary_of_multi_blocks(current_block, [body_id, else_body_id])
         last_stmts_of_else_body = self.analyze_block(
             else_body,
-            # TODO: should this be loop_false?
-            [CFGNode(current_stmt, CONTROL_FLOW_KIND.LOOP_TRUE)],
-            new_special_stmts
+            [CFGNode(current_stmt, CONTROL_FLOW_KIND.LOOP_FALSE)],
+            global_special_stmts
         )
-        last_stmts.pop()
+        if last_stmts and isinstance(last_stmts[-1], CFGNode) and last_stmts[-1].edge == CONTROL_FLOW_KIND.LOOP_FALSE:
+            last_stmts.pop()
         return (last_stmts + last_stmts_of_else_body, boundary)
 
     def analyze_dowhile_stmt(self, current_block, current_stmt, parent_stmts, global_special_stmts):
@@ -299,7 +308,14 @@ class ControlFlowAnalysis:
 
             last_stmts_of_previous_body = self.analyze_block(case_body, last_stmts_of_previous_body, special_stmts)
 
-        return (last_stmts_of_previous_body + special_stmts, boundary)
+        remaining_special = []
+        for s in special_stmts:
+            if s.operation == "break_stmt":
+                last_stmts_of_previous_body.append(s)
+            else:
+                remaining_special.append(s)
+        global_special_stmts.extend(remaining_special)
+        return (last_stmts_of_previous_body, boundary)
 
     def analyze_try_stmt(self, current_block, current_stmt, parent_stmts, global_special_stmts):
         self.link_parent_stmts_to_current_stmt(parent_stmts, current_stmt)
@@ -389,25 +405,25 @@ class ControlFlowAnalysis:
         static_init_id = current_stmt.static_init
         if not util.isna(static_init_id):
             static_init_body = self.read_block(static_init_id)
-            if len(static_init_body) != 0:
+            if static_init_body and len(static_init_body) != 0:
                 last_stmts = self.analyze_block(static_init_body, [current_stmt], global_special_stmts)
 
         init_id = current_stmt.init
         if not util.isna(init_id):
             init_body = self.read_block(init_id)
-            if len(init_body) != 0:
+            if init_body and len(init_body) != 0:
                 last_stmts = self.analyze_block(init_body, last_stmts, global_special_stmts)
 
         methods_id = current_stmt.methods
         if not util.isna(methods_id):
             methods_body = self.read_block(methods_id)
-            if len(methods_body) != 0:
+            if methods_body and len(methods_body) != 0:
                 last_stmts = self.analyze_block(methods_body, last_stmts, global_special_stmts)
 
         nested_id = current_stmt.nested
         if not util.isna(nested_id):
             nested_body = self.read_block(nested_id)
-            if len(nested_body) != 0:
+            if nested_body and len(nested_body) != 0:
                 last_stmts = self.analyze_block(nested_body, last_stmts, global_special_stmts)
 
         return (last_stmts, boundary)

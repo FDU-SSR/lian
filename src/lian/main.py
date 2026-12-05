@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import gc
 import os
 import sys
 ############################################################
@@ -155,17 +156,23 @@ class Lian:
         return self
 
     def semantic_analysis(self):
-        P1BasicSemanticAnalysis(self).run()
-        if self.options.basic_semantics:
+        prev_gc_threshold = gc.get_threshold()
+        gc.set_threshold(50000, 20, 20)
+        try:
+            P1BasicSemanticAnalysis(self).run()
+            if self.options.basic_semantics:
+                self.loader.export()
+                return self
+            analyzed_method_list = []
+            if self.options.enable_p2:
+                analyzed_method_list = P2PrelimSemanticAnalysis(self).run().analyzed_method_list
+                self.loader.release_p1_and_p2_write_only_caches()
+                gc.collect()
+            P3GlobalSemanticAnalysis(self, analyzed_method_list).run()
             self.loader.export()
             return self
-        analyzed_method_list = []
-        if self.options.enable_p2:
-            analyzed_method_list = P2PrelimSemanticAnalysis(self).run().analyzed_method_list
-            self.loader.release_p1_and_p2_write_only_caches()
-        P3GlobalSemanticAnalysis(self, analyzed_method_list).run()
-        self.loader.export()
-        return self
+        finally:
+            gc.set_threshold(*prev_gc_threshold)
 
     def taint_analysis(self):
         taint_analysis = TaintAnalysis(self, self.options).run()

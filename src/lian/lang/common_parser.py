@@ -17,7 +17,6 @@ class Parser:
         "number_literal",
         "char_literal",
         "string_literal",
-        "concatenated_string",
         "decimal_integer_literal",
         "hex_integer_literal",
         "octal_integer_literal",
@@ -48,6 +47,7 @@ class Parser:
         "initializer_list",
         "array_initializer",
         "string",
+        "concatenated_string",
         "list",
         "tuple",
         "dictionary",
@@ -233,7 +233,7 @@ class Parser:
         return LIAN_INTERNAL.PARENT
 
     def is_literal(self, node):
-        return node.endswith("literal")
+        return bool(node) and node.type.endswith("literal")
 
     def find_children_by_type(self, input_node, input_type):
         """
@@ -423,7 +423,7 @@ class Parser:
                     last_result = result
                     continue
 
-            children = current.named_children
+            children = [c for c in current.named_children if not self.is_comment(c)]
             if current.type == "parenthesized_expression":
                 children = children[:1]
             if not children:

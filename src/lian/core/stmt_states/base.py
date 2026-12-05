@@ -91,6 +91,9 @@ class StmtStatesBase:
         "interface_decl": "class_decl_stmt_state",
         "enum_decl": "class_decl_stmt_state",
         "struct_decl": "class_decl_stmt_state",
+        "trait_decl": "class_decl_stmt_state",
+        "union_decl": "class_decl_stmt_state",
+        "implement_decl": "class_decl_stmt_state",
         "enum_constants": "regular_stmt_state",
         "annotation_type_decl": "regular_stmt_state",
         "annotation_type_elements_decl": "regular_stmt_state",
@@ -133,7 +136,7 @@ class StmtStatesBase:
 
     def __init__(
         self, analysis_phase_id, event_manager, loader: Loader, resolver: Resolver,
-        compute_frame: ComputeFrame, call_graph: CallGraph, analyzed_method_list=[], complete_graph=False
+        compute_frame: ComputeFrame, call_graph: CallGraph, analyzed_method_list=None, complete_graph=False
     ):
         self.event_manager = event_manager
         self.loader:Loader = loader
@@ -141,7 +144,7 @@ class StmtStatesBase:
         self.frame: ComputeFrame = compute_frame
         self.frame_stack: ComputeFrameStack = compute_frame.frame_stack
         self.call_graph = call_graph
-        self.analyzed_method_list = analyzed_method_list
+        self.analyzed_method_list = [] if analyzed_method_list is None else analyzed_method_list
         self.unit_id = self.frame.unit_id
         self.lang = self.frame.lang
         self.analysis_phase_id = analysis_phase_id
@@ -202,21 +205,150 @@ class StmtStatesBase:
             ),
         )
         best = space[best_idx]
+        if not isinstance(best, State):
+            return -1
+        if len(best.tangping_elements) > config.MAX_TANGPING_ELEMENTS:
+            return -1
+        for slot in (*best.fields.values(), *best.array):
+            if len(slot) <= 1:
+                continue
+            if len(slot) > config.MAX_FIELD_STATES:
+                return -1
+            seen_sids = set()
+            for item_idx in slot:
+                inner = space[item_idx]
+                if isinstance(inner, State) and inner.state_id != -1:
+                    if inner.state_id in seen_sids:
+                        return -1
+                    seen_sids.add(inner.state_id)
+        def _is_subset(sub, sup):
+            if not sub:
+                return True
+            if isinstance(sub, set):
+                return sub.issubset(sup)
+            return all(x in sup for x in sub)
+
         for idx in grp:
             if idx == best_idx:
                 continue
             other = space[idx]
             if (
-                (other.tangping_flag and not best.tangping_flag)
-                or (other.tangping_elements and not other.tangping_elements.issubset(best.tangping_elements))
+                not isinstance(other, State)
+                or (other.state_type == STATE_TYPE_KIND.ANYTHING and best.state_type != STATE_TYPE_KIND.ANYTHING)
+                or (other.tangping_flag and not best.tangping_flag)
+                or not _is_subset(other.tangping_elements, best.tangping_elements)
                 or len(other.array) > len(best.array)
-                or any(arr_set and not arr_set.issubset(best.array[i]) for i, arr_set in enumerate(other.array))
-                or any(fset and (k not in best.fields or not fset.issubset(best.fields[k])) for k, fset in other.fields.items())
+                or any(arr_set and not _is_subset(arr_set, best.array[i]) for i, arr_set in enumerate(other.array))
+                or any(fset and (k not in best.fields or not _is_subset(fset, best.fields[k])) for k, fset in other.fields.items())
             ):
                 return -1
         return best_idx
 
-    def _dedup_state_indexes_by_state_id(self, state_indexes, stmt_id, stmt, status: StmtStatus, memo=None):
+    def widen_state_indexes(
+        self, state_indexes, limit: int, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None
+    ):
+        """Semantically widen oversized state sets by scalar value while preserving field/array refs."""
+        if not state_indexes:
+            return set()
+        if limit <= 0 or len(state_indexes) <= limit:
+            if any(isinstance(x, np.integer) for x in state_indexes):
+                return {int(x) if isinstance(x, np.integer) else x for x in state_indexes}
+            return state_indexes
+
+        space = self.frame.symbol_state_space
+        space_len = len(space)
+        passthrough = set()
+        groups = {}
+        for raw_idx in state_indexes:
+            if isinstance(raw_idx, (int, np.integer)):
+                idx = int(raw_idx)
+                state = space[idx] if 0 <= idx < space_len else None
+            else:
+                idx = raw_idx
+                state = None
+            if not isinstance(state, State) or state.data_type in (
+                LIAN_INTERNAL.METHOD_DECL, LIAN_INTERNAL.CLASS_DECL
+            ):
+                passthrough.add(idx)
+                continue
+            val = state.value
+            try:
+                hash(val)
+                val_key = val
+            except TypeError:
+                val_key = repr(val)
+            gkey = (state.state_type, state.data_type, val_key)
+            grp = groups.get(gkey)
+            if grp is None:
+                groups[gkey] = [idx]
+            else:
+                grp.append(idx)
+
+        fused = set()
+        if memo is None:
+            memo = {}
+        for gkey, grp in groups.items():
+            if len(grp) == 1:
+                fused.add(grp[0])
+            else:
+                subsuming = self._find_subsuming_state_index(grp)
+                if subsuming != -1:
+                    fused.add(subsuming)
+                else:
+                    fused.update(
+                        self.fuse_states_to_one_state(
+                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey)
+                        )
+                    )
+
+        if len(passthrough) + len(fused) > limit and len(fused) > 1:
+            is_flat_leaves = all(
+                0 <= i < space_len
+                and isinstance((st := space[i]), State)
+                and not st.fields
+                and not st.array
+                and not st.tangping_elements
+                and not st.tangping_flag
+                for i in fused
+            )
+            if is_flat_leaves:
+                any_idx = next(
+                    (i for i in fused if space[i].state_type == STATE_TYPE_KIND.ANYTHING),
+                    -1,
+                )
+                if any_idx != -1:
+                    fused = {any_idx}
+                else:
+                    dts = {space[i].data_type for i in fused}
+                    common_dt = next(iter(dts)) if len(dts) == 1 else ""
+                    widened_idx = space.add(
+                        State(
+                            stmt_id=stmt_id,
+                            data_type=common_dt,
+                            state_type=STATE_TYPE_KIND.ANYTHING,
+                        )
+                    )
+                    if self.sfg:
+                        widened_node = self.make_state_sfg_node(widened_idx)
+                        edge = self.make_stmt_sfg_edge(
+                            stmt_id,
+                            SFG_EDGE_KIND.STATE_COPY,
+                            name=stmt.operation if stmt is not None else "",
+                        )
+                        for src_idx in fused:
+                            self.sfg.add_edge(self.make_state_sfg_node(src_idx), widened_node, edge)
+                    fused = {widened_idx}
+            else:
+                fused = self.fuse_states_to_one_state(
+                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top",)
+                )
+
+        if len(passthrough) > limit:
+            passthrough = space.cap_state_indexes(passthrough, limit)
+
+        return passthrough | fused
+
+    def _dedup_state_indexes_by_state_id(self, state_indexes, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None):
         if not state_indexes:
             return set()
         space = self.frame.symbol_state_space
@@ -243,7 +375,9 @@ class StmtStatesBase:
                 result.add(idx)
 
         if not has_dup:
-            return space.cap_state_indexes(state_indexes, config.MAX_FIELD_STATES)
+            return self.widen_state_indexes(
+                state_indexes, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist
+            )
 
         if memo is None:
             memo = {}
@@ -253,9 +387,11 @@ class StmtStatesBase:
             elif sid not in memo and (subsuming := self._find_subsuming_state_index(grp)) != -1:
                 result.add(subsuming)
             else:
-                result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo))
+                result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist))
 
-        return space.cap_state_indexes(result, config.MAX_FIELD_STATES)
+        return self.widen_state_indexes(
+            result, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist
+        )
 
     def make_state_tangping(self, new_state):
         new_state.tangping_flag = True
@@ -283,11 +419,12 @@ class StmtStatesBase:
             source_state_id=new_state.source_state_id,
         )
         new_state.tangping_elements.add(tmp_state_index)
-        self.sfg.add_edge(
-            self.make_state_sfg_node(new_state_index),
-            self.make_state_sfg_node(tmp_state_index),
-            self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=stmt.operation)
-        )
+        if self.sfg:
+            self.sfg.add_edge(
+                self.make_state_sfg_node(new_state_index),
+                self.make_state_sfg_node(tmp_state_index),
+                self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=stmt.operation)
+            )
 
     def make_symbol_or_state_sfg_node(self, node_index):
         node = self.frame.symbol_state_space[node_index]
@@ -421,7 +558,7 @@ class StmtStatesBase:
 
     def create_state_and_add_space(
         self, status: StmtStatus, stmt_id, source_symbol_id=-1, source_state_id=-1, value="", data_type="",
-        state_type=STATE_TYPE_KIND.REGULAR, access_path=[], overwritten_flag=False, parent_state=None, parent_state_index = -1,args = None, edge_name = None
+        state_type=STATE_TYPE_KIND.REGULAR, access_path=None, overwritten_flag=False, parent_state=None, parent_state_index = -1,args = None, edge_name = None
     ):
         item = State(
             stmt_id=stmt_id,
@@ -430,7 +567,7 @@ class StmtStatesBase:
             source_state_id=source_state_id,
             data_type=str(data_type),
             state_type=state_type,
-            access_path=access_path,
+            access_path=[] if access_path is None else access_path,
             fields={},
             array=[]
         )
@@ -442,57 +579,60 @@ class StmtStatesBase:
             item.state_id,
             state_def_node
         )
-        if parent_state:
-            self.frame.state_flow_graph.add_edge(
-                SFGNode(
-                    node_type=SFG_NODE_KIND.STATE,
-                    def_stmt_id=parent_state.stmt_id,
-                    index=parent_state_index,
-                    node_id=parent_state.state_id,
-                    # context=self.context,
-                    access_path=parent_state.access_path,
-                ),
-                SFGNode(
-                    node_type=SFG_NODE_KIND.STATE,
-                    def_stmt_id=item.stmt_id,
-                    index=index,
-                    node_id=item.state_id,
-                    # context=self.context,
-                    access_path=item.access_path,
-                ),
-                SFGEdge(
-                    edge_type=SFG_EDGE_KIND.STATE_INCLUSION,
-                    stmt_id=stmt_id
-                )
-            )
-        if args:
-            positional_args = args.positional_args
-            for pos_arg in positional_args:
-                for arg in pos_arg:
-                    arg_state = self.frame.symbol_state_space[arg.index_in_space]
-                    self.frame.state_flow_graph.add_edge(
-                        SFGNode(
-                            node_type=SFG_NODE_KIND.STATE,
-                            def_stmt_id=arg_state.stmt_id,
-                            index=arg.index_in_space,
-                            node_id=arg.state_id,
-                            # context=self.context,
-                            access_path=arg_state.access_path,
-                        ),
-                        SFGNode(
-                            node_type=SFG_NODE_KIND.STATE,
-                            def_stmt_id=item.stmt_id,
-                            index=index,
-                            node_id=item.state_id,
-                            # context=self.context,
-                            access_path=item.access_path,
-                        ),
-                        SFGEdge(
-                            edge_type=SFG_EDGE_KIND.STATE_INCLUSION,
-                            stmt_id=stmt_id,
-                            name=edge_name,
-                        )
+        if self.sfg:
+            if parent_state:
+                self.sfg.add_edge(
+                    SFGNode(
+                        node_type=SFG_NODE_KIND.STATE,
+                        def_stmt_id=parent_state.stmt_id,
+                        index=parent_state_index,
+                        node_id=parent_state.state_id,
+                        # context=self.context,
+                        access_path=parent_state.access_path,
+                    ),
+                    SFGNode(
+                        node_type=SFG_NODE_KIND.STATE,
+                        def_stmt_id=item.stmt_id,
+                        index=index,
+                        node_id=item.state_id,
+                        # context=self.context,
+                        access_path=item.access_path,
+                    ),
+                    SFGEdge(
+                        edge_type=SFG_EDGE_KIND.STATE_INCLUSION,
+                        stmt_id=stmt_id
                     )
+                )
+            if args:
+                positional_args = args.positional_args
+                for pos_arg in positional_args:
+                    for arg in pos_arg:
+                        arg_state = self.frame.symbol_state_space[arg.index_in_space]
+                        if not isinstance(arg_state, State):
+                            continue
+                        self.sfg.add_edge(
+                            SFGNode(
+                                node_type=SFG_NODE_KIND.STATE,
+                                def_stmt_id=arg_state.stmt_id,
+                                index=arg.index_in_space,
+                                node_id=arg.state_id,
+                                # context=self.context,
+                                access_path=arg_state.access_path,
+                            ),
+                            SFGNode(
+                                node_type=SFG_NODE_KIND.STATE,
+                                def_stmt_id=item.stmt_id,
+                                index=index,
+                                node_id=item.state_id,
+                                # context=self.context,
+                                access_path=item.access_path,
+                            ),
+                            SFGEdge(
+                                edge_type=SFG_EDGE_KIND.STATE_INCLUSION,
+                                stmt_id=stmt_id,
+                                name=edge_name,
+                            )
+                        )
         # if state_def_node not in self.frame.all_state_defs:
         #     self.frame.state_bit_vector_manager.add_bit_id(state_def_node)
         #     self.frame.all_state_defs.add(state_def_node)
@@ -505,11 +645,19 @@ class StmtStatesBase:
         #         self.frame.method_def_use_summary.defined_external_symbol_ids.add(symbol_id)
         return index
 
-    def create_copy_of_state_and_add_space(self, status: StmtStatus, stmt_id, state_index, stmt, array_override=None):
+    def create_copy_of_state_and_add_space(
+        self, status: StmtStatus, stmt_id, state_index, stmt, array_override=None,
+        copy_containers: bool = True, copy_fields: bool = True,
+    ):
         state = self.frame.symbol_state_space[state_index]
         if not isinstance(state, State):
             return -1
-        new_state = state.copy(stmt_id, array_override=array_override)
+        new_state = state.copy(
+            stmt_id,
+            array_override=array_override,
+            copy_containers=copy_containers,
+            copy_fields=copy_fields,
+        )
         index = self.frame.symbol_state_space.add(new_state)
         state_id = state.state_id
         if state_id != -1:
@@ -520,14 +668,16 @@ class StmtStatesBase:
                 state_def_node
             )
             if state_def_node not in self.frame.all_state_defs:
-                self.frame.state_bit_vector_manager.add_bit_id(state_def_node)
+                if config.DEBUG_FLAG:
+                    self.frame.state_bit_vector_manager.add_bit_id(state_def_node)
                 self.frame.all_state_defs.add(state_def_node)
 
-        self.sfg.add_edge(
-            self.make_state_sfg_node(state_index),
-            self.make_state_sfg_node(index),
-            self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_COPY, name=stmt.operation)
-        )
+        if self.sfg:
+            self.sfg.add_edge(
+                self.make_state_sfg_node(state_index),
+                self.make_state_sfg_node(index),
+                self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_COPY, name=stmt.operation if stmt is not None else "")
+            )
 
         status.defined_states.discard(state_index)
         status.defined_states.add(index)
@@ -739,7 +889,6 @@ class StmtStatesBase:
     def is_abstract_method(self, callee_method_ids):
         for stmt_id in callee_method_ids:
             stmt = self.loader.get_stmt_gir(stmt_id)
-            # why stmt.attrs is nan
-            if isinstance(stmt.attrs, str) and 'abstract' in stmt.attrs:
+            if stmt is not None and isinstance(stmt.attrs, str) and 'abstract' in stmt.attrs:
                 return True
         return False

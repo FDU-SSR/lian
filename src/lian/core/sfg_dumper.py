@@ -135,6 +135,8 @@ class SFGDumper:
     # ---------- Symbol/state info extraction ----------
     def _get_space_item(self, index: int) -> Optional[Any]:
         """Safely retrieve item from symbol state space."""
+        if self.symbol_state_space is None or index is None:
+            return None
         if 0 <= index < len(self.symbol_state_space):
             return self.symbol_state_space[index]
         return None
@@ -159,7 +161,7 @@ class SFGDumper:
         if self.options.complete_graph:
             symbol = self._get_space_item(node.index)
             if isinstance(symbol, Symbol):
-                if len(node.name) == 0 and symbol.name:
+                if not node.name and symbol.name:
                     info.append(f"name={symbol.name}")
                 if symbol.source_unit_id >= 0:
                     info.append(f"source_unit_id={symbol.source_unit_id}")
@@ -349,7 +351,7 @@ class SFGDumper:
             u_id = self.get_node_uid(u)
             v_id = self.get_node_uid(v)
             attrs = ""
-            if "weight" in data:
+            if data.get("weight") is not None:
                 attrs = self.get_edge_info(data["weight"])
             self.results.append(f"  {u_id} -> {v_id} [{attrs}];")
 

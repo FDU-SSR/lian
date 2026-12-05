@@ -6,6 +6,7 @@ from . import common_parser
 class Parser(common_parser.Parser):
 
     def function_declaration(self, node, statements):
+        header_info = {"data_type": None, "name": "Unknown", "parameters": []}
         header_node = self.find_child_by_type(node, "function_header")
         if header_node:
             header_info = self.function_header(header_node)
@@ -158,7 +159,7 @@ class Parser(common_parser.Parser):
 
         value_node = self.find_child_by_field(node, "value")
         if value_node:
-            const_value = self.constant_expression(value_node, statements)
+            const_value = self.const_expression(value_node, statements)
         else:
             const_value = None
 
@@ -300,6 +301,11 @@ class Parser(common_parser.Parser):
             for arg_node in arguments_node.named_children:
                 arg_expr = self.expression(arg_node, statements)
                 arguments.append(arg_expr)
+        else:
+            skip = {result_node, function_node, true_target_node, false_target_node}
+            for child in node.named_children:
+                if child not in skip and self.check_expression_handler(child) is not None:
+                    arguments.append(self.expression(child, statements))
         
         true_target = self.read_node_text(true_target_node) if true_target_node else "unknown_true_target"
         false_target = self.read_node_text(false_target_node) if false_target_node else "unknown_false_target"
@@ -357,7 +363,7 @@ class Parser(common_parser.Parser):
                 "jump_targets": jump_targets
             }
         }
-        statements.append(switch_stmt)
+        return switch_stmt
 
     def assignment_statement(self, node, statements):
         left_node = self.find_child_by_field(node, "left")
@@ -427,10 +433,10 @@ class Parser(common_parser.Parser):
         variable_node = self.find_child_by_field(node, "variable")
         variable = self.read_node_text(variable_node) if variable_node else "unknown_variable"
 
-        debug_node = self.find_child_by_field(node, "debug_value")
+        debug_node = self.find_child_by_field(node, "value")
         
         if debug_node:
-            value_node = self.find_child_by_field(debug_node, "value")
+            value_node = debug_node.named_children[0] if debug_node.named_children else debug_node
             value = self.debug_value(value_node, statements) if value_node else "unknown_value"
         else:
             value = "unknown_value"
@@ -452,21 +458,16 @@ class Parser(common_parser.Parser):
             return "unknown_debug_value"
     
     def assert_statement(self, node, statements):
-        negate = False
-        condition_node = None
-        message_node = None
-        expressions_nodes = []
-
-        children = node.named_children
-        for child in children:
-            if child.type == "!":
-                negate = True
-            elif child.field_name == "condition":
-                condition_node = child
-            elif child.field_name == "message":
-                message_node = child
-            elif child.field_name == "expressions":
-                expressions_nodes.append(child)
+        negate = any(c.type == "!" for c in node.children)
+        condition_node = self.find_child_by_field(node, "condition")
+        message_node = self.find_child_by_field(node, "message")
+        expressions_nodes = self.find_children_by_field(node, "expressions")
+        if not expressions_nodes:
+            skip = {condition_node, message_node}
+            expressions_nodes = [
+                c for c in node.named_children
+                if c not in skip and self.check_expression_handler(c) is not None
+            ]
 
         condition = self.expression(condition_node, statements) if condition_node else None
         message = self.read_node_text(message_node) if message_node else None
@@ -519,7 +520,7 @@ class Parser(common_parser.Parser):
         if jump_targets_node:
             jump_targets = self.jump_targets(jump_targets_node, statements)
 
-        temp_var = self.tmp_variable(node)
+        temp_var = self.tmp_variable()
 
         call_stmt = {
             "call_stmt": {
@@ -608,7 +609,7 @@ class Parser(common_parser.Parser):
         operator = self.read_node_text(operator_node) if operator_node else "unknown_operator"
         argument_expr = self.expression(argument_node, statements) if argument_node else None
 
-        temp_var = self.tmp_variable(node)
+        temp_var = self.tmp_variable()
 
         statements.append({
             "unary_expr": {
@@ -622,19 +623,18 @@ class Parser(common_parser.Parser):
 
     def struct_initialization_expression(self, node, statements):
         struct_type_node = self.find_child_by_field(node, "struct_type")
-        fields_node = self.find_child_by_field(node, "fields")
+        fields_nodes = self.find_children_by_field(node, "fields")
 
         struct_type = self.type_expression(struct_type_node) if struct_type_node else "unknown_struct"
         fields = {}
-        if fields_node:
-            for field_init in fields_node.named_children:
-                field_name_node = self.find_child_by_field(field_init, "field_name")
-                field_value_node = self.find_child_by_field(field_init, "value")
-                field_name = self.read_node_text(field_name_node) if field_name_node else "unknown_field"
-                field_value = self.expression(field_value_node, statements) if field_value_node else None
-                fields[field_name] = field_value
+        for field_init in fields_nodes:
+            field_name_node = self.find_child_by_field(field_init, "field_name")
+            field_value_node = self.find_child_by_field(field_init, "value")
+            field_name = self.read_node_text(field_name_node) if field_name_node else "unknown_field"
+            field_value = self.expression(field_value_node, statements) if field_value_node else None
+            fields[field_name] = field_value
 
-        temp_var = self.tmp_variable(node)
+        temp_var = self.tmp_variable()
 
         statements.append({
             "struct_init": {
@@ -653,7 +653,7 @@ class Parser(common_parser.Parser):
         expr = self.expression(expr_node, statements) if expr_node else None
         target_type = self.type_expression(type_node) if type_node else "unknown_type"
 
-        temp_var = self.tmp_variable(node)
+        temp_var = self.tmp_variable()
 
         statements.append({
             "as_expr": {
@@ -706,7 +706,7 @@ class Parser(common_parser.Parser):
             print(f"[ERROR]: Unknown type in const_expression: {value_node.type}")
             const_expr = {"type": "unknown", "value": self.read_node_text(value_node)}
 
-        temp_var = self.tmp_variable(node)
+        temp_var = self.tmp_variable()
 
         const_stmt = {
             "const_expr": {
@@ -747,13 +747,13 @@ class Parser(common_parser.Parser):
         return path
 
 
-    def qualified_path(self, node, statements):
+    def qualified_path(self, node):
         # 解析 `<Type as Trait>::method`
         type_node = self.find_child_by_field(node, "type")
         trait_node = self.find_child_by_field(node, "trait")
         method_node = self.find_child_by_field(node, "method")
         
-        type_str = self.type_expression(type_node, statements) if type_node else "UnknownType"
+        type_str = self.type_expression(type_node) if type_node else "UnknownType"
         trait_str = self.read_node_text(trait_node) if trait_node else "UnknownTrait"
         method_str = self.read_node_text(method_node) if method_node else "unknown_method"
         
@@ -832,7 +832,7 @@ class Parser(common_parser.Parser):
         obj = self.parse(object_node, statements) if object_node else None
         field = self.read_node_text(field_node) if field_node else "unknown_field"
 
-        temp_var = self.tmp_variable(node)
+        temp_var = self.tmp_variable()
 
         statements.append({
             "field_access_expr": {
@@ -866,7 +866,7 @@ class Parser(common_parser.Parser):
         return complex_value_str
 
     def tuple_expression(self, node, statements):
-        elements = [self.expression(child, statements) for child in node.named_children]
+        elements = [str(self.expression(child, statements)) for child in node.named_children]
         tuple_str = f"({', '.join(elements)})"
         print(f"Generated tuple string: {tuple_str}")  # 调试语句
         return tuple_str
@@ -1037,7 +1037,8 @@ class Parser(common_parser.Parser):
     def check_declaration_handler(self, node):
         DECLARATION_HANDLER_MAP = {
             "function_declaration": self.function_declaration,
-            "variable_declaration": self.variable_declaration
+            "variable_declaration": self.variable_declaration,
+            "const_declaration": self.const_declaration,
         }
 
         return DECLARATION_HANDLER_MAP.get(node.type, None)
@@ -1079,6 +1080,8 @@ class Parser(common_parser.Parser):
 
     def constant(self, node, statements):
         if node.type == "constant":
+            if node.children and node.children[0].type in ("(", "["):
+                return [self.constant(child, statements) for child in node.named_children]
             child_node = node.named_children[0] if node.named_children else None
             if child_node:
                 return self.constant(child_node, statements)
@@ -1089,26 +1092,26 @@ class Parser(common_parser.Parser):
         elif node.type == "constant_aggregate":
             aggregate = {}
             for field_init in node.named_children:
+                if field_init.type == "struct_name":
+                    continue
                 field_name_node = self.find_child_by_field(field_init, "field_name")
                 field_value_node = self.find_child_by_field(field_init, "value")
                 field_name = self.read_node_text(field_name_node) if field_name_node else "unknown_field"
-                field_value = self.constant(field_value_node, statements) if field_value_node else "unknown_value"
+                if field_value_node is None:
+                    field_value = "unknown_value"
+                elif self.check_expression_handler(field_value_node) is not None:
+                    field_value = self.expression(field_value_node, statements)
+                else:
+                    field_value = self.constant(field_value_node, statements)
                 aggregate[field_name] = field_value
             return aggregate
         elif node.type == "cast_expression":
             return self.read_node_text(node)
-        elif node.type == "(":
-            constants = [self.constant(child, statements) for child in node.named_children]
-            return constants
-        elif node.type == "[":
-            constants = [self.constant(child, statements) for child in node.named_children]
-            return constants
+        elif node.type in ("(", "["):
+            return [self.constant(child, statements) for child in node.named_children]
         else:
             print(f"[ERROR]: Unprocessed constant type: {node.type}")
             return "unknown"
     
     def has_child_with_field(self, node, field_name):
-        for child in node.named_children:
-            if getattr(child, 'field_name', None) == field_name:
-                return True
-        return False
+        return node.child_by_field_name(field_name) is not None

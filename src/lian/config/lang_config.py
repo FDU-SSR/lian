@@ -12,6 +12,7 @@ from lian.lang import (
     ruby_parser,
     php_parser,
     llvm_parser,
+    rust_parser,
     smali_parser,
     typescript_parser,
 )
@@ -37,6 +38,7 @@ LANG_TABLE = [
     LangConfig(name = "python", extension = [".py"], parser = python_parser.Parser),
     LangConfig(name = "php", extension = [".php"], parser = php_parser.Parser),
     LangConfig(name = "ruby", extension = [".rb"], parser = ruby_parser.Parser),
+    LangConfig(name = "rust", extension = [".rs"], parser = rust_parser.Parser),
     LangConfig(name = "smali", extension = [".smali"], parser = smali_parser.Parser),
     LangConfig(name = "typescript", extension = [".ts", ".tsx"], parser = typescript_parser.Parser),
     LangConfig(name = "llvm", extension = [".ll"], parser = llvm_parser.Parser),
@@ -88,8 +90,11 @@ def update_lang_extensions(lang_table, lang_list):
     global LANG_EXTENSIONS
     global EXTENSIONS_LANG
 
+    LANG_EXTENSIONS.clear()
+    EXTENSIONS_LANG.clear()
+
     for line in lang_table:
-        LANG_EXTENSIONS[line.name] = line.extension
+        LANG_EXTENSIONS[line.name] = list(line.extension or [])
 
     # Adjust the attribution of .h files
     if "c" in lang_list:
@@ -98,6 +103,8 @@ def update_lang_extensions(lang_table, lang_list):
     elif "cpp" in lang_list:
         if ".h" in LANG_EXTENSIONS.get("c", []):
             LANG_EXTENSIONS["c"].remove(".h")
+        if ".h" not in LANG_EXTENSIONS.get("cpp", []):
+            LANG_EXTENSIONS.setdefault("cpp", []).append(".h")
 
     for lang, exts in LANG_EXTENSIONS.items():
         for each_ext in exts:

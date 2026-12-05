@@ -2,6 +2,7 @@
 
 import operator
 import os
+import numpy
 from dataclasses import dataclass
 
 from lian.config import config, schema
@@ -20,18 +21,17 @@ def json_dict_value_list_to_set_hook(d):
 
 def _iter_loader_columns(flattened_item, col_names):
     if isinstance(flattened_item, DataModel):
-        df = flattened_item._data
-        if df is None or len(df) == 0:
+        if flattened_item._raw_data is None and flattened_item._lazy_slice is None:
+            return ()
+        n = len(flattened_item)
+        if n == 0:
             return ()
         schema = flattened_item._schema
-        indices = [schema.get(name, -1) for name in col_names]
-        arr = df.to_numpy(dtype=object)
-        if -1 not in indices:
-            return map(operator.itemgetter(*indices), arr)
-        return (
-            tuple(raw[i] if i != -1 else None for i in indices)
-            for raw in arr
-        )
+        col_arrays = flattened_item._ensure_col_arrays()
+        return zip(*(
+            col_arrays[pos].tolist() if (pos := schema.get(name, -1)) != -1 else [None] * n
+            for name in col_names
+        ))
     if isinstance(flattened_item, list):
         if not flattened_item:
             return ()
@@ -74,7 +74,7 @@ class GeneralLoader:
     def __init__(
         self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity,
         cache_on_export=True, max_rows=None, max_bytes=None,
-        decoded_cache_capacity=0, decoded_max_size=None, copy_on_hit=False,
+        decoded_cache_capacity=0, decoded_max_size=None, copy_on_hit=False, cache_on_save=False,
     ):
         # use this to find the path of the corresponding bundle
         self.options = options
@@ -87,6 +87,7 @@ class GeneralLoader:
         self.decoded_cache = util.LRUCache(decoded_cache_capacity) if decoded_cache_capacity > 0 else None
         self.decoded_max_size = decoded_max_size
         self.copy_on_hit = copy_on_hit
+        self.cache_on_save = cache_on_save
 
         # caching cfg of method_a/symbol_graph of method_b/
         self.item_cache = util.LRUCache(item_cache_capacity)
@@ -99,6 +100,8 @@ class GeneralLoader:
         self.active_item_bytes = {}
         self.item_id_to_bundle_id = {}
         self.bundle_count = 0
+        self._bundle_id_step = 1
+        self._shard_written_bundles = None
         self._indexing_dirty = True
 
     def estimate_flattened_bytes(self, flattened_item) -> int:
@@ -113,21 +116,59 @@ class GeneralLoader:
     def flatten_item_when_saving(self, _id, item_content):
         return None
 
-    def convert_active_bundle_to_dataframe(self):
+    def _collect_active_bundle_rows(self):
         accumulated_rows = []
         for key in sorted(self.active_bundle.keys()):
-            value = self.active_bundle[key]
-            accumulated_rows.extend(value.flattened_item)
+            accumulated_rows.extend(self.active_bundle[key].flattened_item)
+        return accumulated_rows
 
-        return DataModel(accumulated_rows, columns=self.item_schema)
+    def convert_active_bundle_to_dataframe(self):
+        return DataModel(self._collect_active_bundle_rows(), columns=self.item_schema)
+
+    def _export_active_bundle_direct(self, bundle_path):
+        return DataModel.save_rows_direct(
+            self._collect_active_bundle_rows(),
+            bundle_path,
+            columns=self.item_schema,
+        )
 
     def get_bundle_path(self, bundle_id):
         return f"{self.bundle_path_summary}.bundle{bundle_id}"
 
     def new_bundle_id(self):
         result = self.bundle_count
-        self.bundle_count += 1
+        self.bundle_count += self._bundle_id_step
         return result
+
+    def begin_worker_shard(self, worker_idx, num_workers):
+        self.active_bundle = {}
+        self.active_bundle_length = 0
+        self.active_bundle_bytes = 0
+        self.active_item_bytes = {}
+        self.cache_on_save = False
+        self.cache_on_export = False
+        self.bundle_count = self.bundle_count + worker_idx
+        self._bundle_id_step = num_workers
+        self._shard_written_bundles = {}
+
+    def finish_worker_shard(self):
+        self.export()
+        written = self._shard_written_bundles or {}
+        next_bundle_id = self.bundle_count
+        self._shard_written_bundles = None
+        self._bundle_id_step = 1
+        return (written, next_bundle_id)
+
+    def merge_worker_shard(self, written, next_bundle_id):
+        if written:
+            for item_id, bundle_id in written.items():
+                self.item_id_to_bundle_id[item_id] = bundle_id
+                self.item_cache.remove(item_id)
+                if self.decoded_cache is not None:
+                    self.decoded_cache.remove(item_id)
+            if next_bundle_id > self.bundle_count:
+                self.bundle_count = next_bundle_id
+            self._indexing_dirty = True
     
     def contain(self, _id):
         return _id in self.item_id_to_bundle_id
@@ -171,10 +212,14 @@ class GeneralLoader:
     
     supports_active_unflatten = False
 
-    def get_item_by_id(self, _id):
+    def _copy_decoded_item(self, item):
+        return item.copy()
+
+    def get_item_by_id(self, _id, copy_on_hit=None):
+        should_copy = self.copy_on_hit if copy_on_hit is None else copy_on_hit
         if self.decoded_cache is not None and self.decoded_cache.contain(_id):
             cached = self.decoded_cache.get(_id)
-            return cached.copy() if (self.copy_on_hit and cached is not None) else cached
+            return self._copy_decoded_item(cached) if (should_copy and cached is not None) else cached
 
         if (
             self.supports_active_unflatten
@@ -188,7 +233,7 @@ class GeneralLoader:
                     self.decoded_max_size is None or result is None or len(result) <= self.decoded_max_size
                 ):
                     self.decoded_cache.put(_id, result)
-                return result.copy() if (self.copy_on_hit and result is not None) else result
+                return self._copy_decoded_item(result) if (should_copy and result is not None) else result
 
         item_df = self.get_raw_item_by_id(_id)
         if item_df is None:
@@ -204,7 +249,7 @@ class GeneralLoader:
             self.decoded_max_size is None or result is None or len(result) <= self.decoded_max_size
         ):
             self.decoded_cache.put(_id, result)
-        return result.copy() if (self.copy_on_hit and result is not None) else result
+        return self._copy_decoded_item(result) if (should_copy and result is not None) else result
 
     def get_all(self):
         all_results = {}
@@ -245,6 +290,10 @@ class GeneralLoader:
         self.active_bundle[_id] = ActiveItem(flattened_item = flattened_item, data_model = None)
         self.item_id_to_bundle_id[_id] = -1
         self._indexing_dirty = True
+        if self.cache_on_save and self.decoded_cache is not None and (
+            self.decoded_max_size is None or item_content is None or len(item_content) <= self.decoded_max_size
+        ):
+            self.decoded_cache.put(_id, item_content)
         self.active_bundle_length += len(flattened_item)
         if self.max_bytes is not None:
             item_bytes = self.estimate_flattened_bytes(flattened_item)
@@ -260,16 +309,31 @@ class GeneralLoader:
     def export(self):
         if self.active_bundle_length > 0:
             new_bundle_id = self.new_bundle_id()
-            bundle_df = self.convert_active_bundle_to_dataframe()
             bundle_path = f"{self.bundle_path_summary}.bundle{new_bundle_id}"
-            saved = bundle_df.save(bundle_path)
-            if saved is None or not os.path.exists(bundle_path):
+            bundle_df = None
+            if not self.cache_on_export and self._export_active_bundle_direct(bundle_path):
+                saved = True
+            else:
+                bundle_df = self.convert_active_bundle_to_dataframe()
+                saved = bundle_df.save(bundle_path)
+            if not saved or not os.path.exists(bundle_path):
+                util.error(f"Failed to export bundle to {bundle_path}; clearing corrupted active bundle.")
+                for item_id in self.active_bundle:
+                    self.item_id_to_bundle_id.pop(item_id, None)
+                self.active_bundle = {}
+                self.active_bundle_length = 0
+                self.active_bundle_bytes = 0
+                self.active_item_bytes = {}
+                self._indexing_dirty = True
                 return
 
-            if self.cache_on_export:
+            if self.cache_on_export and bundle_df is not None:
                 self.bundle_cache.put(new_bundle_id, bundle_df)
             for item_id in self.active_bundle:
                 self.item_id_to_bundle_id[item_id] = new_bundle_id
+            if self._shard_written_bundles is not None:
+                for item_id in self.active_bundle:
+                    self._shard_written_bundles[item_id] = new_bundle_id
 
             self.active_bundle = {}
             self.active_bundle_length = 0
@@ -338,15 +402,22 @@ class OneToManyMapLoader:
         self._dirty = False
 
     def save(self, one, many):
+        if many is None:
+            return
+        if isinstance(many, (int, float, numpy.integer, numpy.floating)):
+            self.one_to_many[one] = [many]
+            self.many_to_one[many] = one
+            self._dirty = True
+            return
         if len(many) == 0:
             return
 
-        if isinstance(many, set):
+        if isinstance(many, (set, numpy.ndarray)):
             many = list(many)
 
         self.one_to_many[one] = many
 
-        if isinstance(many, (int, float, str)):
+        if isinstance(many, str):
             self.many_to_one[many] = one
         else:
             for each_id in many:
@@ -379,6 +450,10 @@ class OneToManyMapLoader:
         df = DataModel().load(self.path)
         for row in df:
             one, many = row.raw_data()
+            if isinstance(many, numpy.ndarray):
+                many = many.tolist()
+            elif not isinstance(many, (list, tuple, set)):
+                many = [many] if many is not None else []
             self.one_to_many[one] = many
             for item_in_many in many:
                 self.many_to_one[item_in_many] = one
@@ -417,7 +492,7 @@ class MethodLevelAnalysisResultLoader(GeneralLoader):
         for row in df:
             data = row.raw_data()
             key = data[0]
-            if isinstance(key, list):
+            if isinstance(key, (list, numpy.ndarray)):
                 key = tuple(key)
             if isinstance(key, tuple) and len(key) == 3:
                 try:

@@ -21,6 +21,12 @@
   method_list: ["%unit_init"]
 - lang: llvm
   method_list: ["%unit_init"]
+- lang: rust
+  method_list: ["main", "%unit_init"]
+  exclude_paths:
+    - "/tests/"
+    - "/benches/"
+    - "/examples/"
 
 #- lang: java
 #  method_list: ["channelRead0"]
@@ -36,11 +42,22 @@
   exclude_paths:
     # 通用：单元测试文件（json_test.c、memfile_test.c 等）与测试目录
     - "_test.c"
+    - "/test.c"
+    - "/example.c"
     - "/test/"
     - "/tests/"
     - "test/unit"
     # 工具/示例/生成器/平台
     - "doc/examples/"
+    - "/docs/examples/"
+    - "/examples/"
+    - "/example/"
+    - "/CMake/"
+    - "/fuzz/"
+    - "/fuzzer/"
+    - "/benchmarks/"
+    - "/benchmark/"
+    - "/bench/"
     - "libvterm/t/"
     - "/xxd/"
     - "/tee/"
@@ -106,8 +123,23 @@
   method_list: ["main"]
   exclude_paths:
     - "_test.c"
+    - "/test.c"
+    - "/test.cpp"
+    - "/test.cc"
+    - "/example.c"
+    - "/example.cpp"
+    - "/example.cc"
     - "/test/"
     - "/tests/"
+    - "/docs/examples/"
+    - "/examples/"
+    - "/example/"
+    - "/CMake/"
+    - "/fuzz/"
+    - "/fuzzer/"
+    - "/benchmarks/"
+    - "/benchmark/"
+    - "/bench/"
 
 # - lang: python
 #   method_list: ["from_pretrained", "a", "file", "view_image", "worker_api_generate_stream", "invoke", "init_device", "delete_images_from_list",

@@ -32,10 +32,13 @@ def field_read_prototype(data: EventData):
     if field_name == JS_PROTOTYPE.PROTOTYPE:
         for receiver_state_index in receiver_states:
             receiver_state = frame.symbol_state_space[receiver_state_index]
+            if not isinstance(receiver_state, State):
+                continue
             if JS_PROTOTYPE.PROTOTYPE in receiver_state.fields:
                 target_set.update(receiver_state.fields[JS_PROTOTYPE.PROTOTYPE])
 
     else:
+        available_state_defs = None
         for receiver_state_index in receiver_states:
             receiver_state = frame.symbol_state_space[receiver_state_index]
             if not isinstance(receiver_state, State):
@@ -46,26 +49,37 @@ def field_read_prototype(data: EventData):
                 target_set.update(index_set)
 
             elif JS_PROTOTYPE.PROTO in receiver_state.fields:
-                available_state_defs = frame.state_bit_vector_manager.explain(status.in_state_bits)
+                if available_state_defs is None:
+                    available_state_defs = frame.state_bit_vector_manager.explain(status.in_state_bits)
                 proto_index_set = receiver_state.fields[JS_PROTOTYPE.PROTO]
-                newest_proto_index_set = resolver.collect_newest_states_by_state_indexes(frame, stmt_id, proto_index_set, available_state_defs)
-                for each_proto_index in newest_proto_index_set:
-                    proto_state = frame.symbol_state_space[each_proto_index]
-                    if not isinstance(proto_state, State):
-                        continue
-
-                    if proto_state and field_name in proto_state.fields:
-                        target_set.update(proto_state.fields[field_name])
-                        break
-                    else:
-                        if JS_PROTOTYPE.PROTO in proto_state.fields:
-                            proto_index_set = proto_state.fields[JS_PROTOTYPE.PROTO]
-                        else:
+                visited_proto = set()
+                while proto_index_set:
+                    newest_proto_index_set = resolver.collect_newest_states_by_state_indexes(
+                        frame, stmt_id, proto_index_set, available_state_defs
+                    )
+                    next_proto_set = set()
+                    found = False
+                    for each_proto_index in newest_proto_index_set:
+                        if each_proto_index in visited_proto:
+                            continue
+                        visited_proto.add(each_proto_index)
+                        proto_state = frame.symbol_state_space[each_proto_index]
+                        if not isinstance(proto_state, State):
+                            continue
+                        if field_name in proto_state.fields:
+                            target_set.update(proto_state.fields[field_name])
+                            found = True
                             break
+                        elif JS_PROTOTYPE.PROTO in proto_state.fields:
+                            next_proto_set.update(proto_state.fields[JS_PROTOTYPE.PROTO])
+                    if found:
+                        break
+                    proto_index_set = next_proto_set
 
     if target_set:
         for target_index in target_set:
             in_data.defined_states.add(target_index)
+        data.out_data = in_data
         return er.EventHandlerReturnKind.STOP_REQUESTERS
     return er.EventHandlerReturnKind.UNPROCESSED
 
@@ -104,16 +118,20 @@ def new_object_proto(data: EventData):
     type_states = in_data.type_states
     for defined_state_index in defined_states:
         defined_state = frame.symbol_state_space[defined_state_index]
+        if not isinstance(defined_state, State):
+            continue
         for type_state_index in type_states:
             type_state = frame.symbol_state_space[type_state_index]
+            if not isinstance(type_state, State):
+                continue
 
             if type_state.value == defined_state.value:
                 if JS_PROTOTYPE.PROTOTYPE in type_state.fields:
                     prototype = type_state.fields[JS_PROTOTYPE.PROTOTYPE]
-                    if not isinstance(prototype, State):
+                    if not isinstance(prototype, set):
                         continue
 
-                    defined_state.fields = {JS_PROTOTYPE.PROTO: prototype}
+                    defined_state.fields = {JS_PROTOTYPE.PROTO: set(prototype)}
                     app_return = er.config_continue_event_processing(app_return)
     data.out_data = data.in_data
     return app_return

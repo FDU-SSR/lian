@@ -91,6 +91,7 @@ class Parser(common_parser.Parser):
         self.DECLARATION_HANDLER_MAP = {
             "declare"                           : self.empty,
             "define"                            : self.function_definition,
+            "fn_define"                         : self.function_definition,
             "global_global"                     : self.global_global,
             "global_type"                       : self.global_type,
             "struct_type"                       : self.struct_type,
@@ -321,7 +322,7 @@ class Parser(common_parser.Parser):
 
         if raw_type.startswith("%struct."):
             counter = -1
-            while counter > -len(statements):
+            while counter >= -len(statements):
                 stmt = statements[counter]
                 if "field_write" in stmt:
                     if stmt["field_write"]["receiver_object"] == shadow_value:
@@ -444,7 +445,7 @@ class Parser(common_parser.Parser):
         else:
             type_name = f"{shadow_type[:brace_index]}[{shadow_number}]{shadow_type[brace_index:]}"
 
-        if "vscale" in node.children:
+        if any(c.type == "vscale" for c in body.children):
             type_name += "[]"
 
         return type_name
@@ -457,18 +458,14 @@ class Parser(common_parser.Parser):
         data_type = self.find_child_by_type(node, "type")
 
         shadow_name = self.parse(name, statements)
+        prev_len = len(statements)
         shadow_type = self.parse(data_type, statements)
 
-        if len(statements) == 0:
+        if len(statements) > prev_len and statements[-1] and "struct_decl" in statements[-1]:
+            statements[-1]["struct_decl"]["name"] = shadow_name
             return
 
-        last_node = statements[-1]
-        if last_node:
-            if "struct_decl" in last_node:
-                last_node["struct_decl"]["name"] = shadow_name
-                return
-
-            self.append_stmts(statements, node, {"type_alias_decl": {"name": shadow_name, "data_type": shadow_type}})
+        self.append_stmts(statements, node, {"type_alias_decl": {"name": shadow_name, "data_type": shadow_type}})
 
     def type_entry(self, node: Node, statements: list):
         type_node = node.children[0]
@@ -531,7 +528,7 @@ class Parser(common_parser.Parser):
         struct_name = self.struct_value(node, statements)
         if struct_name:
             counter = -1
-            while counter > -len(statements):
+            while counter >= -len(statements):
                 stmt = statements[counter]
                 if "new_object" in stmt:
                     if stmt["new_object"]["target"] == struct_name:
@@ -665,16 +662,15 @@ class Parser(common_parser.Parser):
         switch_body.append({"default_stmt": {"body": [{"goto_stmt": {"name": default}}]}})
 
     def label_stmt(self, node, statements):
-        name = self.read_node_text(node)
+        name = self.read_node_text(node).rstrip(":")
         if not name:
             return
 
         name = name.replace(".", "_")
         if name[0] in ["%", "@"]:
-            name = self.LLVM_PREFIX + name[1:]
-        name = "_" + name
-        if name[-1] == ":":
-            name = name[:-1]
+            name = ("_" + name[1:]) if (len(name) > 1 and name[1].isdigit()) else (self.LLVM_PREFIX + name[1:])
+        else:
+            name = ("_" + name) if name[0].isdigit() else (self.LLVM_PREFIX + name)
 
         if name:
             self.append_stmts(statements, node, {
@@ -697,7 +693,7 @@ class Parser(common_parser.Parser):
         type_and_values = self.find_children_by_type(node, "type_and_value")
         operand1 = self.parse_only_value(type_and_values[0], statements)
         operand2 = self.parse_only_value(type_and_values[1], statements)
-        self.append_stmts(statements, node, {"array_read": {"target": target, "name": operand1, "index": operand2}})
+        self.append_stmts(statements, node, {"array_read": {"target": target, "array": operand1, "index": operand2}})
         return target
 
     def insertelement_stmt(self, node: Node, statements: list):
@@ -744,10 +740,13 @@ class Parser(common_parser.Parser):
         inst_name = self.find_child_by_field(node, "inst_name")
         shadow_name = self.parse(inst_name, statements)
 
-        type_and_value = self.find_child_by_type(node, "type_and_value")
-        operand = self.parse_only_value(type_and_value, statements)
-        value = self.find_child_by_type(node, "value")
-        operand2 = self.parse(value, statements)
+        tvs = self.find_children_by_type(node, "type_and_value")
+        operand = self.parse_only_value(tvs[0], statements) if tvs else ""
+        if len(tvs) > 1:
+            operand2 = self.parse_only_value(tvs[1], statements)
+        else:
+            value = self.find_child_by_type(node, "value")
+            operand2 = self.parse(value, statements) if value else ""
         self.append_stmts(statements, node, {"assign_stmt": {"target": target, "operator": shadow_name, "operand": operand, "operand2": operand2}})
         return target
 
@@ -940,7 +939,7 @@ class Parser(common_parser.Parser):
         data_type = self.find_child_by_type(node, "type")
 
         address = self.parse_only_value(type_and_value, statements)
-        shadow_type = self.read_node_text(node)
+        shadow_type = self.read_node_text(data_type)
 
         self.append_stmts(statements, node, {"mem_read": {"target": target1, "address": address}})
         target2 = self.tmp_variable()
@@ -1072,19 +1071,10 @@ class Parser(common_parser.Parser):
             return
 
         pointer_node = children[0]
-        value_node = children[0]
+        value_node = children[1]
 
         pointer_type, pointer_addr = self.parse_type_and_value(pointer_node, statements)
-        value_type, value_content = self.parse_type_and_value(pointer_node, statements)
-
-        if shadow_opcode == "xchg":
-            self.append_stmts(statements, node, {
-                "mem_write": {
-                    "address": pointer_addr,
-                    "source": value_content
-                }
-            })
-            return
+        value_type, value_content = self.parse_type_and_value(value_node, statements)
 
         pointer_value = self.tmp_variable()
         self.append_stmts(statements, node, {
@@ -1093,6 +1083,16 @@ class Parser(common_parser.Parser):
                 "address": pointer_addr,
             }
         })
+
+        if shadow_opcode == "xchg":
+            self.append_stmts(statements, node, {
+                "mem_write": {
+                    "address": pointer_addr,
+                    "source": value_content
+                }
+            })
+            return pointer_value
+
         target = self.tmp_variable()
 
         if shadow_opcode in ("add", "fadd"):
@@ -1109,7 +1109,7 @@ class Parser(common_parser.Parser):
                 "assign_stmt": {
                     "target": target,
                     "operand": pointer_value,
-                    "operator": "+",
+                    "operator": "-",
                     "operand2": value_content,
                 }
             })
@@ -1124,23 +1124,21 @@ class Parser(common_parser.Parser):
             })
         elif shadow_opcode == "nand":
             tmp_var = self.tmp_variable()
-            self.append_stmts(statements, node, [
-                {
-                    "assign_stmt": {
-                        "target": tmp_var,
-                        "operand": pointer_value,
-                        "operator": "&",
-                        "operand2": value_content,
-                    }
-                },
-                {
-                    "assign_stmt": {
-                        "target": target,
-                        "operator": "~",
-                        "operand2": tmp_var,
-                    }
+            self.append_stmts(statements, node, {
+                "assign_stmt": {
+                    "target": tmp_var,
+                    "operand": pointer_value,
+                    "operator": "&",
+                    "operand2": value_content,
                 }
-            ])
+            })
+            self.append_stmts(statements, node, {
+                "assign_stmt": {
+                    "target": target,
+                    "operator": "~",
+                    "operand": tmp_var,
+                }
+            })
         elif shadow_opcode == "or":
             self.append_stmts(statements, node, {
                 "assign_stmt": {
@@ -1251,7 +1249,7 @@ class Parser(common_parser.Parser):
                             {
                                 "assign_stmt": {
                                     "target": target,
-                                    "operand": value_content,
+                                    "operand": pointer_value,
                                     "operator": "+",
                                     "operand2": 1
                                 }
@@ -1277,7 +1275,7 @@ class Parser(common_parser.Parser):
                     "assign_stmt": {
                         "target": condition_var2,
                         "operand": pointer_value,
-                        "operator": ">=",
+                        "operator": ">",
                         "operand2": value_content
                     }
                 },
@@ -1296,7 +1294,7 @@ class Parser(common_parser.Parser):
                             {
                                 "assign_stmt": {
                                     "target": target,
-                                    "operand": 0
+                                    "operand": value_content
                                 }
                             }
                         ],
@@ -1304,7 +1302,7 @@ class Parser(common_parser.Parser):
                             {
                                 "assign_stmt": {
                                     "target": target,
-                                    "operand": value_content,
+                                    "operand": pointer_value,
                                     "operator": "-",
                                     "operand2": 1
                                 }
@@ -1314,11 +1312,12 @@ class Parser(common_parser.Parser):
                 }
             ])
         self.append_stmts(statements, node, {
-            "mem_write" : {
+            "mem_write": {
                 "address": pointer_addr,
                 "source": target
             }
         })
+        return pointer_value
 
 
     def fence_stmt(self, node: Node, statements: list):
@@ -1430,7 +1429,7 @@ class Parser(common_parser.Parser):
         if shadow_number.isdigit():
             shadow_number = "_" + shadow_number
 
-        self.append_stmts(statements, node, {"array_read": {"target": target, "source": shadow_source, "index": shadow_number}})
+        self.append_stmts(statements, node, {"array_read": {"target": target, "array": shadow_source, "index": shadow_number}})
 
         return target
 

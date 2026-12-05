@@ -1,6 +1,7 @@
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from lian.util import util
+from lian.util.data_model import Row
 
 @dataclass(frozen=True)
 class _BlockFrame:
@@ -92,10 +93,23 @@ class GIRBlockViewer:
         
         index = -1
         block_stack = []
+        last_schema = None
+        stmt_id_pos = -1
+        op_pos = -1
 
         for stmt in unit_gir:
-            stmt_id = stmt.stmt_id
-            op = stmt.operation
+            if type(stmt) is Row:
+                schema = stmt._schema
+                if schema is not last_schema:
+                    last_schema = schema
+                    stmt_id_pos = schema.get("stmt_id", -1)
+                    op_pos = schema.get("operation", -1)
+                raw = stmt._row
+                stmt_id = raw[stmt_id_pos] if stmt_id_pos != -1 else None
+                op = raw[op_pos] if op_pos != -1 else None
+            else:
+                stmt_id = stmt.stmt_id
+                op = stmt.operation
 
             # --------------------------
             # duplicate 检测（允许 block_start/block_end 成对）
@@ -308,7 +322,7 @@ class GIRBlockViewer:
         result = []
 
         for stmt in self:
-            if hasattr(stmt, field):
+            if (field in stmt if type(stmt) is Row else hasattr(stmt, field)):
                 if getattr(stmt, field) == value:
                     result.append(stmt)
 
@@ -321,6 +335,8 @@ class GIRBlockViewer:
 
         不共享索引结构，完全重新扫描构造。
         """
+        if other is None:
+            return self
 
         combined = []
 
@@ -332,10 +348,8 @@ class GIRBlockViewer:
         for i in other._range.iter_indices():
             combined.append(other._stmt_collection[i])
 
-        # 3. 重新扫描构造
-        self.__init__(unit_gir=combined)
-
-        return self
+        # 3. 返回一个新的 GIRBlockViewer
+        return GIRBlockViewer(unit_gir=combined)
 
     def boundary_of_multi_blocks(self, multi_block_ids):
         """

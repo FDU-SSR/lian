@@ -22,6 +22,8 @@ class SummaryResolutionMixin:
         在apply_summary时，若callee的state_summary中，有将要关联的state是anything(external或parameter)，则通过该方法找到concrete_state，并更新set_to_update
         '''
         state = caller_frame.symbol_state_space[state_index]
+        if not isinstance(state, State):
+            return
         state_symbol_id = state.source_symbol_id
         access_path = state.access_path.copy()
         data_type = state.data_type
@@ -34,12 +36,15 @@ class SummaryResolutionMixin:
         if self.loader.is_class_decl(state_symbol_id) or self.loader.is_method_decl(state_symbol_id):
             return
 
-        if data_type == LIAN_INTERNAL.THIS or state_symbol_id == caller_frame.method_def_use_summary.this_symbol_id:
+        if data_type == LIAN_INTERNAL.THIS or (
+            caller_frame.method_def_use_summary is not None
+            and state_symbol_id == caller_frame.method_def_use_summary.this_symbol_id
+        ):
             pass
 
         # 若anything的source是callee参数。
         if self.loader.is_parameter_decl_of_method(state_symbol_id, callee_id):
-            if util.is_empty(set_to_update) or deferred_index_updates is None:
+            if set_to_update is None or deferred_index_updates is None:
                 return
             # 收集初始的arg_indexes
             arg_state_indexes = set()
@@ -94,6 +99,8 @@ class SummaryResolutionMixin:
         deferred_index_updates = None, set_to_update = None, arg_state_indexes = None
         ):
         state = caller_frame.symbol_state_space[state_index]
+        if not isinstance(state, State):
+            return None
         access_path = state.access_path
 
         cached_index = self.ras_result_cache.get(state_index)
@@ -101,60 +108,59 @@ class SummaryResolutionMixin:
             return cached_index
 
         state_identifier = id(access_path)
+        processing = self.resolve_anything_with_same_src_symbol_in_summary_generation.processing_list
         # 循环依赖或没有fields或a.f=a
-        if state_identifier in self.resolve_anything_with_same_src_symbol_in_summary_generation.processing_list\
-            or not state.fields \
-            or len(access_path) == 1:
-            set_to_update.discard(state_index)
-
-            if util.is_available(set_to_update):
-                deferred_index_update = DeferredIndexUpdate(
-                    state_index = state_index, state_symbol_id = parameter_symbol_id, stmt_id = stmt_id,
-                    arg_state_indexes = arg_state_indexes, access_path = access_path, set_to_update = set_to_update
+        if state_identifier in processing or not state.fields or len(access_path) == 1:
+            if set_to_update is not None:
+                set_to_update.discard(state_index)
+                if deferred_index_updates is not None:
+                    deferred_index_update = DeferredIndexUpdate(
+                        state_index = state_index, state_symbol_id = parameter_symbol_id, stmt_id = stmt_id,
+                        arg_state_indexes = arg_state_indexes, access_path = access_path, set_to_update = set_to_update
                     )
-                deferred_index_updates.add(deferred_index_update)
+                    deferred_index_updates.add(deferred_index_update)
             return None
-        self.resolve_anything_with_same_src_symbol_in_summary_generation.processing_list.add(state_identifier)
+        processing.add(state_identifier)
 
         created_state = state.copy(stmt_id)
         change_flag = False
-
-        for field_name, field_indexes in state.fields.items():
-            for field_index in field_indexes:
-                if field_index < 0:
-                    continue
-                field_state = caller_frame.symbol_state_space[field_index]
-                if field_state is None or not isinstance(field_state, State):
-                    continue
-                if field_state.state_type != STATE_TYPE_KIND.ANYTHING: # field_state.g=1
-                    continue
-                elif field_state.source_symbol_id != parameter_symbol_id: # field_state.g=external
-                    self.resolve_anything_in_summary_generation(
-                        field_index, caller_frame, stmt_id, callee_id, deferred_index_updates,
-                        created_state.fields[field_name], parameter_symbol_id
-                    )
-                    change_flag = True
-                else: # v1.g=v2 或 field_state.g=a.*
-                    set_to_update.discard(state_index)
-                    created_state.fields[field_name].discard(field_index)
-                    new_state_index = self.resolve_anything_with_same_src_symbol_in_summary_generation(
-                        field_index, caller_frame, stmt_id, callee_id, parameter_symbol_id,
-                        deferred_index_updates, created_state.fields[field_name], arg_state_indexes
+        try:
+            for field_name, field_indexes in state.fields.items():
+                for field_index in field_indexes:
+                    if field_index < 0:
+                        continue
+                    field_state = caller_frame.symbol_state_space[field_index]
+                    if field_state is None or not isinstance(field_state, State):
+                        continue
+                    if field_state.state_type != STATE_TYPE_KIND.ANYTHING: # field_state.g=1
+                        continue
+                    elif field_state.source_symbol_id != parameter_symbol_id: # field_state.g=external
+                        self.resolve_anything_in_summary_generation(
+                            field_index, caller_frame, stmt_id, callee_id, deferred_index_updates,
+                            created_state.fields[field_name], parameter_symbol_id
                         )
-                    change_flag = True
-                    if new_state_index:
-                        created_state.fields[field_name].add(new_state_index)
+                        change_flag = True
+                    else: # v1.g=v2 或 field_state.g=a.*
+                        if set_to_update is not None:
+                            set_to_update.discard(state_index)
+                        created_state.fields[field_name].discard(field_index)
+                        new_state_index = self.resolve_anything_with_same_src_symbol_in_summary_generation(
+                            field_index, caller_frame, stmt_id, callee_id, parameter_symbol_id,
+                            deferred_index_updates, created_state.fields[field_name], arg_state_indexes
+                        )
+                        change_flag = True
+                        if new_state_index is not None:
+                            created_state.fields[field_name].add(new_state_index)
 
-        if change_flag:
-            created_state.state_type =  STATE_TYPE_KIND.REGULAR
-            return_index = caller_frame.symbol_state_space.add(created_state)
-            self.ras_result_cache[state_index] = return_index
-            self.resolve_anything_with_same_src_symbol_in_summary_generation.processing_list.discard(state_identifier)
-            return return_index
-        else:
+            if change_flag:
+                created_state.state_type = STATE_TYPE_KIND.REGULAR
+                return_index = caller_frame.symbol_state_space.add(created_state)
+                self.ras_result_cache[state_index] = return_index
+                return return_index
             self.ras_result_cache[state_index] = state_index
-            self.resolve_anything_with_same_src_symbol_in_summary_generation.processing_list.discard(state_identifier)
             return state_index
+        finally:
+            processing.discard(state_identifier)
 
     def update_deferred_index(self, old_to_new_index, deferred_index_updates, current_space):
         for deferred_index_update in deferred_index_updates:
@@ -172,41 +178,47 @@ class SummaryResolutionMixin:
                 set_to_update.update(kept)
 
     def are_states_identical(self, state_index1, state_index2, space1: SymbolStateSpace, space2: SymbolStateSpace):
+        visited = set()
+
         def are_child_identical(child_index1, child_index2):
+            pair = (child_index1, child_index2)
+            if pair in visited:
+                return True
+            visited.add(pair)
+
             state1 = space1[child_index1]
             state2 = space2[child_index2]
-            if not(state1 and isinstance(state1, State) and state2 and isinstance(state2, State)):
+            if not (state1 and isinstance(state1, State) and state2 and isinstance(state2, State)):
+                return False
+            if bool(state1.array) != bool(state2.array) or bool(state1.fields) != bool(state2.fields):
                 return False
 
-            is_identical = True
             if state1.array and state2.array:
                 if len(state1.array) != len(state2.array):
                     return False
-                else:
-                    for child_group1, child_group2 in zip(state1.array, state2.array):
-                        if len(child_group1) != len(child_group2):
+                for child_group1, child_group2 in zip(state1.array, state2.array):
+                    if len(child_group1) != len(child_group2):
+                        return False
+                    for child1, child2 in zip(sorted(list(child_group1)), sorted(list(child_group2))):
+                        if not are_child_identical(child1, child2):
                             return False
-                        else:
-                            for child1, child2 in zip(sorted(list(child_group1)), sorted(list(child_group2))):
-                                is_identical &= are_child_identical(child1, child2)
-                                if not is_identical:
-                                    return False
+                return True
 
-            elif state1.fields and state2.fields:
+            if state1.fields and state2.fields:
                 if len(state1.fields) != len(state2.fields):
                     return False
-                else:
-                    for child_key1, child_key2 in zip(sorted(state1.fields), sorted(state2.fields)):
-                        child_group1 = sorted(list(state1.fields[child_key1]))
-                        child_group2 = sorted(list(state2.fields[child_key2]))
-                        if len(child_group1) != len(child_group2):
+                for child_key1, child_key2 in zip(sorted(state1.fields), sorted(state2.fields)):
+                    if child_key1 != child_key2:
+                        return False
+                    child_group1 = sorted(list(state1.fields[child_key1]))
+                    child_group2 = sorted(list(state2.fields[child_key2]))
+                    if len(child_group1) != len(child_group2):
+                        return False
+                    for child1, child2 in zip(child_group1, child_group2):
+                        if not are_child_identical(child1, child2):
                             return False
-                        else:
-                            for child1, child2 in zip(child_group1, child_group2):
-                                is_identical &= are_child_identical(child1, child2)
-                                if not is_identical:
-                                    return False
+                return True
 
-            else:
-                return state1.value == state2.value
+            return state1.value == state2.value
+
         return are_child_identical(state_index1, state_index2)

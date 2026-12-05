@@ -4,9 +4,10 @@ import ast
 import json
 
 import numpy
+import pandas as pd
 
 from lian.config import config
-from lian.config.constants import SYMBOL_OR_STATE
+from lian.config.constants import ACCESS_POINT_KIND, SYMBOL_OR_STATE
 from lian.util import util
 from lian.util.data_model import DataModel
 from lian.common_structs import (
@@ -55,7 +56,7 @@ class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
                 bit_pos = int(row["bit_pos"])
                 bit_pos_to_id[bit_pos] = bit_id
                 id_to_bit_pos[bit_id] = bit_pos
-            manager.counter = counter
+            manager.counter = max(bit_pos_to_id) + 1 if bit_pos_to_id else 1
             manager.id_to_bit_pos = id_to_bit_pos
             manager.bit_pos_to_id = bit_pos_to_id
             return manager
@@ -81,6 +82,11 @@ class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
 
 class StmtStatusLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
+    _DELTA_MIN_BITS = 8
+
+    def _copy_decoded_item(self, item):
+        return {k: v.copy() for k, v in item.items()}
+
     def estimate_flattened_bytes(self, flattened_item) -> int:
         if not flattened_item:
             return 0
@@ -98,21 +104,39 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
         stmt_to_status = {}
         sym_node_cache, state_node_cache = {}, {}
         sym_bits_str_cache, state_bits_str_cache = {}, {}
+        prev_sym_set = set()
+        prev_state_set = set()
 
-        def _parse_def_bits(raw_str, cls, id_key, str_cache, node_cache):
+        def _decode_node(item, cls, id_key, node_cache):
+            if isinstance(item, list):
+                key = (int(item[0]), int(item[1]), int(item[2]))
+            else:
+                key = (int(item["index"]), int(item[id_key]), int(item["stmt_id"]))
+            node = node_cache.get(key)
+            if node is None:
+                node = cls(key[0], key[1], key[2])
+                node_cache[key] = node
+            return node
+
+        def _parse_def_bits(raw_str, prev_set, cls, id_key, str_cache, node_cache):
             if not raw_str or raw_str == "[]":
                 return set()
+            if raw_str == "=":
+                return set(prev_set)
+            if raw_str[0] == "{":
+                delta = json.loads(raw_str)
+                cur = set(prev_set)
+                for item in delta.get("r", ()):
+                    cur.discard(_decode_node(item, cls, id_key, node_cache))
+                for item in delta.get("a", ()):
+                    cur.add(_decode_node(item, cls, id_key, node_cache))
+                return cur
             cached = str_cache.get(raw_str)
             if cached is None:
-                nodes = []
-                for item in json.loads(raw_str):
-                    key = (int(item["index"]), int(item[id_key]), int(item["stmt_id"]))
-                    node = node_cache.get(key)
-                    if node is None:
-                        node = cls(key[0], key[1], key[2])
-                        node_cache[key] = node
-                    nodes.append(node)
-                cached = tuple(nodes)
+                cached = tuple(
+                    _decode_node(item, cls, id_key, node_cache)
+                    for item in json.loads(raw_str)
+                )
                 str_cache[raw_str] = cached
             return set(cached)
 
@@ -145,17 +169,33 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
             out_state_bits,
             field_name,
         ) in _iter_loader_columns(flattened_item, cols):
+            in_sym_bits = _parse_def_bits(
+                in_symbol_bits, prev_sym_set, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache
+            )
+            prev_sym_set = in_sym_bits
+            out_sym_bits = _parse_def_bits(
+                out_symbol_bits, prev_sym_set, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache
+            )
+            prev_sym_set = out_sym_bits
+            in_st_bits = _parse_def_bits(
+                in_state_bits, prev_state_set, StateDefNode, "state_id", state_bits_str_cache, state_node_cache
+            )
+            prev_state_set = in_st_bits
+            out_st_bits = _parse_def_bits(
+                out_state_bits, prev_state_set, StateDefNode, "state_id", state_bits_str_cache, state_node_cache
+            )
+            prev_state_set = out_st_bits
             stmt_to_status[stmt_id] = StmtStatus(
                 stmt_id = int(stmt_id),
                 defined_symbol = int(defined_symbol),
                 used_symbols = _parse_int_list(used_symbols),
                 implicitly_defined_symbols = _parse_int_list(implicitly_defined_symbols),
                 implicitly_used_symbols = _parse_int_list(implicitly_used_symbols),
-                in_symbol_bits = _parse_def_bits(in_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
-                out_symbol_bits = _parse_def_bits(out_symbol_bits, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache),
+                in_symbol_bits = in_sym_bits,
+                out_symbol_bits = out_sym_bits,
                 defined_states = set() if (not defined_states or defined_states == "[]") else set(json.loads(defined_states)),
-                in_state_bits = _parse_def_bits(in_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
-                out_state_bits = _parse_def_bits(out_state_bits, StateDefNode, "state_id", state_bits_str_cache, state_node_cache),
+                in_state_bits = in_st_bits,
+                out_state_bits = out_st_bits,
                 field_name = field_name,
             )
         return stmt_to_status
@@ -166,6 +206,8 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
         # Hold references to cached bit sets for the duration of the loop so
         # Python cannot recycle id(bit_set) while iterating.
         kept_sets = []
+        prev_sym_set = set()
+        prev_state_set = set()
 
         def _dump_int_seq(seq):
             if not seq:
@@ -178,30 +220,54 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
                     return json.dumps(list(seq) if isinstance(seq, set) else seq)
             return "[" + ", ".join(parts) + "]"
 
-        def _dump_def_bits(bit_set, cls, id_key, node_cache, bits_cache):
+        def _fmt_node(b, cls, id_key, node_cache):
+            s = node_cache.get(b)
+            if s is None:
+                if isinstance(b, cls):
+                    s = f"[{int(b.index)},{int(getattr(b, id_key))},{int(b.stmt_id)}]"
+                else:
+                    s = json.dumps(b.to_simple_dict())
+                node_cache[b] = s
+            return s
+
+        def _dump_def_bits(bit_set, prev_set, cls, id_key, node_cache, bits_cache):
             if not bit_set:
-                return "[]"
+                return "[]", ()
+            n = len(bit_set)
+            if n >= self._DELTA_MIN_BITS and prev_set:
+                if bit_set is prev_set or (n == len(prev_set) and bit_set == prev_set):
+                    return "=", prev_set
+                added = bit_set - prev_set
+                removed = prev_set - bit_set
+                if len(added) + len(removed) < n:
+                    parts = []
+                    if added:
+                        parts.append('"a":[' + ",".join(_fmt_node(b, cls, id_key, node_cache) for b in added) + "]")
+                    if removed:
+                        parts.append('"r":[' + ",".join(_fmt_node(b, cls, id_key, node_cache) for b in removed) + "]")
+                    return "{" + ",".join(parts) + "}", bit_set
             sid = id(bit_set)
             cached = bits_cache.get(sid)
-            if cached is not None:
-                return cached
-            parts = []
-            for b in bit_set:
-                s = node_cache.get(b)
-                if s is None:
-                    if isinstance(b, cls):
-                        s = f'{{"index": {int(b.index)}, "{id_key}": {int(getattr(b, id_key))}, "stmt_id": {int(b.stmt_id)}}}'
-                    else:
-                        s = json.dumps(b.to_simple_dict())
-                    node_cache[b] = s
-                parts.append(s)
-            res = "[" + ", ".join(parts) + "]"
-            kept_sets.append(bit_set)
-            bits_cache[sid] = res
-            return res
+            if cached is None:
+                cached = "[" + ",".join(_fmt_node(b, cls, id_key, node_cache) for b in bit_set) + "]"
+                kept_sets.append(bit_set)
+                bits_cache[sid] = cached
+            return cached, bit_set
 
         all_status = []
         for _, status in stmt_to_status.items():
+            in_sym_s, prev_sym_set = _dump_def_bits(
+                status.in_symbol_bits, prev_sym_set, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache
+            )
+            out_sym_s, prev_sym_set = _dump_def_bits(
+                status.out_symbol_bits, prev_sym_set, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache
+            )
+            in_st_s, prev_state_set = _dump_def_bits(
+                status.in_state_bits, prev_state_set, StateDefNode, "state_id", state_node_str, state_bits_cache
+            )
+            out_st_s, prev_state_set = _dump_def_bits(
+                status.out_state_bits, prev_state_set, StateDefNode, "state_id", state_node_str, state_bits_cache
+            )
             all_status.append({
                 "method_id"                 : method_id,
                 "stmt_id"                   : status.stmt_id,
@@ -209,11 +275,11 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
                 "used_symbols"              : _dump_int_seq(status.used_symbols),
                 "implicitly_defined_symbols": _dump_int_seq(status.implicitly_defined_symbols),
                 "implicitly_used_symbols"   : _dump_int_seq(status.implicitly_used_symbols),
-                "in_symbol_bits"            : _dump_def_bits(status.in_symbol_bits, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache),
-                "out_symbol_bits"           : _dump_def_bits(status.out_symbol_bits, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache),
+                "in_symbol_bits"            : in_sym_s,
+                "out_symbol_bits"           : out_sym_s,
                 "defined_states"            : _dump_int_seq(status.defined_states),
-                "in_state_bits"             : _dump_def_bits(status.in_state_bits, StateDefNode, "state_id", state_node_str, state_bits_cache),
-                "out_state_bits"            : _dump_def_bits(status.out_state_bits, StateDefNode, "state_id", state_node_str, state_bits_cache),
+                "in_state_bits"             : in_st_s,
+                "out_state_bits"            : out_st_s,
                 "field"                     : status.field_name,
             })
         return all_status
@@ -228,6 +294,8 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             "stmt_id",
             "symbol_id",
             "source_unit_id",
+            "source_symbol_id",
+            "source_state_id",
             "name",
             "default_data_type",
             "states",
@@ -246,6 +314,8 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             stmt_id,
             symbol_id,
             source_unit_id,
+            source_symbol_id,
+            source_state_id,
             name,
             default_data_type,
             states,
@@ -275,9 +345,9 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                 else:
                     access_path = [
                         AccessPoint(
-                            kind = access_path_point['kind'],
+                            kind = int(access_path_point['kind']),
                             key = access_path_point['key'],
-                            state_id = access_path_point['state_id']
+                            state_id = int(access_path_point['state_id'])
                         )
                         for access_path_point in json.loads(raw_ap)
                     ]
@@ -299,6 +369,8 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                     array = array,
                     tangping_flag = tangping_flag,
                     tangping_elements = tangping_elements,
+                    source_symbol_id = int(source_symbol_id) if not util.isna(source_symbol_id) else -1,
+                    source_state_id = int(source_state_id) if not util.isna(source_state_id) else -1,
                     access_path = access_path,
                     symbol_or_state = symbol_or_state
                 )
@@ -309,25 +381,130 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
     def flatten_item_when_saving(self, _id, symbol_state_space: SymbolStateSpace):
         return symbol_state_space.to_dict(_id)
 
+    def _build_active_bundle_columns(self, missing=numpy.nan):
+        if self.active_bundle_length == 0:
+            return None
+        c_index = []
+        c_sos = []
+        c_stmt_id = []
+        c_state_id = []
+        c_name = []
+        c_default_dt = []
+        c_states = []
+        c_dt = []
+        c_val = []
+        c_fields = []
+        c_array = []
+        c_method_id = []
+        c_src_unit = []
+        c_sym_id = []
+        c_state_type = []
+        c_tp_flag = []
+        c_tp_elems = []
+        c_src_sym = []
+        c_src_state = []
+        c_ap = []
+        SYM = SYMBOL_OR_STATE.SYMBOL
+        ST = SYMBOL_OR_STATE.STATE
+        EXT_ST = SYMBOL_OR_STATE.EXTERNAL_KEY_STATE
+        for key in sorted(self.active_bundle.keys()):
+            for row in self.active_bundle[key].flattened_item:
+                sos = row.get("symbol_or_state")
+                if sos == SYM:
+                    c_src_unit.append(row["source_unit_id"])
+                    c_sym_id.append(row["symbol_id"])
+                    c_state_type.append(missing)
+                    c_tp_flag.append(missing)
+                    c_tp_elems.append(missing)
+                    c_src_sym.append(missing)
+                    c_src_state.append(missing)
+                    c_ap.append(missing)
+                elif sos == ST or sos == EXT_ST:
+                    c_src_unit.append(missing)
+                    c_sym_id.append(missing)
+                    c_state_type.append(row["state_type"])
+                    c_tp_flag.append(row["tangping_flag"])
+                    c_tp_elems.append(row["tangping_elements"])
+                    c_src_sym.append(row["source_symbol_id"])
+                    c_src_state.append(row["source_state_id"])
+                    c_ap.append(row["access_path"])
+                else:
+                    return None
+                c_index.append(row["index"])
+                c_sos.append(sos)
+                c_stmt_id.append(row["stmt_id"])
+                c_state_id.append(row["state_id"])
+                c_name.append(row["name"])
+                c_default_dt.append(row["default_data_type"])
+                c_states.append(row["states"])
+                c_dt.append(row["data_type"])
+                c_val.append(row["value"])
+                c_fields.append(row["fields"])
+                c_array.append(row["array"])
+                c_method_id.append(row["method_id"])
+        return {
+            "index": c_index,
+            "symbol_or_state": c_sos,
+            "stmt_id": c_stmt_id,
+            "source_unit_id": c_src_unit,
+            "symbol_id": c_sym_id,
+            "name": c_name,
+            "default_data_type": c_default_dt,
+            "states": c_states,
+            "state_id": c_state_id,
+            "data_type": c_dt,
+            "value": c_val,
+            "fields": c_fields,
+            "array": c_array,
+            "method_id": c_method_id,
+            "state_type": c_state_type,
+            "tangping_flag": c_tp_flag,
+            "tangping_elements": c_tp_elems,
+            "source_symbol_id": c_src_sym,
+            "source_state_id": c_src_state,
+            "access_path": c_ap,
+        }
+
+    def convert_active_bundle_to_dataframe(self):
+        if self.active_bundle_length == 0:
+            return DataModel([], columns=self.item_schema)
+        cols_map = self._build_active_bundle_columns(missing=numpy.nan)
+        if cols_map is None:
+            return super().convert_active_bundle_to_dataframe()
+        return DataModel(pd.DataFrame(cols_map))
+
+    def _export_active_bundle_direct(self, bundle_path):
+        cols_map = self._build_active_bundle_columns(missing=None)
+        if cols_map is None:
+            return super()._export_active_bundle_direct(bundle_path)
+        return DataModel.save_columns_direct(cols_map, bundle_path)
+
     def estimate_flattened_bytes(self, flattened_item) -> int:
         if not flattened_item:
             return 0
-        total = 0
+        total = len(flattened_item) * 256
+        SYM = SYMBOL_OR_STATE.SYMBOL
         for row in flattened_item:
-            total += 256
-            if isinstance(row, dict):
-                for col in ("fields", "array", "tangping_elements", "access_path", "value"):
-                    val = row.get(col)
-                    if isinstance(val, str):
-                        total += len(val)
-                states = row.get("states")
+            if row.get("symbol_or_state") == SYM:
+                states = row["states"]
                 if states:
                     total += len(states) * 8
+            else:
+                total += (
+                    len(row["fields"])
+                    + len(row["array"])
+                    + len(row["tangping_elements"])
+                    + len(row["access_path"])
+                    + len(row["value"])
+                )
         return total
 
 
 class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
+
+    def _copy_decoded_item(self, item):
+        return {k: set(v) for k, v in item.items()}
 
     # @profile
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
@@ -364,14 +541,10 @@ class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
     def flatten_item_when_saving(self, method_id, defined_symbols):
         all_defined = []
         for symbol_id, defined_set in defined_symbols.items():
-            defined = []
-            for each_defined in defined_set:
-                if isinstance(each_defined, SymbolDefNode):
-                    defined.append((each_defined.index, each_defined.stmt_id))
-
-                else:
-                    defined.append(each_defined)
-
+            defined = [
+                (d.index, d.stmt_id) if type(d) is SymbolDefNode else d
+                for d in defined_set
+            ]
             all_defined.append({
                 "method_id": method_id,
                 "symbol_id": symbol_id,
@@ -382,6 +555,9 @@ class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
 
 class MethodStateToDefinedLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
+
+    def _copy_decoded_item(self, item):
+        return {k: set(v) for k, v in item.items()}
 
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
         defined_states = {}
@@ -419,7 +595,7 @@ class MethodStateToDefinedLoader(MethodLevelAnalysisResultLoader):
             if util.is_empty(defined_vals):
                 continue
             for each_defined in defined_vals:
-                if isinstance(each_defined, (list, tuple)) and len(each_defined) >= 2:
+                if isinstance(each_defined, (list, tuple, numpy.ndarray)) and len(each_defined) >= 2:
                     defined_states[state_id].add(
                         StateDefNode(
                             index=int(each_defined[0]),
@@ -430,31 +606,31 @@ class MethodStateToDefinedLoader(MethodLevelAnalysisResultLoader):
         return defined_states
 
     def flatten_item_when_saving(self, method_id, defined_states):
-        all_defined = []
         if util.is_empty(defined_states) or not hasattr(defined_states, "items"):
-            return all_defined
-        for state_id, defined_set in defined_states.items():
-            defined = []
-            for each_defined in defined_set:
-                if isinstance(each_defined, StateDefNode):
-                    defined.append((each_defined.index, each_defined.stmt_id))
-
-                else:
-                    defined.append(each_defined)
-
-            all_defined.append({
+            return []
+        return [
+            {
                 "method_id": method_id,
                 "state_id": state_id,
-                "defined": defined
-            })
-        return all_defined
+                "defined": [
+                    (d.index, d.stmt_id) if type(d) is StateDefNode else d
+                    for d in defined_set
+                ],
+            }
+            for state_id, defined_set in defined_states.items()
+        ]
 
 
 class MethodSymbolToUsedLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+
+    def _copy_decoded_item(self, item):
+        return {k: set(v) for k, v in item.items()}
+
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
         stmt_to_use = {}
-        for row in flattened_item:
-            stmt_to_use[row.symbol_id] = set(row.used)
+        for symbol_id, used in _iter_loader_columns(flattened_item, ("symbol_id", "used")):
+            stmt_to_use[symbol_id] = set(used)
         return stmt_to_use
 
     def flatten_item_when_saving(self, method_id, used_symbols):
@@ -491,10 +667,16 @@ class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
             point = json.loads(raw_str)
         except (json.JSONDecodeError, ValueError, TypeError):
             point = ast.literal_eval(raw_str)
+        kind = int(point["kind"])
+        key = point["key"]
+        if kind == ACCESS_POINT_KIND.ARRAY_INDEX and isinstance(key, str):
+            int_key = util.str_to_int(key)
+            if int_key is not None:
+                key = int_key
         return AccessPoint(
-            kind=point["kind"],
-            key=point["key"],
-            state_id=point["state_id"],
+            kind=kind,
+            key=key,
+            state_id=int(point["state_id"]),
         )
 
     def save(self, _id, item_content):
@@ -668,7 +850,7 @@ class MethodDefUseSummaryLoader:
         return summary.copy()
     
     def get(self, method_id):
-        return self.method_summary_records[method_id].get(method_id)
+        return self.method_summary_records.get(method_id)
 
     def save(self, method_id, basic_method_summary: MethodDefUseSummary):
         self.method_summary_records[method_id] = basic_method_summary
@@ -744,24 +926,35 @@ class MethodSummaryLoader:
         # read file and convert to self.all_method_def_use
         df = DataModel().load(self.path)
         for row in df:
+            dyn_calls = set(row.dynamic_call_stmts) if util.is_available(row.dynamic_call_stmts) else set()
+            used_ext = getattr(row, "used_external_symbols", None)
+            if used_ext is None:
+                used_ext = getattr(row, "used_external_symbol_ids", None)
+            ext_to_state = {
+                int(item[0]): int(item[1])
+                for item in (getattr(row, "external_symbol_to_state", None) or ())
+                if len(item) >= 2
+            }
             if row.caller_id:
+                call_site = CallSite(row.caller_id, row.call_stmt_id, row.method_id)
                 method_instance = MethodSummaryInstance(
-                    key = CallSite(row.caller_id, row.call_stmt_id, row.method_id),
+                    key = call_site,
                     parameter_symbols = {},
                     defined_external_symbols = {},
                     used_external_symbols = {},
                     return_symbols = {},
                     key_dynamic_content = {},
-                    dynamic_call_stmts = row.dynamic_call_stmts,
-                    this_symbols = {}
+                    dynamic_call_stmts = dyn_calls,
+                    this_symbols = {},
+                    external_symbol_to_state = ext_to_state,
                 )
                 method_instance.parameter_symbols = self.convert_list_to_dict(row.parameter_symbols, method_instance)
                 method_instance.defined_external_symbols = self.convert_list_to_dict(row.defined_external_symbols, method_instance)
-                method_instance.used_external_symbols = self.convert_list_to_dict(row.used_external_symbol_ids, method_instance)
+                method_instance.used_external_symbols = self.convert_list_to_dict(used_ext, method_instance)
                 method_instance.return_symbols = self.convert_list_to_dict(row.return_symbols, method_instance)
                 method_instance.key_dynamic_content = self.convert_list_to_dict(row.key_dynamic_content, method_instance)
                 method_instance.this_symbols = self.convert_list_to_dict(row.this_symbols, method_instance)
-                self.method_summary_records[(row.caller_id, row.call_stmt_id, row.method_id)] = method_instance
+                self.method_summary_records[call_site.hash()] = method_instance
             else:
                 method_summary = MethodSummaryTemplate(
                     key = row.method_id,
@@ -770,12 +963,13 @@ class MethodSummaryLoader:
                     used_external_symbols = {},
                     return_symbols = {},
                     key_dynamic_content = {},
-                    dynamic_call_stmts = row.dynamic_call_stmts,
-                    this_symbols = {}
+                    dynamic_call_stmts = dyn_calls,
+                    this_symbols = {},
+                    external_symbol_to_state = ext_to_state,
                 )
                 method_summary.parameter_symbols = self.convert_list_to_dict(row.parameter_symbols, method_summary)
                 method_summary.defined_external_symbols = self.convert_list_to_dict(row.defined_external_symbols, method_summary)
-                method_summary.used_external_symbols = self.convert_list_to_dict(row.used_external_symbol_ids, method_summary)
+                method_summary.used_external_symbols = self.convert_list_to_dict(used_ext, method_summary)
                 method_summary.return_symbols = self.convert_list_to_dict(row.return_symbols, method_summary)
                 method_summary.key_dynamic_content = self.convert_list_to_dict(row.key_dynamic_content, method_summary)
                 method_summary.this_symbols = self.convert_list_to_dict(row.this_symbols, method_summary)

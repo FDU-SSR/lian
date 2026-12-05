@@ -86,6 +86,7 @@ from lian.common_structs.summary import (
 
 from lian.common_structs.sfg import (
     StateFlowGraph,
+    NullStateFlowGraph,
     SFGNode,
     SFGEdge,
 )

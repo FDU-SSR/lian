@@ -113,14 +113,16 @@ class Parser(common_parser.Parser):
         if replacement:
             for r in replacement:
                 (expr, value) = r
-                ret = ret.replace(self.read_node_text(expr), value)
+                ret = ret.replace(self.read_node_text(expr), "" if value is None else str(value))
 
         ret = self.handle_hex_string(ret)
 
         return self.escape_string(ret)
 
     def string_interpolation(self, node, statements, replacement):
-        expr = node.named_children[0]
+        expr = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if expr is None:
+            return ""
         shadow_expr = self.parse(expr, statements)
         replacement.append((expr, shadow_expr))
         return shadow_expr
@@ -134,7 +136,7 @@ class Parser(common_parser.Parser):
         value = self.read_node_text(node)
         try:
             value = float.fromhex(value)
-        except:
+        except ValueError:
             pass
         return str(value)
 
@@ -143,8 +145,7 @@ class Parser(common_parser.Parser):
         return self.CONSTANTS_MAP.get(content, content)
 
     def character_literal(self, node, statements, replacement):
-        value = self.read_node_text(node)
-        return "'%s'" % value
+        return self.read_node_text(node)
 
     def this_literal(self, node, statements, replacement):
         return self.global_this()
@@ -194,46 +195,44 @@ class Parser(common_parser.Parser):
             type_parameters = self.read_node_text(child)
             gir_node["type_parameters"] = type_parameters[1:-1]
 
-        if (gir_node["attrs"][0] == "record"):
+        if gir_node["attrs"] and gir_node["attrs"][0] == "record":
             init = []
             gir_node["parameters"] = []
             child = self.find_child_by_field(node, "parameters")
             if child and child.named_child_count > 0:
-                # need to deal with parameters
                 for p in child.named_children:
+                    if self.is_comment(p):
+                        continue
+                    prev_len = len(init)
                     self.parse(p, init)
-                    if len(init) > 0:
+                    if len(init) > prev_len:
                         parameter = init[-1]
-                        gir_node["fields"].append({
-                            "variable_decl": {
-                                "attrs": ["private", "final"],
-                                "data_type": parameter["parameter_decl"]["data_type"],
-                                "name": parameter["parameter_decl"]["name"]}})
-                        gir_node["parameters"].append(parameter)
+                        if "parameter_decl" in parameter:
+                            gir_node["fields"].append({
+                                "variable_decl": {
+                                    "attrs": ["private", "final"],
+                                    "data_type": parameter["parameter_decl"]["data_type"],
+                                    "name": parameter["parameter_decl"]["name"]}})
+                            gir_node["parameters"].append(parameter)
 
         child = self.find_child_by_field(node, "superclass")
         if child:
-            superclass = self.read_node_text(child)
-            parent_class = superclass.replace("extends", "").split()[0]
-            gir_node["supers"].append(parent_class)
+            sup_node = next((c for c in child.named_children if not self.is_comment(c)), None)
+            if sup_node:
+                gir_node["supers"].append(self.read_node_text(sup_node))
 
-        for name in ["interfaces", "permits"]:
+        for name in ["interfaces", "permits", "extends_interfaces"]:
             child = self.find_child_by_field(node, name)
             if not child:
                 continue
-
-            for c in child.named_children[0].named_children:
-                class_name = self.read_node_text(c)
-                gir_node["supers"].append(class_name)
-
-        for name in ["extends_interfaces"]:
-            child = self.find_child_by_type(node, name)
-            if not child:
-                continue
-
-            for c in child.named_children[0].named_children:
-                name = self.read_node_text(c)
-                gir_node["supers"].append(name)
+            type_list = self.find_child_by_type(child, "type_list")
+            if type_list is None:
+                type_list = next((c for c in child.named_children if not self.is_comment(c)), None)
+            if type_list:
+                for c in type_list.named_children:
+                    if self.is_comment(c):
+                        continue
+                    gir_node["supers"].append(self.read_node_text(c))
 
         child = self.find_child_by_field(node, "body")
         self.class_body(child, gir_node)
@@ -277,6 +276,11 @@ class Parser(common_parser.Parser):
                     else:
                         target_body.append(stmt)
 
+        for child in self.find_children_by_type(node, "static_initializer"):
+            self.parse(child, static_init_class_method_body)
+        for child in self.find_children_by_type(node, "block"):
+            self.parse(child, init_class_method_body)
+
         if init_class_method_body:
             gir_node["methods"].insert(0,
                 {
@@ -291,7 +295,7 @@ class Parser(common_parser.Parser):
             gir_node["methods"].insert(0,
                 {
                     "method_decl":{
-                        "name": "%static_init_class%",
+                        "name": LIAN_INTERNAL.CLASS_STATIC_INIT,
                         "body": static_init_class_method_body
                     }
                 }
@@ -402,35 +406,41 @@ class Parser(common_parser.Parser):
         })
 
     def package_declaration(self, node, statements):
-        name = self.read_node_text(node.named_children[0])
-        if name:
-            self.append_stmts(statements, node, {"package_stmt": {"name": name}})
+        pkg_node = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if pkg_node:
+            name = self.read_node_text(pkg_node)
+            if name:
+                self.append_stmts(statements, node, {"package_stmt": {"name": name}})
 
     def import_declaration(self, node, statements):
-        name = self.read_node_text(node).split()[-1][:-1]
-        if not name:
+        has_asterisk = any(c.type == "asterisk" for c in node.children)
+        path_node = next((c for c in node.named_children if c.type in ("identifier", "scoped_identifier")), None)
+        if not path_node:
             return
-
+        name = self.read_node_text(path_node)
+        if has_asterisk:
+            self.append_stmts(statements, node, {"from_import_stmt": {"source": name, "name": "*"}})
+            return
         if "." not in name:
             self.append_stmts(statements, node, {"import_stmt": {"name": name}})
             return
-
         import_path = name.split(".")
-        if len(import_path) > 1:
-            prefix = ".".join(import_path[:-1])
-            self.append_stmts(statements, node, {"from_import_stmt": {"source": prefix, "name": import_path[-1]}})
+        prefix = ".".join(import_path[:-1])
+        self.append_stmts(statements, node, {"from_import_stmt": {"source": prefix, "name": import_path[-1]}})
 
     def parse_field(self, node, statements):
         myobject = self.find_child_by_field(node, "object")
-        shadow_object = self.parse(myobject, statements)
-
-        # to deal with super
-        remaining_content = self.read_node_text(node).replace(self.read_node_text(myobject) + ".", "").split(".")[:-1]
-        if remaining_content:
-            for child in remaining_content:
+        has_super = any(c.type == "super" for c in node.children)
+        if myobject:
+            shadow_object = self.parse(myobject, statements)
+            if has_super:
                 tmp_var = self.tmp_variable()
-                self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": child}})
+                self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": self.global_super()}})
                 shadow_object = tmp_var
+        elif has_super:
+            shadow_object = self.global_super()
+        else:
+            shadow_object = ""
 
         field = self.find_child_by_field(node, "field")
         shadow_field = self.read_node_text(field)
@@ -509,6 +519,7 @@ class Parser(common_parser.Parser):
         node_list = [root]
         nodes_to_be_computed = deque()
         binary_expr_value_map = {}
+        fold_stmts = []
 
         if not root:
             return
@@ -543,8 +554,8 @@ class Parser(common_parser.Parser):
 
             if self.is_constant_literal(left) and self.is_constant_literal(right):
                 shadow_operator = self.read_node_text(operator)
-                shadow_left = self.parse(left, statements)
-                shadow_right = self.parse(right, statements)
+                shadow_left = self.parse(left, fold_stmts)
+                shadow_right = self.parse(right, fold_stmts)
                 content = str(shadow_left) + str(shadow_operator) + str(shadow_right)
                 value = self.try_eval(content)
                 if value is None:
@@ -562,7 +573,10 @@ class Parser(common_parser.Parser):
         while len(nodes_to_be_computed) > 0:
             node = nodes_to_be_computed.popleft()
             if node == root:
-                return binary_expr_value_map[root.id]
+                res = binary_expr_value_map[root.id]
+                if res is not None:
+                    statements.extend(fold_stmts)
+                return res
 
             parent = node.parent
             if not parent or parent.type != "binary_expression":
@@ -587,21 +601,21 @@ class Parser(common_parser.Parser):
             if left.id in binary_expr_value_map:
                 shadow_left = binary_expr_value_map.get(left.id)
             elif self.is_constant_literal(left):
-                shadow_left = self.parse(left, statements)
+                shadow_left = self.parse(left, fold_stmts)
             else:
                 return
 
             if right.id in binary_expr_value_map:
                 shadow_right = binary_expr_value_map.get(right.id)
             elif self.is_constant_literal(right):
-                shadow_right = self.parse(right, statements)
+                shadow_right = self.parse(right, fold_stmts)
             else:
                 return
 
             eval_content = ""
             try:
                 eval_content = str(shadow_left) + str(shadow_operator) + str(shadow_right)
-            except:
+            except Exception:
                 return
             value = self.try_eval(eval_content)
             if value is None:
@@ -612,11 +626,15 @@ class Parser(common_parser.Parser):
 
             if isinstance(value, str):
                 if len(value) > config.STRING_MAX_LEN:
+                    statements.extend(fold_stmts)
                     return value[:config.STRING_MAX_LEN] + '..."'
 
             binary_expr_value_map[parent.id] = value
 
-        return binary_expr_value_map.get(root.id)
+        res = binary_expr_value_map.get(root.id)
+        if res is not None:
+            statements.extend(fold_stmts)
+        return res
 
     def binary_expression(self, node, statements):
         evaluated_value = self.evaluate_literal_binary_expression(node, statements)
@@ -692,9 +710,9 @@ class Parser(common_parser.Parser):
         body.append({"assign_stmt": {"target": tmp_var, "operand": expr1}})
 
         expr2 = self.parse(alternative, elsebody)
-        body.append({"assign_stmt": {"target": tmp_var, "operand": expr2}})
+        elsebody.append({"assign_stmt": {"target": tmp_var, "operand": expr2}})
 
-        self.append_stmts(statements, node, {"if": {"condition": condition, "body": body, "elsebody": elsebody}})
+        self.append_stmts(statements, node, {"if_stmt": {"condition": condition, "then_body": body, "else_body": elsebody}})
         return tmp_var
 
     def update_expression(self, node, statements):
@@ -710,7 +728,9 @@ class Parser(common_parser.Parser):
 
         tmp_var = self.tmp_variable()
 
-        expression = node.named_children[0]
+        expression = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if expression is None:
+            return ""
         if expression.type == "field_access":
             shadow_object, field = self.parse_field(expression, statements)
 
@@ -763,30 +783,33 @@ class Parser(common_parser.Parser):
         parameters = []
         tmp_body = []
         child = self.find_child_by_field(node, "parameters")
-        if child.named_child_count == 0:
-            parameters.append({"parameter_decl": {"name": self.read_node_text(child)}})
-        else:
-            for p in child.named_children:
-                if self.is_comment(p):
-                    continue
-
-                self.parse(p, tmp_body)
-                if len(tmp_body) > 0:
-                    parameters.append(tmp_body.pop())
+        if child:
+            if child.type == "identifier":
+                parameters.append({"parameter_decl": {"name": self.read_node_text(child)}})
+            elif child.type == "inferred_parameters":
+                for p in child.named_children:
+                    if self.is_comment(p):
+                        continue
+                    parameters.append({"parameter_decl": {"name": self.read_node_text(p)}})
+            else:
+                for p in child.named_children:
+                    if self.is_comment(p):
+                        continue
+                    self.parse(p, tmp_body)
+                    if len(tmp_body) > 0:
+                        parameters.append(tmp_body.pop())
 
         new_body = []
         body = self.find_child_by_field(node, "body")
-        if self.is_expression(body):
-            shadow_expr = self.parse(body, new_body)
-            new_body.append({"return_stmt": {"name": shadow_expr}})
-        else:
-            for stmt in body.named_children:
-                if self.is_comment(stmt):
-                    continue
-
-                shadow_expr = self.parse(stmt, new_body)
-                if stmt == body.named_children[-1]:
-                    new_body.append({"return_stmt": {"name": shadow_expr}})
+        if body:
+            if body.type != "block":
+                shadow_expr = self.parse(body, new_body)
+                new_body.append({"return_stmt": {"name": shadow_expr}})
+            else:
+                for stmt in body.named_children:
+                    if self.is_comment(stmt):
+                        continue
+                    self.parse(stmt, new_body)
 
         self.append_stmts(statements, node, {"method_decl": {"name": tmp_func, "parameters": parameters, "body": new_body}})
 
@@ -824,9 +847,6 @@ class Parser(common_parser.Parser):
         shadow_condition = self.parse(condition, statements)
 
         switch_stmt_list = []
-        #self.sync_tmp_variable(statements, switch_stmt_list)
-
-        self.append_stmts(statements, node, {"switch_stmt": {"condition": shadow_condition, "body": switch_stmt_list}})
 
         for child in switch_block.named_children:
             if self.is_comment(child):
@@ -834,15 +854,12 @@ class Parser(common_parser.Parser):
 
             if self.read_node_text(child.children[0]) == "default":
                 new_body = []
-                #self.sync_tmp_variable(statements, new_body)
-                if child.named_child_count <= 1:
+                named_children = [c for c in child.named_children if not self.is_comment(c)]
+                if len(named_children) <= 1:
                     continue
 
                 shadow_return = None
-                for child_index in range(child.named_child_count):
-                    if child_index < 1:
-                        continue
-                    expression_block = child.named_children[child_index]
+                for expression_block in named_children[1:]:
                     shadow_return = self.parse(expression_block, new_body)
 
                 if is_switch_rule:
@@ -850,61 +867,55 @@ class Parser(common_parser.Parser):
 
                 switch_stmt_list.append({"default_stmt": {"body": new_body}})
             else:
-                label = child.named_children[0]
-                for case_condition in label.named_children:
-                    if self.is_comment(case_condition):
-                        continue
-
-                    # case_init = []
-                    ## self.sync_tmp_variable(statements, case_init)
-                    shadow_condition = self.parse(case_condition, statements)
-                    if case_condition != label.named_children[-1]:
-                        # if case_init != []:
-                        #     statements.insert(-1, case_init)
-                        switch_stmt_list.append({"case_stmt": {"condition": shadow_condition}})
+                named_children = [c for c in child.named_children if not self.is_comment(c)]
+                if not named_children:
+                    continue
+                label = named_children[0]
+                case_conds = [c for c in label.named_children if not self.is_comment(c)]
+                for idx_c, case_condition in enumerate(case_conds):
+                    shadow_cond_item = self.parse(case_condition, statements)
+                    if idx_c < len(case_conds) - 1:
+                        switch_stmt_list.append({"case_stmt": {"condition": shadow_cond_item}})
                     else:
-                        if child.named_child_count > 1:
+                        if len(named_children) > 1:
                             new_body = []
-                            #self.sync_tmp_variable(statements, new_body)
-                            for stat in child.named_children[1:]:
+                            for stat in named_children[1:]:
                                 shadow_return = self.parse(stat, new_body)
                                 if is_switch_rule:
                                     new_body.append({"assign_stmt": {"target": switch_ret, "operand": shadow_return}})
                                     new_body.append({"break_stmt": {}})
-                            # if case_init != []:
-                            #     statements.insert(-1, case_init)
-
-                            switch_stmt_list.append({"case_stmt": {"condition": shadow_condition, "body": new_body}})
+                            switch_stmt_list.append({"case_stmt": {"condition": shadow_cond_item, "body": new_body}})
                         else:
-                            # if case_init != []:
-                            #     statements.insert(-1, case_init)
-                            switch_stmt_list.append({"case_stmt": {"condition": shadow_condition}})
+                            switch_stmt_list.append({"case_stmt": {"condition": shadow_cond_item}})
 
+        self.append_stmts(statements, node, {"switch_stmt": {"condition": shadow_condition, "body": switch_stmt_list}})
         return switch_ret
 
     def template_expression(self, node, statements):
         template_processor = self.find_child_by_field(node, "template_processor")
         shadow_template_processor = self.parse(template_processor, statements)
         template_argument = self.find_child_by_field(node, "template_argument")
-        # shadow_template_argument = self.parse(template_argument, statements)
+        if not template_argument:
+            return ""
+        children = [c for c in template_argument.named_children if not self.is_comment(c)]
+        if not children:
+            return ""
         last_assign_result = ""
-        if template_argument.named_child_count >= 2:
-            for index in range(len(template_argument.named_children)):
-                tmp_var = self.tmp_variable()
-                shadow_operand = self.parse(template_argument.named_children[index], statements)
+        if len(children) >= 2:
+            for index, child in enumerate(children):
+                shadow_operand = self.parse(child, statements)
                 if index == 0:
                     last_assign_result = shadow_operand
                     continue
+                tmp_var = self.tmp_variable()
                 self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": last_assign_result, "operand2": shadow_operand}})
                 last_assign_result = tmp_var
-            return tmp_var
-
+            return last_assign_result
         else:
-            for child in template_argument.named_children:
-                tmp_var = self.tmp_variable()
-                shadow_operand = self.parse(child, statements)
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_operand}})
-                return tmp_var
+            tmp_var = self.tmp_variable()
+            shadow_operand = self.parse(children[0], statements)
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_operand}})
+            return tmp_var
 
     def call_expression(self, node, statements):
         # SomeClass.super.<ArgType>genericMethod()
@@ -953,8 +964,17 @@ class Parser(common_parser.Parser):
         mytype = self.find_child_by_field(node, "type")
         shadow_type = self.read_node_text(mytype)
 
+        dims = []
+        for dim_node in self.find_children_by_type(node, "dimensions_expr"):
+            dim_expr = next((c for c in dim_node.named_children if not self.is_comment(c)), None)
+            if dim_expr:
+                dims.append(self.parse(dim_expr, statements))
+
         tmp_var = self.tmp_variable()
-        self.append_stmts(statements, node, {"new_array": {"type": shadow_type, "target": tmp_var}})
+        new_arr_op = {"data_type": shadow_type, "target": tmp_var}
+        if dims:
+            new_arr_op["length"] = dims[0]
+        self.append_stmts(statements, node, {"new_array": new_arr_op})
 
         value = self.find_child_by_field(node, "value")
         if value and value.named_child_count > 0:
@@ -1006,7 +1026,8 @@ class Parser(common_parser.Parser):
                     "name": tmp_class_name,
                     "supers": [gir_node["data_type"]],
                     "fields": new_body["fields"],
-                    "methods": new_body["methods"]
+                    "methods": new_body["methods"],
+                    "nested": new_body["nested"],
                 }
             })
             gir_node["data_type"] = tmp_class_name
@@ -1044,17 +1065,19 @@ class Parser(common_parser.Parser):
         modifiers = self.read_node_text(child).split()
         modifiers.append(LIAN_INTERNAL.PACKED_POSITIONAL_PARAMETER)
 
-        type_index = 0
-        if child:
-            type_index = 1
-
-        mytype = node.named_children[type_index]
+        non_mod_children = [
+            c for c in node.named_children
+            if not self.is_comment(c) and c.type not in ("modifiers", "marker_annotation", "annotation")
+        ]
+        if len(non_mod_children) < 2:
+            return
+        mytype = non_mod_children[-2]
         shadow_type = self.read_node_text(mytype)
 
         if "[]" in shadow_type:
             modifiers.append("array")
 
-        name = node.named_children[type_index + 1]
+        name = non_mod_children[-1]
         shadow_name = self.read_node_text(name)
 
         self.append_stmts(statements, node, {"parameter_decl": {"attrs": modifiers, "data_type": shadow_type, "name": shadow_name}})
@@ -1078,13 +1101,13 @@ class Parser(common_parser.Parser):
         return tmp_var
 
     def label_statement(self, node, statements):
-        name = node.named_children[0]
-
-        shadow_name = self.parse(name, statements)
+        named = [c for c in node.named_children if not self.is_comment(c)]
+        if not named:
+            return
+        shadow_name = self.parse(named[0], statements)
         self.append_stmts(statements, node, {"label_stmt": {"name": shadow_name}})
 
-        if node.named_child_count > 1:
-            stmt = node.named_children[1]
+        for stmt in named[1:]:
             self.parse(stmt, statements)
 
     def if_statement(self, node, statements):
@@ -1188,10 +1211,14 @@ class Parser(common_parser.Parser):
                                 "body": for_body}})
 
     def assert_statement(self, node, statements):
-        expr = node.named_children[0]
-        shadow_expr = self.parse(expr, statements)
-
-        self.append_stmts(statements, node, {"assert_stmt": {"condition": shadow_expr}})
+        named = [c for c in node.named_children if not self.is_comment(c)]
+        if not named:
+            return
+        shadow_expr = self.parse(named[0], statements)
+        assert_op = {"condition": shadow_expr}
+        if len(named) > 1:
+            assert_op["message"] = self.parse(named[1], statements)
+        self.append_stmts(statements, node, {"assert_stmt": assert_op})
 
     def dowhile_statement(self, node, statements):
         body = self.find_child_by_field(node, "body")
@@ -1209,24 +1236,24 @@ class Parser(common_parser.Parser):
 
     def break_statement(self, node, statements):
         shadow_name = ""
-        if node.named_child_count > 0:
-            name = node.named_children[0]
+        name = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if name is not None:
             shadow_name = self.parse(name, statements)
 
         self.append_stmts(statements, node, {"break_stmt": {"name": shadow_name}})
 
     def continue_statement(self, node, statements):
         shadow_name = ""
-        if node.named_child_count > 0:
-            name = node.named_children[0]
+        name = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if name is not None:
             shadow_name = self.parse(name, statements)
 
         self.append_stmts(statements, node, {"continue_stmt": {"name": shadow_name}})
 
     def return_statement(self, node, statements):
         shadow_name = ""
-        if node.named_child_count > 0:
-            name = node.named_children[0]
+        name = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if name is not None:
             shadow_name = self.parse(name, statements)
 
         self.append_stmts(statements, node, {"return_stmt": {"name": shadow_name}})
@@ -1234,8 +1261,8 @@ class Parser(common_parser.Parser):
 
     def yield_statement(self, node, statements):
         shadow_expr = ""
-        if node.named_child_count > 0:
-            expr = node.named_children[0]
+        expr = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if expr is not None:
             shadow_expr = self.parse(expr, statements)
 
         self.append_stmts(statements, node, {"yield_stmt": {"name": shadow_expr}})
@@ -1243,8 +1270,8 @@ class Parser(common_parser.Parser):
 
     def throw_statement(self, node, statements):
         shadow_expr = ""
-        if node.named_child_count > 0:
-            expr = node.named_children[0]
+        expr = next((c for c in node.named_children if not self.is_comment(c)), None)
+        if expr is not None:
             shadow_expr = self.parse(expr, statements)
         self.append_stmts(statements, node, {"throw_stmt": {"name": shadow_expr}})
 
@@ -1265,18 +1292,20 @@ class Parser(common_parser.Parser):
             resource_spec = self.find_child_by_field(node, "resources")
         if resource_spec:
             for res in resource_spec.named_children:
-                # Resources are typically local_variable_declaration or identifier.
-                # local_variable_declaration is already mapped to variable_declaration, so parse() will emit GIR.
+                if self.is_comment(res):
+                    continue
                 mytype = self.find_child_by_field(res, "type")
-                shadow_type = self.read_node_text(mytype)
-                name = self.find_child_by_field(res, "name")
-                name = self.read_node_text(name)
-                self.append_stmts(try_body, node,
-                                  {"variable_decl": {"data_type": shadow_type, "name": name}})
+                name_node = self.find_child_by_field(res, "name")
                 value_node = self.find_child_by_field(res, "value")
-                shadow_value = self.parse(value_node, try_body)
-
-                self.append_stmts(try_body, node, {"assign_stmt": {"target": name, "operand": shadow_value}})
+                if name_node is not None and value_node is not None:
+                    shadow_type = self.read_node_text(mytype)
+                    name = self.read_node_text(name_node)
+                    self.append_stmts(try_body, node,
+                                      {"variable_decl": {"data_type": shadow_type, "name": name}})
+                    shadow_value = self.parse(value_node, try_body)
+                    self.append_stmts(try_body, node, {"assign_stmt": {"target": name, "operand": shadow_value}})
+                else:
+                    self.parse(res, try_body)
         # Parse try body block and append after resources
         body = self.find_child_by_field(node, "body")
         if body:
@@ -1305,7 +1334,7 @@ class Parser(common_parser.Parser):
                     condition = clause.children[1: -2]
                     if len(condition) > 0:
                         shadow_condition = self.parse(condition[0], catch_body)
-                        catch_clause["expcetion"] = shadow_condition
+                        catch_clause["exception"] = shadow_condition
 
                 shadow_catch_clause_body = []
                 clause_body = self.find_child_by_field(clause, "body")
@@ -1376,6 +1405,8 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {"enum_decl": gir_node})
 
     def enum_body(self, node, gir_node, enum_name):
+        if not node:
+            return
         enum_body_declarations = self.find_child_by_type(node, "enum_body_declarations")
         if enum_body_declarations:
             self.class_body(enum_body_declarations, gir_node)
@@ -1386,14 +1417,13 @@ class Parser(common_parser.Parser):
         children = self.find_children_by_type(node, "enum_constant")
         if children:
             for child in children:
-                # enum_constant为new_object指令准备
                 target_body = init_class_method_body
                 receiver_object = self.global_this()
                 enum_constant = {}
                 enum_constant["attrs"] = []
                 enum_constant["target"] = ''
                 enum_constant["data_type"] = ''
-                enum_constant["args"] = []
+                enum_constant["positional_args"] = []
 
                 modifiers = self.find_child_by_type(child, "modifiers")
                 shadow_modifiers = self.read_node_text(modifiers).split()
@@ -1403,21 +1433,6 @@ class Parser(common_parser.Parser):
                         receiver_object = self.current_class()
 
                 enum_constant["attrs"].extend(shadow_modifiers)
-
-
-                # self.parse(child, stmt_list)
-                # for stmt in stmt_list:
-                #     if "variable_decl" in stmt:
-                #         gir_node["fields"].append(stmt)
-                #     elif "assign_stmt" in stmt:
-                #         field = stmt["assign_stmt"]
-                #         target_body.append({
-                #             "field_write": {
-                #                 "receiver_object"   : receiver_object,
-                #                 "field"             : field["target"],
-                #                 "source"            : field["operand"]}})
-                #     else:
-                #         target_body.append(stmt)
 
                 name = self.find_child_by_field(child, "name")
                 shadow_name = self.read_node_text(name)
@@ -1436,14 +1451,11 @@ class Parser(common_parser.Parser):
                             if shadow_arg:
                                 arguments_list.append(shadow_arg)
 
-                enum_constant["args"] = arguments_list
+                enum_constant["positional_args"] = arguments_list
                 enum_constant["data_type"] = enum_name
 
-                # 没有body，相当于创建了一个enum的实例。
-                # 有body，相当于创建了一个新的匿名类，继承了原先的enum类。enum constant是这个匿名类的一个实例
                 body = self.find_child_by_field(child, "body")
                 if body:
-                    # 准备匿名类class_decl指令
                     new_class = {}
                     new_class["attrs"] = []
                     new_class["name"] = ''
@@ -1454,7 +1466,7 @@ class Parser(common_parser.Parser):
 
                     cls_name = self.tmp_class()
                     new_class["name"] = cls_name
-                    new_class["supers"] = enum_name
+                    new_class["supers"] = [enum_name]
                     self.class_body(body, new_class)
                     target_body.append({"class_decl": new_class})
                     enum_constant["data_type"] = new_class["name"]
@@ -1475,25 +1487,20 @@ class Parser(common_parser.Parser):
                     }
                 })
 
-            if init_class_method_body:
-                gir_node["methods"].insert(0,
-                    {
-                        "method_decl":{
-                            "name": LIAN_INTERNAL.CLASS_INIT,
-                            "body": init_class_method_body
-                        }
-                    }
+            for method_name, extra_body in (
+                (LIAN_INTERNAL.CLASS_INIT, init_class_method_body),
+                (LIAN_INTERNAL.CLASS_STATIC_INIT, static_init_class_method_body),
+            ):
+                if not extra_body:
+                    continue
+                existing = next(
+                    (m["method_decl"] for m in gir_node["methods"] if m.get("method_decl", {}).get("name") == method_name),
+                    None,
                 )
-
-            if static_init_class_method_body:
-                gir_node["methods"].insert(0,
-                    {
-                        "method_decl":{
-                            "name": "%static_init_class%",
-                            "body": static_init_class_method_body
-                        }
-                    }
-                )
+                if existing is not None:
+                    existing["body"].extend(extra_body)
+                else:
+                    gir_node["methods"].insert(0, {"method_decl": {"name": method_name, "body": extra_body}})
 
     def annotation_type_declaration(self, node, statements):
         gir_node = {}
@@ -1544,6 +1551,11 @@ class Parser(common_parser.Parser):
                         else:
                             target_body.append(stmt)
 
+        for child in self.find_children_by_type(node, "static_initializer"):
+            self.parse(child, static_init_class_method_body)
+        for child in self.find_children_by_type(node, "block"):
+            self.parse(child, init_class_method_body)
+
         if init_class_method_body:
             gir_node["methods"].insert(0,
                 {
@@ -1558,7 +1570,7 @@ class Parser(common_parser.Parser):
             gir_node["methods"].insert(0,
                 {
                     "method_decl":{
-                        "name": "%static_init_class%",
+                        "name": LIAN_INTERNAL.CLASS_STATIC_INIT,
                         "body": static_init_class_method_body
                     }
                 }
@@ -1581,16 +1593,20 @@ class Parser(common_parser.Parser):
                 value = self.find_child_by_field(child, "value")
 
                 if not value:
-                    continue
-                if is_dimensions and value and value.named_child_count > 0:
+                    annotation_type_elements.append({
+                        "annotation_type_elements_decl": {
+                            "attrs": modifiers, "data_type": shadow_type, "name": name, "value": ""
+                        }
+                    })
+                elif value.type == "element_value_array_initializer" and value.named_child_count > 0:
                     annotation_type_elements.append(
-                        {"new_array": {"attrs": modifiers, "type": shadow_type, "target": name}})
+                        {"new_array": {"attrs": modifiers, "data_type": shadow_type, "target": name}})
                     index = 0
-                    for child in value.named_children:
-                        if self.is_comment(child):
+                    for elem in value.named_children:
+                        if self.is_comment(elem):
                             continue
 
-                        shadow_child = self.parse(child, annotation_type_elements)
+                        shadow_child = self.parse(elem, annotation_type_elements)
                         annotation_type_elements.append(
                             {"array_write": {"array": name, "index": str(index), "source": shadow_child}})
                         index += 1

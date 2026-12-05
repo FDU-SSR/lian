@@ -48,8 +48,8 @@ class PathFinder:
         if sfg is not None:
             for node in sfg.nodes():
                 node_id = getattr(node, "node_id", None)
-                if node_id is not None:
-                    index.setdefault(node_id, []).append(node)
+                if node_id is not None and node_id >= 0:
+                    index.setdefault((node.node_type, node_id), []).append(node)
         self._node_id_index = index
         self._indexed_sfg_key = key
 
@@ -117,9 +117,9 @@ class PathFinder:
         按 node_id 聚合，否则会漏掉挂在另一个实例上的边，导致传播链中断。
         """
         node_id = getattr(node, "node_id", None)
-        if node_id is None:
+        if node_id is None or node_id < 0:
             return [node]
-        family = self._node_id_index.get(node_id)
+        family = self._node_id_index.get((node.node_type, node_id))
         return family if family else [node]
 
     def _propagate_from_symbol(self, u, u_tag, worklist, in_worklist):
@@ -159,10 +159,16 @@ class PathFinder:
                 if edge_data:
                     for data in edge_data.values():
                         if data.edge_type in (SFG_EDGE_KIND.SYMBOL_STATE, SFG_EDGE_KIND.STATE_INCLUSION):
-                            v_tag = self.taint_manager.get_symbol_tag(v.node_id)
-                            if (u_tag | v_tag) != v_tag:
-                                self.taint_manager.set_symbol_tag(v.node_id, u_tag | v_tag)
-                                self._enqueue(worklist, in_worklist, v)
+                            if v.node_type == SFG_NODE_KIND.SYMBOL:
+                                v_tag = self.taint_manager.get_symbol_tag(v.node_id)
+                                if (u_tag | v_tag) != v_tag:
+                                    self.taint_manager.set_symbol_tag(v.node_id, u_tag | v_tag)
+                                    self._enqueue(worklist, in_worklist, v)
+                            elif v.node_type == SFG_NODE_KIND.STATE:
+                                v_tag = self.taint_manager.get_state_tag(v.node_id)
+                                if (u_tag | v_tag) != v_tag:
+                                    self.taint_manager.set_states_tag([v.node_id], u_tag | v_tag)
+                                    self._enqueue(worklist, in_worklist, v)
 
         # 2. 传播到其包含的子状态 (inclusion)
         for instance in self._node_family(u):
@@ -280,36 +286,27 @@ class PathFinder:
         """
         visited = set()
         longest_path = []
-
-        def dfs(u, path_stmts):
-            nonlocal longest_path
-            if u in visited:
-                return None
-            visited.add(u)
-
-            # 如果当前节点是语句，加入路径
-            new_path = list(path_stmts)
-            if u.node_type == SFG_NODE_KIND.STMT:
-                if not new_path or new_path[-1] != u:
-                    new_path.append(u)
-
-            # 记录遍历过程中最长的一条路径作为备选
-            if len(new_path) >= len(longest_path):
-                longest_path = new_path
-
-            # 到达终点
+        final_path = None
+        init_path = [source] if source.node_type == SFG_NODE_KIND.STMT else []
+        visited.add(source)
+        stack = [(source, init_path)]
+        while stack:
+            u, path_stmts = stack.pop()
+            if len(path_stmts) >= len(longest_path):
+                longest_path = path_stmts
             if u == sink:
-                return new_path
-
-            # 深度优先遍历继承者
-            for v in self.sfg.successors(u):
-                result = dfs(v, new_path)
-                if result:
-                    return result
-
-            return None
-
-        final_path = dfs(source, [])
+                final_path = path_stmts
+                break
+            succs = list(self.sfg.successors(u))
+            for v in reversed(succs):
+                if v in visited:
+                    continue
+                visited.add(v)
+                if v.node_type == SFG_NODE_KIND.STMT and (not path_stmts or path_stmts[-1] != v):
+                    next_path = path_stmts + [v]
+                else:
+                    next_path = path_stmts
+                stack.append((v, next_path))
 
         if final_path is None:
             # 如果没找到 sink，选一条遍历到的路径并强行加上 sink
@@ -332,33 +329,32 @@ class TaintRuleApplier:
         self.sfg = taint_analysis.sfg
         self.rule_manager = taint_analysis.rule_manager
 
-    def apply_parameter_source_rules(self, node):
-        stmt_id = node.def_stmt_id
-        method_id = self.loader.convert_stmt_id_to_method_id(stmt_id)
+    def _get_unit_path_and_name(self, stmt_id):
         unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
         unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-        unit_path = unit_info.original_path
-        unit_name = os.path.basename(unit_path)
+        unit_path = getattr(unit_info, "original_path", None) if unit_info is not None else None
+        if not isinstance(unit_path, str) or not unit_path:
+            return None, None
+        return unit_path, os.path.basename(unit_path)
+
+    def apply_parameter_source_rules(self, node):
+        if node.node_type != SFG_NODE_KIND.STMT or node.name != "parameter_decl":
+            return False
+        unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
+        if not unit_path:
+            return False
         stmt = node.stmt
-        # if not stmt.attrs:
-        #     return False
-        # if not isinstance(stmt.attrs, str):
-        #     return False
-        # attrs = stmt.attrs
-        parameter_symbol = list(util.graph_successors(self.sfg, node))[0]
+        succs = list(util.graph_successors(self.sfg, node))
+        if not succs:
+            return False
+        parameter_symbol = succs[0]
         for rule in self.rule_manager.all_sources:
-            # if rule.unit_path and rule.unit_path != unit_path:
-            #     continue
-            if rule.unit_name and rule.unit_name != unit_name:
-                continue
-            if rule.line_num and rule.line_num != int(stmt.start_row + 1):
-                continue
-            if not rule.attr and rule.name == parameter_symbol.name:
-                return True
             if rule.operation != "parameter_decl":
                 continue
-            # if rule.attr and rule.attr not in attrs:
-            #     continue
+            if rule.unit_name and rule.unit_name != unit_name:
+                continue
+            if rule.line_num and (stmt is None or util.isna(stmt.start_row) or rule.line_num != int(stmt.start_row + 1)):
+                continue
             if rule.name == parameter_symbol.name:
                 return True
         return False
@@ -382,11 +378,11 @@ class TaintRuleApplier:
         return False
 
     def apply_call_stmt_source_rules(self, node):
-        stmt_id = node.def_stmt_id
-        unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
-        unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-        unit_path = unit_info.original_path
-        unit_name = os.path.basename(unit_path)
+        if node.node_type != SFG_NODE_KIND.STMT or node.name != "call_stmt":
+            return False
+        unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
+        if not unit_path:
+            return False
         method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
         defined_symbol_node, defined_state_nodes = self.taint_analysis.get_stmt_define_symbol_and_states_node(node)
         if not method_symbol_node or not defined_symbol_node:
@@ -428,11 +424,9 @@ class TaintRuleApplier:
         if node.node_type != SFG_NODE_KIND.STMT or node.name != "object_call_stmt":
             return False
         stmt = node.stmt
-        stmt_id = node.def_stmt_id
-        unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
-        unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-        unit_path = unit_info.original_path
-        unit_name = os.path.basename(unit_path)
+        unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
+        if not unit_path:
+            return False
         method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos = 0)
         names = []
         if method_state_nodes and len(method_state_nodes) > 0:
@@ -456,12 +450,10 @@ class TaintRuleApplier:
         if node.node_type != SFG_NODE_KIND.STMT or node.name != "object_call_stmt":
             return False
         stmt = node.stmt
-        stmt_id = node.def_stmt_id
-        unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
-        unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-        unit_path = unit_info.original_path
-        unit_name = os.path.basename(unit_path)
-        method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node)
+        unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
+        if not unit_path:
+            return False
+        method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
         names = []
         if method_state_nodes and len(method_state_nodes) > 0:
             for state in method_state_nodes:
@@ -487,11 +479,9 @@ class TaintRuleApplier:
         if node.node_type != SFG_NODE_KIND.STMT or node.name != "new_object":
             return False
         stmt = node.stmt
-        stmt_id = node.def_stmt_id
-        unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
-        unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-        unit_path = unit_info.original_path
-        unit_name = os.path.basename(unit_path)
+        unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
+        if not unit_path:
+            return False
         data_type = util.read_stmt_field(stmt.data_type)
 
         for rule in self.rule_manager.all_sinks:
@@ -511,11 +501,9 @@ class TaintRuleApplier:
         if node.node_type != SFG_NODE_KIND.STMT or node.name != "call_stmt":
             return False
         method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
-        stmt_id = node.def_stmt_id
-        unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
-        unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-        unit_path = unit_info.original_path
-        unit_name = os.path.basename(unit_path)
+        unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
+        if not unit_path:
+            return False
         for rule in self.rule_manager.all_sinks:
             if rule.operation != "call_stmt":
                 continue
@@ -534,27 +522,26 @@ class TaintRuleApplier:
 
         return False
     def apply_rules_from_code(self, node, rules):
-        stmt_id = node.def_stmt_id
-        unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
-        unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-        unit_path = unit_info.original_path
+        if node.node_type != SFG_NODE_KIND.STMT:
+            return False
+        unit_path, _ = self._get_unit_path_and_name(node.def_stmt_id)
+        if not unit_path:
+            return False
 
         for rule in rules:
-            if rule.unit_path not in unit_path:
+            if rule.unit_path and rule.unit_path not in unit_path:
                 continue
             if node.line_no + 1 != rule.line_num:
                 continue
-            if rule.symbol_name in node.operation:
+            if rule.symbol_name and rule.symbol_name in node.operation:
                 return True
         return False
 
     def apply_record_write_sink_rules(self, node):
-        stmt_id = node.def_stmt_id
-        unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
-        unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-        unit_path = unit_info.original_path
-        unit_name = os.path.basename(unit_path)
         if node.node_type != SFG_NODE_KIND.STMT or node.name != "record_write":
+            return False
+        unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
+        if not unit_path:
             return False
 
         for rule in self.rule_manager.all_sinks:
@@ -572,12 +559,10 @@ class TaintRuleApplier:
         return False
 
     def apply_field_write_sink_rules(self, node):
-        stmt_id = node.def_stmt_id
-        unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
-        unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-        unit_path = unit_info.original_path
-        unit_name = os.path.basename(unit_path)
         if node.node_type != SFG_NODE_KIND.STMT or node.name != "field_write":
+            return False
+        unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
+        if not unit_path:
             return False
 
         for rule in self.rule_manager.all_sinks:
@@ -595,7 +580,11 @@ class TaintRuleApplier:
         return False
 
     def check_method_name(self, rule_name, method_state):
+        if not rule_name:
+            return False
         state_access_path = method_state.access_path
+        if not state_access_path or isinstance(state_access_path, str):
+            return False
         rule_name_parts = rule_name.split('.')
         if len(state_access_path) < len(rule_name_parts):
             return False
@@ -603,7 +592,7 @@ class TaintRuleApplier:
         for i, item in enumerate(reversed(rule_name_parts)):
             if item == TAG_KEYWORD.ANYNAME:
                 continue
-            if item != state_access_path[-i - 1].key:
+            if item != getattr(state_access_path[-i - 1], "key", None):
                 return False
         return True
 
@@ -638,7 +627,7 @@ class TaintRuleApplier:
 
             elif operation == "call_stmt":
                 # 检查函数名是否符合规则
-                method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node)
+                method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
                 if method_state_nodes:
                     for state_node in method_state_nodes:
                         if self.check_method_name(rule.name, state_node):
@@ -675,7 +664,7 @@ class TaintRuleApplier:
                         matching_rules.append(rule)
                         break
         elif operation == "object_call_stmt":
-            method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node)
+            method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
             name = None
             if method_state_nodes and len(method_state_nodes) > 0 and util.is_available(stmt.field):
                 name = util.access_path_formatter(method_state_nodes[0].access_path) + '.' + str(stmt.field)
@@ -710,7 +699,7 @@ class TaintRuleApplier:
 
         # 2. 根据规则检查对应的 symbol 和 state
         for rule in matching_rules:
-            targets = rule.target if isinstance(rule.target, list) else [rule.target]
+            targets = rule.target if isinstance(rule.target, list) and rule.target else [rule.target]
             vuln_type = rule.vuln_type
             for target in targets:
                 if isinstance(target, str):
@@ -864,6 +853,8 @@ class TaintAnalysis:
         # 这里应该应用sink的规则
         node_list = []
         for node in self.sfg.nodes:
+            if node.node_type != SFG_NODE_KIND.STMT:
+                continue
             if self.rule_applier.should_apply_call_stmt_sink_rules(
                 node) or self.rule_applier.should_apply_object_call_stmt_sink_rules(node):
                 node_list.append(node)
@@ -880,9 +871,11 @@ class TaintAnalysis:
         return node_list
 
     def check_method_name(self, rule_name, method_state):
-        apply_flag = True
-
+        if not rule_name:
+            return False
         state_access_path = method_state.access_path
+        if not state_access_path or isinstance(state_access_path, str):
+            return False
 
         rule_name = rule_name.split('.')
         if len(state_access_path) < len(rule_name):
@@ -891,11 +884,10 @@ class TaintAnalysis:
         for i, item in enumerate(reversed(rule_name)):
             if item == TAG_KEYWORD.ANYNAME:
                 continue
-            if item != state_access_path[-i - 1].key:
-                apply_flag = False
-                break
+            if item != getattr(state_access_path[-i - 1], "key", None):
+                return False
 
-        return apply_flag
+        return True
 
     def get_state_with_inclusion_tag(self, state_node):
         """获取 state 节点及其所有通过 inclusion 关系包含的子 state 节点的污点标记总和"""
@@ -1171,14 +1163,16 @@ class TaintAnalysis:
         # 打印所有的污点流
         for each_flow in flows:
             source_stmt = self.loader.get_stmt_gir(each_flow.source_stmt_id)
-            source_gir = get_gir_str(source_stmt)
+            source_gir = get_gir_str(source_stmt) if source_stmt is not None else ""
             source_method_id = self.loader.convert_stmt_id_to_method_id(each_flow.source_stmt_id)
             source_method_name = self.loader.convert_method_id_to_method_name(source_method_id)
 
             sink_stmt = self.loader.get_stmt_gir(each_flow.sink_stmt_id)
-            sink_gir = get_gir_str(sink_stmt)
-            sink_line_no = int(sink_stmt.start_row)
-            source_line_no = int(source_stmt.start_row)
+            sink_gir = get_gir_str(sink_stmt) if sink_stmt is not None else ""
+            sink_row = getattr(sink_stmt, "start_row", None)
+            src_row = getattr(source_stmt, "start_row", None)
+            sink_line_no = int(sink_row) if isinstance(sink_row, (int, float)) and math.isfinite(sink_row) else -1
+            source_line_no = int(src_row) if isinstance(src_row, (int, float)) and math.isfinite(src_row) else -1
 
             source_unit_id = self.loader.convert_stmt_id_to_unit_id(each_flow.source_stmt_id)
             source_file_path = self.loader.convert_unit_id_to_unit_path(source_unit_id)

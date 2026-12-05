@@ -17,7 +17,7 @@ class UnitLevelIncrementalChecker:
         self.bak_path = os.path.join(workspace_path, config.BACKUP_DIR)
         self.options.workspace = self.bak_path
         self.event_manager = event_manager
-        self.bak_loader = Loader(self.options, self.event_manager)
+        self.bak_loader = Loader(self.options)
 
         self.bak_loader.restore()
         self.module_symbol_backup = self.bak_loader.get_module_symbol_table()
@@ -57,9 +57,9 @@ class UnitLevelIncrementalChecker:
         unit_hash = unit_info.hash
         bak_unit_entry = self.module_symbol_backup.query_index_column_value_first("hash", unit_hash)
         # util.debug(unit_hash)
-        if len(bak_unit_entry) == 0:
+        if bak_unit_entry is None:
             return None
-        previous_uid = bak_unit_entry.access(0, column_name="module_id")
+        previous_uid = bak_unit_entry.module_id
         # util.warn(unit_info.module_id, previous_uid)
         return previous_uid
 
@@ -69,11 +69,13 @@ class UnitLevelIncrementalChecker:
             return current_node_id, None
         if len(unit_gir_df) == 0:
             return current_node_id, None
-        unit_gir_df.modify_column("unit_id", None)
-        unit_gir_list = unit_gir_df.convert_to_dict_list()
+        unit_gir_list = [
+            {k: v for k, v in stmt.items() if k != "unit_id"}
+            for stmt in unit_gir_df.convert_to_dict_list()
+        ]
         for stmt in unit_gir_list:
             self.max_stmt_id = max(self.max_stmt_id, stmt["stmt_id"])
-        return self.max_stmt_id + 1, unit_gir_list
+        return max(current_node_id, self.max_stmt_id + 1), unit_gir_list
 
     def fetch_scope(self, previous_uid):
         scope_pack = {}
@@ -81,7 +83,7 @@ class UnitLevelIncrementalChecker:
         scope_pack["method_stmt_ids"] = self.bak_loader.convert_unit_id_to_method_ids(previous_uid)
         scope_pack["class_stmt_ids"] = self.bak_loader.convert_unit_id_to_class_ids(previous_uid)
         scope_pack["namespace_stmt_ids"] = self.bak_loader.convert_unit_id_to_namespace_ids(previous_uid)
-        scope_pack["variable_ids"] = self.bak_loader.find_variable_ids_by_unit_id(previous_uid)
+        scope_pack["variable_ids"] = self.bak_loader.convert_unit_id_to_variable_ids(previous_uid)
         scope_pack["import_stmt_ids"] = self.bak_loader.convert_unit_id_to_import_stmt_ids(previous_uid)
 
         method_id_to_method_name = {}
@@ -107,6 +109,8 @@ class UnitLevelIncrementalChecker:
         scope_pack["class_id_to_class_field_ids"] = class_id_to_class_field_ids
 
         scope_space_df = self.bak_loader.get_unit_scope_hierarchy(previous_uid)
+        if not scope_space_df:
+            return None
         scope_space_list = scope_space_df.convert_to_dict_list()
         scope_pack["scope_space"] = self.revive_data_from_dict_list(scope_space_list, Scope)
 

@@ -45,7 +45,7 @@ class MetaComputeFrame:
 
 class ComputeFrame(MetaComputeFrame):
     def __init__(self, method_id, caller_id = -1, call_stmt_id = -1, loader = None, space = None, params_list = None, classes_of_method = None, this_class_ids = None, state_flow_graph = None, call_site_analyze_counter=None, context_analyze_counter=None):
-        super().__init__(method_id)
+        super().__init__(method_id=method_id)
         if classes_of_method is None:
             classes_of_method = []
         if this_class_ids is None:
@@ -59,6 +59,7 @@ class ComputeFrame(MetaComputeFrame):
 
         self.loader = loader
         self.lang = "unknown"
+        self.method_name = ""
         if self.loader:
             self.unit_id = self.loader.convert_method_id_to_unit_id(method_id)
             self.lang = self.loader.convert_unit_id_to_lang_name(self.unit_id)
@@ -125,7 +126,7 @@ class ComputeFrame(MetaComputeFrame):
         self.callee_classes_of_method = []
         self.this_class_ids = this_class_ids
         self.callee_this_class_ids = []
-        self.call_site_analyze_counter = call_site_analyze_counter
+        self.call_site_analyze_counter = call_site_analyze_counter if call_site_analyze_counter is not None else {}
         self.context_analyze_counter = context_analyze_counter if context_analyze_counter is not None else {}
 
         self.latest_source_cache = {}
@@ -173,7 +174,7 @@ class ComputeFrameStack:
         return method_id in self.method_ids
 
     def __getitem__(self, index):
-        if  index < len(self._stack):
+        if -len(self._stack) <= index < len(self._stack):
             return self._stack[index]
         return None
 

@@ -85,7 +85,7 @@ class LastSymbolDefNode:
         return hash((self.index, self.symbol_id, self.last_stmt_id))
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, SymbolDefNode) and self.index == other.index and self.symbol_id == other.symbol_id and self.last_stmt_id == other.last_stmt_id
+        return isinstance(other, LastSymbolDefNode) and self.index == other.index and self.symbol_id == other.symbol_id and self.last_stmt_id == other.last_stmt_id
 
 @dataclasses.dataclass(slots=True)
 class StmtStatus:
@@ -120,22 +120,6 @@ class StmtStatus:
         )
 
     def to_dict(self, method_id):
-        new_in_symbol_bits = []
-        for each_bit in self.in_symbol_bits:
-            new_in_symbol_bits.append(each_bit.to_simple_dict())
-
-        new_out_symbol_bits = []
-        for each_bit in self.out_symbol_bits:
-            new_out_symbol_bits.append(each_bit.to_simple_dict())
-
-        new_in_state_bits = []
-        for each_bit in self.in_state_bits:
-            new_in_state_bits.append(each_bit.to_simple_dict())
-
-        new_out_state_bits = []
-        for each_bit in self.out_state_bits:
-            new_out_state_bits.append(each_bit.to_simple_dict())
-
         return {
             "method_id"                 : method_id,
             "stmt_id"                   : self.stmt_id,
@@ -143,11 +127,11 @@ class StmtStatus:
             "used_symbols"              : json.dumps(self.used_symbols),
             "implicitly_defined_symbols": json.dumps(self.implicitly_defined_symbols),
             "implicitly_used_symbols"   : json.dumps(self.implicitly_used_symbols),
-            "in_symbol_bits"            : json.dumps(new_in_symbol_bits),
-            "out_symbol_bits"           : json.dumps(new_out_symbol_bits),
+            "in_symbol_bits"            : json.dumps([[int(b.index), int(b.symbol_id), int(b.stmt_id)] for b in self.in_symbol_bits], separators=(",", ":")),
+            "out_symbol_bits"           : json.dumps([[int(b.index), int(b.symbol_id), int(b.stmt_id)] for b in self.out_symbol_bits], separators=(",", ":")),
             "defined_states"            : json.dumps(list(self.defined_states)),
-            "in_state_bits"             : json.dumps(new_in_state_bits),
-            "out_state_bits"            : json.dumps(new_out_state_bits),
+            "in_state_bits"             : json.dumps([[int(b.index), int(b.state_id), int(b.stmt_id)] for b in self.in_state_bits], separators=(",", ":")),
+            "out_state_bits"            : json.dumps([[int(b.index), int(b.state_id), int(b.stmt_id)] for b in self.out_state_bits], separators=(",", ":")),
             "field"                     : self.field_name,
         }
 
@@ -217,6 +201,8 @@ class BitVectorManager:
         return bit_vector
 
     def is_bit_id_available(self, bit_vector, bit_id):
+        if isinstance(bit_vector, set):
+            return bit_id in bit_vector
         bit_pos = self.id_to_bit_pos.get(bit_id)
         if bit_pos is not None:
             if (bit_vector & (1 << bit_pos)) != 0:

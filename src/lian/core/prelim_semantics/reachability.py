@@ -29,6 +29,41 @@ from lian.common_structs import (
 )
 
 
+_IMMUTABLE_PRIMITIVE_TYPES = frozenset({
+    LIAN_INTERNAL.BOOL,
+    LIAN_INTERNAL.INT,
+    LIAN_INTERNAL.FLOAT,
+    LIAN_INTERNAL.STRING,
+    LIAN_INTERNAL.NULL,
+    LIAN_INTERNAL.UNDEFINED,
+    LIAN_INTERNAL.TRUE,
+    LIAN_INTERNAL.FALSE,
+    LIAN_INTERNAL.I8,
+    LIAN_INTERNAL.I16,
+    LIAN_INTERNAL.I32,
+    LIAN_INTERNAL.I64,
+    LIAN_INTERNAL.U8,
+    LIAN_INTERNAL.U16,
+    LIAN_INTERNAL.U32,
+    LIAN_INTERNAL.U64,
+    LIAN_INTERNAL.F32,
+    LIAN_INTERNAL.F64,
+    LIAN_INTERNAL.F128,
+    LIAN_INTERNAL.METHOD_DECL,
+    LIAN_INTERNAL.CLASS_DECL,
+    LIAN_INTERNAL.UNIT,
+})
+
+_RECEIVER_ONLY_OPS = frozenset({
+    "field_write",
+    "array_write",
+    "map_write",
+    "record_write",
+    "field_read",
+    "array_read",
+})
+
+
 class ReachabilityMixin:
     def adjust_defined_symbols_and_init_bit_vector(self, frame: ComputeFrame, method_id):
         symbol_id_to_stmt_ids = self.loader.get_method_defined_symbols_p1(method_id)
@@ -39,28 +74,30 @@ class ReachabilityMixin:
         defined_symbols = {}
 
         for each_index, item in enumerate(frame.symbol_state_space.space):
-            if isinstance(item, Symbol):
+            if type(item) is Symbol or isinstance(item, Symbol):
                 symbol_id = item.symbol_id
-                stmt_id = item.stmt_id
-                if symbol_id in symbol_id_to_stmt_ids and stmt_id in symbol_id_to_stmt_ids[symbol_id]:
+                stmt_ids = symbol_id_to_stmt_ids.get(symbol_id)
+                if stmt_ids is not None and item.stmt_id in stmt_ids:
                     if symbol_id not in defined_symbols:
                         defined_symbols[symbol_id] = set()
                     symbol_node = SymbolDefNode(
-                        index = each_index, symbol_id=symbol_id, stmt_id=stmt_id
+                        index=each_index, symbol_id=symbol_id, stmt_id=item.stmt_id
                     )
                     defined_symbols[symbol_id].add(symbol_node)
                     all_symbol_defs.add(symbol_node)
 
         frame.defined_symbols = defined_symbols
         frame.all_symbol_defs = all_symbol_defs
-        frame.symbol_bit_vector_manager.init(all_symbol_defs)
+        if config.DEBUG_FLAG:
+            frame.symbol_bit_vector_manager.init(all_symbol_defs)
 
     def adjust_defined_states_and_init_bit_vector(self, frame: ComputeFrame, method_id):
         defined_states = self.loader.get_method_defined_states_p1(method_id)
         if util.is_empty(defined_states):
             frame.defined_states = {}
             frame.all_state_defs = set()
-            frame.state_bit_vector_manager.init(frame.all_state_defs)
+            if config.DEBUG_FLAG:
+                frame.state_bit_vector_manager.init(frame.all_state_defs)
             return
 
         frame.defined_states = defined_states
@@ -68,11 +105,11 @@ class ReachabilityMixin:
         for state_id, defined_set in frame.defined_states.items():
             if not defined_set:
                 continue
-            for state_def_node in defined_set:
-                all_state_defs.add(state_def_node)
+            all_state_defs.update(defined_set)
 
         frame.all_state_defs = all_state_defs
-        frame.state_bit_vector_manager.init(all_state_defs)
+        if config.DEBUG_FLAG:
+            frame.state_bit_vector_manager.init(all_state_defs)
 
     def _compute_dead_temp_pruning_plan(self, frame: ComputeFrame, min_stmts=None):
         """
@@ -116,7 +153,7 @@ class ReachabilityMixin:
 
         def_stmts_by_sym = {}
         uses_by_sym = {}
-        non_self_use_stmts = {}
+        escape_use_stmts = {}
         addr_of_sym_ids = set()
 
         for stmt_id, status in frame.stmt_id_to_status.items():
@@ -137,8 +174,9 @@ class ReachabilityMixin:
             stmt_op = stmt.operation if stmt is not None else None
             is_ret = stmt_op in RETURN_STMT_OPERATION
             is_addr_of = stmt_op == "addr_of"
+            is_receiver_op = stmt_op in _RECEIVER_ONLY_OPS
 
-            for sym_idx in (*status.used_symbols, *status.implicitly_used_symbols):
+            for pos, sym_idx in enumerate((*status.used_symbols, *status.implicitly_used_symbols)):
                 u_sym = space[sym_idx]
                 if isinstance(u_sym, Symbol):
                     u_sym_id = u_sym.symbol_id
@@ -148,7 +186,9 @@ class ReachabilityMixin:
                     if is_addr_of:
                         addr_of_sym_ids.add(u_sym_id)
                     if u_sym_id != def_sym_id:
-                        non_self_use_stmts.setdefault(u_sym_id, set()).add(stmt_id)
+                        is_recv_pos = is_receiver_op and pos == 0 and pos < len(status.used_symbols)
+                        if not is_recv_pos:
+                            escape_use_stmts.setdefault(u_sym_id, set()).add(stmt_id)
 
         if not def_stmts_by_sym:
             return
@@ -186,7 +226,10 @@ class ReachabilityMixin:
                 continue
 
             frame.dead_temp_symbols_after_stmt.setdefault(last_use_stmt, set()).add(sym_id)
-            if sym_id not in addr_of_sym_ids and len(non_self_use_stmts.get(sym_id, ())) <= 1:
+            esc_stmts = escape_use_stmts.get(sym_id)
+            if sym_id not in addr_of_sym_ids and (
+                not esc_stmts or (len(esc_stmts) == 1 and next(iter(esc_stmts)) == last_use_stmt)
+            ):
                 frame.dead_temp_state_owners_after_stmt.setdefault(last_use_stmt, set()).add(sym_id)
                 frame.tracked_dead_temp_owners.add(sym_id)
 
@@ -197,7 +240,8 @@ class ReachabilityMixin:
             if symbol_id not in frame.defined_symbols:
                 frame.defined_symbols[symbol_id] = set()
             frame.defined_symbols[symbol_id].add(bit_id)
-            frame.symbol_bit_vector_manager.add_bit_id(bit_id)
+            if config.DEBUG_FLAG:
+                frame.symbol_bit_vector_manager.add_bit_id(bit_id)
         all_def_stmts = frame.defined_symbols[symbol_id]
 
         current_bits = frame.symbol_bit_vector_manager.kill_bit_ids(current_bits, all_def_stmts)
@@ -210,7 +254,8 @@ class ReachabilityMixin:
         if bit_id not in frame.all_state_defs:
             frame.all_state_defs.add(bit_id)
             util.add_to_dict_with_default_set(frame.defined_states, state_id, bit_id)
-            frame.state_bit_vector_manager.add_bit_id(bit_id)
+            if config.DEBUG_FLAG:
+                frame.state_bit_vector_manager.add_bit_id(bit_id)
         # 由于一条指令可能同时新定义多个state id相同的state，因此不能将同stmt id的state kill掉
         # 每一轮需要将同一语句前面几轮中相同state id的state都kill掉
         # 只杀掉当前 bitset 里仍可达的旧定义。全量历史会随轮次增长，
@@ -259,11 +304,26 @@ class ReachabilityMixin:
         defined_state_pairs = []
         target_state_ids = set()
         tracked_owners = getattr(frame, "tracked_dead_temp_owners", None)
+        defined_states_map = frame.defined_states
         for defined_state_index in defined_states:
             defined_state: State = frame.symbol_state_space[defined_state_index]
             if not isinstance(defined_state, State):
                 continue
             state_id = defined_state.state_id
+            existing_defs = defined_states_map.get(state_id)
+            if (
+                (
+                    not existing_defs
+                    or (len(existing_defs) == 1 and next(iter(existing_defs)).index == defined_state_index)
+                )
+                and defined_state.state_type == STATE_TYPE_KIND.REGULAR
+                and defined_state.data_type in _IMMUTABLE_PRIMITIVE_TYPES
+                and not defined_state.fields
+                and not defined_state.array
+                and not defined_state.tangping_elements
+                and not defined_state.tangping_flag
+            ):
+                continue
             defined_state_pairs.append((defined_state_index, state_id))
             target_state_ids.add(state_id)
             if tracked_owners:
@@ -275,7 +335,6 @@ class ReachabilityMixin:
             if state_current_bits is status.in_state_bits:
                 state_current_bits = state_current_bits.copy()
             stale_by_state_id = {}
-            defined_states_map = frame.defined_states
             side_cost = sum(len(defined_states_map.get(sid, ())) for sid in target_state_ids)
             if side_cost < len(state_current_bits):
                 for sid in target_state_ids:
@@ -428,11 +487,8 @@ class ReachabilityMixin:
                 edge_type = SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND.IMPLICITLY_DEFINED
 
             frame.symbol_graph.add_edge(stmt_id, key, edge_type)
-            tmp_context = None
-            if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
-                tmp_context = frame.get_context()
-
-            if stmt.operation != "variable_decl":
+            if stmt.operation != "variable_decl" and frame.state_flow_graph:
+                tmp_context = frame.get_context() if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS else None
                 frame.state_flow_graph.add_edge(
                     SFGNode(
                         node_type=SFG_NODE_KIND.STMT,
@@ -490,30 +546,29 @@ class ReachabilityMixin:
                 out_copied = True
             current_bits = self.update_current_symbol_bit(key, frame, current_bits)
             frame.symbol_graph.add_edge(stmt_id, key, SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND.IMPLICITLY_DEFINED)
-            tmp_context = None
-            if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
-                tmp_context = frame.get_context()
-            frame.state_flow_graph.add_edge(
-                SFGNode(
-                    node_type=SFG_NODE_KIND.STMT,
-                    def_stmt_id=stmt_id,
-                    name=stmt.operation,
-                    context=tmp_context,
-                    stmt=stmt
-                ),
-                SFGNode(
-                    node_type=SFG_NODE_KIND.SYMBOL,
-                    index=key.index,
-                    def_stmt_id=key.stmt_id,
-                    node_id=key.symbol_id,
-                    name=defined_symbol.name,
-                    context=tmp_context,
-                ),
-                SFGEdge(
-                    edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED,
-                    stmt_id=stmt_id
+            if frame.state_flow_graph:
+                tmp_context = frame.get_context() if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS else None
+                frame.state_flow_graph.add_edge(
+                    SFGNode(
+                        node_type=SFG_NODE_KIND.STMT,
+                        def_stmt_id=stmt_id,
+                        name=stmt.operation,
+                        context=tmp_context,
+                        stmt=stmt
+                    ),
+                    SFGNode(
+                        node_type=SFG_NODE_KIND.SYMBOL,
+                        index=key.index,
+                        def_stmt_id=key.stmt_id,
+                        node_id=key.symbol_id,
+                        name=defined_symbol.name,
+                        context=tmp_context,
+                    ),
+                    SFGEdge(
+                        edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED,
+                        stmt_id=stmt_id
+                    )
                 )
-            )
 
         current_bits = self._prune_dead_temp_symbol_bits(
             stmt_id, frame, status, current_bits, copy_on_mutate=not out_copied
@@ -553,31 +608,28 @@ class ReachabilityMixin:
         for pos, used_symbol_index in enumerate(all_used_symbols):
             used_content = frame.symbol_state_space[used_symbol_index]
             if isinstance(used_content, State):
-                tmp_context = None
-                if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
-                    tmp_context = frame.get_context()
-                    
-                frame.state_flow_graph.add_edge(
-                    SFGNode(
-                        node_type=SFG_NODE_KIND.STATE,
-                        index=used_symbol_index,
-                        def_stmt_id=used_content.stmt_id,
-                        node_id=used_content.state_id,
-                        access_path=used_content.access_path
-                    ),
-                    SFGNode(
-                        node_type=SFG_NODE_KIND.STMT,
-                        def_stmt_id=stmt_id,
-                        name=stmt.operation,
-                        context=frame.get_context(),
-                        stmt=stmt
-                    ),
-                    SFGEdge(
-                        edge_type=SFG_EDGE_KIND.STATE_IS_USED,
-                        stmt_id=stmt_id,
-                        pos=pos
+                if frame.state_flow_graph:
+                    frame.state_flow_graph.add_edge(
+                        SFGNode(
+                            node_type=SFG_NODE_KIND.STATE,
+                            index=used_symbol_index,
+                            def_stmt_id=used_content.stmt_id,
+                            node_id=used_content.state_id,
+                            access_path=used_content.access_path
+                        ),
+                        SFGNode(
+                            node_type=SFG_NODE_KIND.STMT,
+                            def_stmt_id=stmt_id,
+                            name=stmt.operation,
+                            context=frame.get_context(),
+                            stmt=stmt
+                        ),
+                        SFGEdge(
+                            edge_type=SFG_EDGE_KIND.STATE_IS_USED,
+                            stmt_id=stmt_id,
+                            pos=pos
+                        )
                     )
-                )
 
             elif isinstance(used_content, Symbol):
                 reachable_defs = self.check_reachable_symbol_defs(stmt_id, frame, status, used_symbol_index, used_content, available_defs)
@@ -590,12 +642,10 @@ class ReachabilityMixin:
                     if frame.symbol_graph.has_edge(tmp_key, stmt_id):
                         continue
                     frame.symbol_graph.add_edge(tmp_key, stmt_id, edge_type)
-                    if tmp_key.index <= 0:
+                    if tmp_key.index <= 0 or not frame.state_flow_graph:
                         continue
 
-                    tmp_context = None
-                    if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
-                        tmp_context = frame.get_context()
+                    tmp_context = frame.get_context() if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS else None
                     frame.state_flow_graph.add_edge(
                         SFGNode(
                             node_type=SFG_NODE_KIND.SYMBOL,

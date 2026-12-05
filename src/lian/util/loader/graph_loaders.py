@@ -2,15 +2,20 @@
 
 from collections import namedtuple
 import json
+import math
 import os
+import re
 import types
+
+
+_JSON_ESCAPE_RE = re.compile(r'[^\x20-\x21\x23-\x5b\x5d-\x7e]')
 
 import networkx as nx
 import numpy
 
 from lian.config.constants import IMPORT_GRAPH_EDGE_KIND
 from lian.util import util
-from lian.util.data_model import DataModel
+from lian.util.data_model import DataModel, Row
 from lian.common_structs import (
     AccessPoint,
     BasicGraph,
@@ -23,8 +28,9 @@ from lian.common_structs import (
     StateFlowGraph,
     SymbolDefNode,
     SymbolGraph,
+    TypeGraphEdge,
 )
-from lian.util.loader.base import GeneralLoader, MethodLevelAnalysisResultLoader
+from lian.util.loader.base import GeneralLoader, MethodLevelAnalysisResultLoader, _iter_loader_columns
 
 
 class CFGLoader(GeneralLoader):
@@ -35,14 +41,18 @@ class CFGLoader(GeneralLoader):
         return flattened_item
 
     def unflatten_item_dataframe_when_loading(self, method_id, item_df):
-        cfg = ControlFlowGraph(method_id)
+        graph = nx.DiGraph()
         if isinstance(item_df, list):
             for _, src_stmt_id, dst_stmt_id, control_flow_type in item_df:
-                cfg.add_edge(src_stmt_id, dst_stmt_id, control_flow_type)
-            return cfg.graph
-        for row in item_df:
-            cfg.add_edge(row.src_stmt_id, row.dst_stmt_id, row.control_flow_type)
-        return cfg.graph
+                if src_stmt_id != dst_stmt_id:
+                    graph.add_edge(int(src_stmt_id), int(dst_stmt_id), weight=control_flow_type)
+            return graph
+        for src_stmt_id, dst_stmt_id, control_flow_type in _iter_loader_columns(
+            item_df, ("src_stmt_id", "dst_stmt_id", "control_flow_type")
+        ):
+            if src_stmt_id != dst_stmt_id:
+                graph.add_edge(int(src_stmt_id), int(dst_stmt_id), weight=control_flow_type)
+        return graph
 
     def flatten_item_when_saving(self, method_id, cfg: nx.DiGraph):
         edges = []
@@ -130,6 +140,8 @@ class CallPathLoader:
     def get_callers_by_method_id(self, method_id, entry_point = -1):
         caller = set()
         for path in self.all_paths:
+            if not path:
+                continue
             if entry_point > 0 and path[0].caller_id != entry_point:
                 continue
             for call_site in path:
@@ -140,6 +152,8 @@ class CallPathLoader:
     def get_callees_by_method_id(self, method_id, entry_point = -1):
         callee = set()
         for path in self.all_paths:
+            if not path:
+                continue
             if entry_point > 0 and path[0].caller_id != entry_point:
                 continue
             for call_site in path:
@@ -148,21 +162,22 @@ class CallPathLoader:
         return callee
 
     def get_call_path_between_two_methods(self, src_method, dst_method):
-        """if des_method is None, return all call_path from src to end"""
+        """if dst_method is None, return all call_path from src to end"""
         call_paths_between_two_methods = []
         for path in self.all_paths:
+            if not path:
+                continue
             current_path = []
             found_src = False
-            for call_site in path:
-                if call_site.callee_id == src_method:
-                    current_path.append(call_site)
+            for idx, call_site in enumerate(path):
+                if not found_src and call_site.caller_id == src_method:
                     found_src = True
-                elif found_src:
+                if found_src:
                     current_path.append(call_site)
-                    if call_site.callee_id == dst_method:
+                    if dst_method and call_site.callee_id == dst_method:
                         call_paths_between_two_methods.append(current_path)
                         break
-                    elif not dst_method and call_site == path[-1]:
+                    if not dst_method and idx == len(path) - 1:
                         call_paths_between_two_methods.append(current_path)
                         break
         return call_paths_between_two_methods
@@ -170,59 +185,42 @@ class CallPathLoader:
     def get_call_path_by_entry_point(self, entry_point):
         call_paths_between_two_methods = []
         for path in self.all_paths:
-            call_path = []
+            if not path:
+                continue
             if 0 < entry_point != path[0].caller_id:
                 continue
             call_paths_between_two_methods.append(path)
         return call_paths_between_two_methods
 
-
     def get_lowest_common_ancestor(self, node1, node2, entry_point):
-        """
-        寻找两个节点的最近公共祖先 (LCA)
-        :param edges: 列表，格式为 [(src, weight, dst), ...]
-        :param node1: 目标节点1
-        :param node2: 目标节点2
-        :return: 公共祖先节点 (如果不存在则返回 None)
-        """
-
-        # 1. 构建 {子节点: 父节点}  mapping字典
-        # 假设边是有向的: src -> dst (父 -> 子)
-        call_path = None
-        for path in self.all_paths:
-            if path[0].caller_id == entry_point:
-                call_path = path
-        if not call_path:
-            return None
         parent_map = {}
-
-        # 用来记录所有出现过的节点，防止查询不存在的节点
         all_nodes = set()
-
-        for call_site in call_path:
-            parent_map[call_site.callee_id] = call_site.caller_id
-            all_nodes.add(call_site.caller_id)
-            all_nodes.add(call_site.callee_id)
-        # 如果输入的节点不在树中，直接返回 None
+        for path in self.all_paths:
+            if not path or path[0].caller_id != entry_point:
+                continue
+            for call_site in path:
+                if call_site.callee_id not in parent_map:
+                    parent_map[call_site.callee_id] = call_site.caller_id
+                all_nodes.add(call_site.caller_id)
+                all_nodes.add(call_site.callee_id)
         if node1 not in all_nodes or node2 not in all_nodes:
             return None
 
-        # 2. 记录 node1 到根节点的路径上的所有节点
         ancestors_of_n1 = set()
         curr = node1
-        while curr is not None:
+        while curr is not None and curr not in ancestors_of_n1:
             ancestors_of_n1.add(curr)
-            # 获取当前节点的父节点，如果已经是根节点(在map中不存在)，则get返回None
             curr = parent_map.get(curr)
 
-        # 3. 从 node2 开始向上遍历，找到第一个出现在 ancestors_of_n1 中的节点
         curr = node2
-        while curr is not None:
+        visited_n2 = set()
+        while curr is not None and curr not in visited_n2:
             if curr in ancestors_of_n1:
-                return curr  # 找到了最近公共祖先
+                return curr
+            visited_n2.add(curr)
             curr = parent_map.get(curr)
 
-        return None  # 没有公共祖先（比如是两棵不连通的树）
+        return None
 
 
 class ImportGraphLoader:
@@ -300,15 +298,20 @@ class ImportGraphLoader:
         """在unit中给定import_name，找到被import的节点，没有则返回None"""        
         result = None
         edge_node_list = self.get_edges_and_nodes_with_edge_attrs(unit_id, {"real_name":import_name})
-        if util.is_available(edge_node_list):
-            result = edge_node_list[0].node[0]    
+        if util.is_available(edge_node_list) and edge_node_list[0].node:
+            result = edge_node_list[0].node[0]
         return result
 
     def restore(self):
         df = DataModel().load(self.path)
         self.import_graph = nx.DiGraph()
         for row in df:
-            self.import_graph.add_edge(row.parent_node, row.child_node, weight=row.edge_type)
+            attrs = {"weight": row.edge_type}
+            for k in ("real_name", "site", "symbol_type"):
+                v = getattr(row, k, None)
+                if not util.isna(v):
+                    attrs[k] = v
+            self.import_graph.add_edge(row.parent_node, row.child_node, **attrs)
 
         self.import_graph_nodes = DataModel().load(self.import_graph_nodes_save_path)
         for each_node in self.import_graph_nodes:
@@ -323,46 +326,33 @@ class ImportGraphLoader:
         if util.is_empty(self.import_graph):
             return
 
-        # 初始化一个空列表，用于存储图中边的信息
         results = []
-        # 遍历图中的每一条边
-        for edge in self.import_graph.edges(data=True):
-            # 为每条边创建一个字典，记录边的起始节点和结束节点
+        for u, v, data in self.import_graph.edges(data=True):
             edge_info = {
-                "parent_node": edge[0],
-                "child_node": edge[1],
-                "edge_type": edge[2].get('weight', None)
+                "parent_node": u,
+                "child_node": v,
+                "edge_type": data.get('weight', None),
+                "real_name": data.get('real_name', ""),
+                "site": data.get('site', -1),
+                "symbol_type": data.get('symbol_type', -1),
             }
-            # 将边的信息添加到结果列表中
             results.append(edge_info)
 
         DataModel(results).save(self.path)
 
-        # 初始化一个列表，用于存储图中节点的信息
         node_info_list = []
-
-        # 遍历排序后的节点键，将节点信息转换为字典并添加到列表中
         for each_node in self.import_graph_nodes:
             node_info_list.append(each_node.to_dict())
-
-        # 使用 DataModel 保存节点信息到文件
         DataModel(node_info_list).save(self.import_graph_nodes_save_path)
 
-        # 初始化一个空列表，用于存储图中边的信息
         results = []
-        # 遍历图中的每一条边
-        for edge in self.import_deps.edges:
-            # 为每条边创建一个字典，记录边的起始节点和结束节点
-            edge_info = {
-                "unit_id": edge[0],
-                "imported_unit_id": edge[1]
-            }
-            # 将边的信息添加到结果列表中
-            results.append(edge_info)
-
-        # 使用 DataModel 保存边信息到文件
+        if self.import_deps is not None:
+            for edge in self.import_deps.edges:
+                results.append({
+                    "unit_id": edge[0],
+                    "imported_unit_id": edge[1]
+                })
         DataModel(results).save(self.import_deps_save_path)
-
 
 class TypeGraphLoader:
     def __init__(self, path):
@@ -379,7 +369,12 @@ class TypeGraphLoader:
         df = DataModel().load(self.path)
         self.type_graph = BasicGraph()
         for row in df:
-            self.type_graph.add_edge(row.type_id, row.parent_type_id, row.inheritance)
+            edge = TypeGraphEdge(
+                name=row.name,
+                parent_pos=row.parent_pos,
+                parent_name=row.parent_name,
+            )
+            self.type_graph.add_edge(row.type_id, row.parent_type_id, edge)
 
     def export(self):
         if util.is_empty(self.type_graph):
@@ -473,7 +468,6 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._stmt_json_cache = util.LRUCache(4096)
-        self._str_json_cache = {}
 
     def export(self):
         super().export()
@@ -484,14 +478,11 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         self._stmt_json_cache.clean()
 
     def _encode_str(self, s: str) -> str:
-        if s == "":
+        if not s:
             return '""'
-        cached = self._str_json_cache.get(s)
-        if cached is None:
-            cached = json.dumps(s)
-            if len(self._str_json_cache) < 4096:
-                self._str_json_cache[s] = cached
-        return cached
+        if _JSON_ESCAPE_RE.search(s) is None:
+            return f'"{s}"'
+        return json.dumps(s)
 
     def _json_default(self, item):
         if hasattr(item, "to_dict"):
@@ -510,23 +501,63 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
     def _is_int_like(v):
         return type(v) is int or (isinstance(v, numpy.integer) and not isinstance(v, bool))
 
+    @staticmethod
+    def _format_num(v):
+        if type(v) is int or (isinstance(v, numpy.integer) and not isinstance(v, bool)):
+            return str(int(v))
+        if isinstance(v, (float, numpy.floating)):
+            fv = float(v)
+            if math.isfinite(fv):
+                return str(fv)
+        return None
+
+    def _serialize_row_stmt(self, stmt: Row):
+        row = stmt._row
+        parts = []
+        encode_str = self._encode_str
+        is_int_like = self._is_int_like
+        for k, pos in stmt._schema.items():
+            if type(k) is not str:
+                return None
+            v = row[pos]
+            if v is None:
+                v_json = "null"
+            elif type(v) is bool:
+                v_json = "true" if v else "false"
+            elif is_int_like(v):
+                v_json = str(int(v))
+            elif type(v) is str:
+                v_json = encode_str(v)
+            elif isinstance(v, (float, numpy.floating)):
+                fv = float(v)
+                if not math.isfinite(fv):
+                    return None
+                v_json = str(fv)
+            else:
+                return None
+            parts.append(f"{encode_str(k)}: {v_json}")
+        return "{" + ", ".join(parts) + "}"
+
     def _serialize_stmt(self, stmt):
         sid = id(stmt)
         entry = self._stmt_json_cache.get(sid)
         if entry is not None and entry[0] is stmt:
             return entry[1]
-        s = json.dumps(stmt, default=self._json_default)
+        s = self._serialize_row_stmt(stmt) if type(stmt) is Row else None
+        if s is None:
+            s = json.dumps(stmt, default=self._json_default)
         self._stmt_json_cache.put(sid, (stmt, s))
         return s
 
     def _serialize_node(self, node: SFGNode):
-        if isinstance(node, SFGNode) and (
-            self._is_int_like(node.node_type)
+        line_no_json = self._format_num(node.line_no) if isinstance(node, SFGNode) else None
+        if (
+            line_no_json is not None
+            and self._is_int_like(node.node_type)
             and self._is_int_like(node.def_stmt_id)
             and self._is_int_like(node.index)
             and self._is_int_like(node.node_id)
             and self._is_int_like(node.context_id)
-            and self._is_int_like(node.line_no)
             and (type(node.name) is str or node.name is None or self._is_int_like(node.name))
             and (type(node.operation) is str or node.operation is None)
             and isinstance(node.access_path, list)
@@ -568,7 +599,7 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
                 return (
                     f"[{int(node.node_type)}, {int(node.def_stmt_id)}, {int(node.index)}, "
                     f"{int(node.node_id)}, {int(node.context_id)}, {name_json}, "
-                    f"{stmt_json}, {int(node.line_no)}, {op_json}, {ap_json}]"
+                    f"{stmt_json}, {line_no_json}, {op_json}, {ap_json}]"
                 )
         return json.dumps(node.to_tuple(), default=self._json_default)
 
@@ -578,7 +609,7 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         result = []
         for item in access_path:
             if isinstance(item, dict):
-                result.append(types.SimpleNamespace(**item))
+                result.append(AccessPoint(**item))
             else:
                 result.append(item)
         return result
@@ -597,6 +628,8 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         return node
 
     def _serialize_edge(self, edge: SFGEdge):
+        if edge is None:
+            return "null"
         if (
             isinstance(edge, SFGEdge)
             and self._is_int_like(edge.edge_type)
@@ -605,13 +638,17 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
             and self._is_int_like(edge.pos)
             and type(edge.name) is str
         ):
-            name_json = '""' if edge.name == "" else json.dumps(edge.name)
+            name_json = self._encode_str(edge.name)
             return f"[{int(edge.edge_type)}, {int(edge.stmt_id)}, {int(edge.round)}, {int(edge.pos)}, {name_json}]"
         return json.dumps(edge.to_tuple(), default=self._json_default)
 
     def _deserialize_edge(self, raw_edge):
+        if raw_edge is None:
+            return None
         if isinstance(raw_edge, str):
             raw_edge = json.loads(raw_edge)
+        if raw_edge is None:
+            return None
         return SFGEdge().from_tuple(tuple(raw_edge))
 
     def unflatten_item_dataframe_when_loading(self, method_id, item_df):

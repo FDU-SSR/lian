@@ -3,6 +3,7 @@
 import os,sys
 import inspect
 import importlib
+import importlib.util
 import dataclasses
 import pprint
 
@@ -156,14 +157,16 @@ class EventManager:
 
     def register_optional_event_handlers(self):
         def get_concrete_classes(module):
+            from lian.events.handler_template import EventHandlerManager
             classes = inspect.getmembers(module, inspect.isclass)
 
             for class_name, class_type in classes:
-                if (not inspect.isabstract(class_type)
-                    and len(class_type.__bases__) == 1
-                    and class_type.__bases__[0] != object
+                if (
+                    class_type.__module__ == module.__name__
+                    and not inspect.isabstract(class_type)
+                    and issubclass(class_type, EventHandlerManager)
+                    and class_type is not EventHandlerManager
                 ):
-                    # concrete_classes.append((class_name, class_type))
                     return class_type
 
             return None
@@ -171,12 +174,14 @@ class EventManager:
         def create_instance_from_path(app_path):
             module_name = "tmp_module"
             spec = importlib.util.spec_from_file_location(module_name, app_path)
+            if spec is None or spec.loader is None:
+                return
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
 
             concrete_class = get_concrete_classes(module)
             if concrete_class:
-                concrete_class(self)
+                concrete_class(self).enable()
 
         for path in self.optional_event_handler_paths:
             create_instance_from_path(path)

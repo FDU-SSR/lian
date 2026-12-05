@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 
+import collections
+import json
+import networkx as nx
+
 from lian.config import config
 from lian.config.constants import (
     ANALYSIS_PHASE_ID,
@@ -14,6 +18,11 @@ from lian.config.constants import (
 from lian.events.handler_template import EventData
 from lian.util import util
 from lian.util.loader import Loader
+from lian.util.parallel import can_fork_parallel, run_fork_dynamic
+from lian.common_structs.state_space import (
+    configure_state_id_stride,
+    get_global_state_id,
+)
 from lian.core.resolver import Resolver
 from lian.core.stmt_states import StmtStates
 from lian.common_structs import (
@@ -23,6 +32,7 @@ from lian.common_structs import (
     ComputeFrameStack,
     InterruptionData,
     MethodSummaryTemplate,
+    NullStateFlowGraph,
     P2ResultFlag,
     SFGEdge,
     SFGNode,
@@ -36,6 +46,85 @@ from lian.common_structs import (
 )
 from lian.core.prelim_semantics.reachability import ReachabilityMixin
 from lian.core.prelim_semantics.summary_builder import SummaryBuilderMixin
+
+
+_P2_PARALLEL_MIN_METHODS = 32
+_P2_SHARDED_LOADERS = (
+    "_stmt_status_p2_loader",
+    "_symbol_state_space_p2_loader",
+    "_symbol_state_space_summary_p2_loader",
+    "_symbol_graph_p2_loader",
+    "_defined_symbols_p2_loader",
+    "_defined_states_p2_loader",
+    "_callee_parameter_mapping_p2_loader",
+    "_state_flow_graph_p2_loader",
+    "_symbol_bit_vector_manager_p2_loader",
+    "_state_bit_vector_manager_p2_loader",
+)
+
+
+def _merge_class_member_dicts(existing: dict, incoming: dict) -> dict:
+    merged = dict(existing) if existing else {}
+    for field_name, inc_val in (incoming or {}).items():
+        if field_name not in merged:
+            merged[field_name] = inc_val
+            continue
+        ext_val = merged[field_name]
+        if (
+            isinstance(ext_val, dict) and "__snapshots__" in ext_val
+            and isinstance(inc_val, dict) and "__snapshots__" in inc_val
+        ):
+            snaps = list(ext_val["__snapshots__"])
+            seen = {json.dumps(s, sort_keys=True, default=str) for s in snaps}
+            for s in inc_val["__snapshots__"]:
+                if len(snaps) >= config.MAX_FIELD_STATES:
+                    break
+                k = json.dumps(s, sort_keys=True, default=str)
+                if k not in seen:
+                    seen.add(k)
+                    snaps.append(s)
+            merged[field_name] = {"__snapshots__": snaps}
+        elif isinstance(ext_val, set) and isinstance(inc_val, set):
+            merged[field_name] = ext_val | inc_val
+        else:
+            merged[field_name] = inc_val
+    return merged
+
+
+def _p2_level_worker(p2, worker_idx, num_workers, task_iter):
+    configure_state_id_stride(get_global_state_id() + worker_idx, num_workers)
+    sharded_loaders = [getattr(p2.loader, name) for name in _P2_SHARDED_LOADERS]
+    for loader_obj in sharded_loaders:
+        loader_obj.begin_worker_shard(worker_idx, num_workers)
+    members_loader = p2.loader._class_id_to_members_loader
+    members_loader.begin_worker_shard(worker_idx, num_workers)
+
+    base_analyzed = p2.analyzed_method_list
+    p2.analyzed_method_list = set(base_analyzed)
+    p2.call_graph = CallGraph()
+
+    for method_ids in task_iter:
+        for method_id in method_ids:
+            if method_id not in p2.analyzed_method_list:
+                p2.analyze_method(method_id)
+
+    new_analyzed = p2.analyzed_method_list - base_analyzed
+    tmpl_records = p2.loader._method_summary_template_loader.method_summary_records
+    du_records = p2.loader._method_def_use_summary_loader.method_summary_records
+    sharded_results = {
+        name: loader_obj.finish_worker_shard()
+        for name, loader_obj in zip(_P2_SHARDED_LOADERS, sharded_loaders)
+    }
+    members_shard = members_loader.finish_worker_shard()
+    return {
+        "sharded_loaders": sharded_results,
+        "members_shard": members_shard,
+        "new_analyzed": new_analyzed,
+        "summary_templates": {mid: tmpl_records[mid] for mid in new_analyzed if mid in tmpl_records},
+        "def_use_summaries": {mid: du_records[mid] for mid in new_analyzed if mid in du_records},
+        "call_graph_edges": list(p2.call_graph.graph.edges(data="weight")),
+        "next_state_id": get_global_state_id(),
+    }
 
 
 class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
@@ -116,6 +205,8 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         self.adjust_defined_symbols_and_init_bit_vector(frame, method_id)
         self.adjust_defined_states_and_init_bit_vector(frame, method_id)
         self._compute_dead_temp_pruning_plan(frame)
+        if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
+            self.loader.evict_p1_decoded_method(method_id)
 
         return frame
 
@@ -273,6 +364,14 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 fusion_state = frame.stmt_state_analysis.fuse_states_to_one_state(states_with_same_id, stmt_id, stmt, status)
                 each_symbol_in_states -= states_with_same_id
                 each_symbol_in_states |= fusion_state
+            if (
+                config.MAX_FIELD_STATES > 0
+                and len(each_symbol_in_states) > config.MAX_FIELD_STATES
+                and hasattr(frame.stmt_state_analysis, "widen_state_indexes")
+            ):
+                symbol_id_to_state_index[symbol_id] = frame.stmt_state_analysis.widen_state_indexes(
+                    each_symbol_in_states, config.MAX_FIELD_STATES, stmt_id, stmt, status
+                )
         return symbol_id_to_state_index
 
     def generate_external_symbol_states(self, frame: ComputeFrame, stmt_id, symbol_id, used_symbol, method_summary):
@@ -389,54 +488,54 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                     method_summary.used_external_symbols[symbol_id] = state_indexes
 
                     # add one edge from symbol to states
-
-                    tmp_context = None
-                    if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
-                        tmp_context = frame.get_context()
-                    used_symbol_node = SFGNode(
-                        node_type=SFG_NODE_KIND.SYMBOL,
-                        def_stmt_id=used_symbol.stmt_id,
-                        index=used_symbol_index,
-                        node_id=used_symbol.symbol_id,
-                        name=used_symbol.name,
-                        context=tmp_context,
-                    )
-                    stmt_node = SFGEdge(
-                        edge_type=SFG_EDGE_KIND.SYMBOL_STATE,
-                        stmt_id=stmt_id,
-                    )
-                    for state_index in state_indexes:
-                        tmp_state = frame.symbol_state_space[state_index]
-                        if not isinstance(tmp_state, State):
-                            continue
-
-                        frame.state_flow_graph.add_edge(
-                            used_symbol_node,
-                            SFGNode(
-                                node_type=SFG_NODE_KIND.STATE,
-                                def_stmt_id=tmp_state.stmt_id,
-                                index=state_index,
-                                node_id=tmp_state.state_id,
-                                access_path=tmp_state.access_path,
-                            ),
-                            stmt_node
+                    if frame.state_flow_graph:
+                        tmp_context = None
+                        if self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS:
+                            tmp_context = frame.get_context()
+                        used_symbol_node = SFGNode(
+                            node_type=SFG_NODE_KIND.SYMBOL,
+                            def_stmt_id=used_symbol.stmt_id,
+                            index=used_symbol_index,
+                            node_id=used_symbol.symbol_id,
+                            name=used_symbol.name,
+                            context=tmp_context,
                         )
+                        stmt_node = SFGEdge(
+                            edge_type=SFG_EDGE_KIND.SYMBOL_STATE,
+                            stmt_id=stmt_id,
+                        )
+                        for state_index in state_indexes:
+                            tmp_state = frame.symbol_state_space[state_index]
+                            if not isinstance(tmp_state, State):
+                                continue
 
-                        frame.state_flow_graph.add_edge(
-                            used_symbol_node,
-                            SFGNode(
-                                node_type=SFG_NODE_KIND.STMT,
-                                def_stmt_id=stmt_id,
-                                name=stmt.operation,
-                                context=tmp_context,
-                                stmt=stmt,
-                            ),
-                            SFGEdge(
-                                edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED,
-                                stmt_id=stmt_id,
-                                pos=used_symbol_pos
+                            frame.state_flow_graph.add_edge(
+                                used_symbol_node,
+                                SFGNode(
+                                    node_type=SFG_NODE_KIND.STATE,
+                                    def_stmt_id=tmp_state.stmt_id,
+                                    index=state_index,
+                                    node_id=tmp_state.state_id,
+                                    access_path=tmp_state.access_path,
+                                ),
+                                stmt_node
                             )
-                        )
+
+                            frame.state_flow_graph.add_edge(
+                                used_symbol_node,
+                                SFGNode(
+                                    node_type=SFG_NODE_KIND.STMT,
+                                    def_stmt_id=stmt_id,
+                                    name=stmt.operation,
+                                    context=tmp_context,
+                                    stmt=stmt,
+                                ),
+                                SFGEdge(
+                                    edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED,
+                                    stmt_id=stmt_id,
+                                    pos=used_symbol_pos
+                                )
+                            )
 
                 new_state_indexes = set()
                 for index in method_summary.used_external_symbols[symbol_id]:
@@ -504,7 +603,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
     @profile
     def add_sfg_edge_of_defined_symbol_to_state(self, stmt_id, stmt, status, frame:ComputeFrame, old_defined_symbol_states):
-        if stmt.operation == "variable_decl":
+        if not frame.state_flow_graph or stmt.operation == "variable_decl":
             return
         for each_symbol_index in [status.defined_symbol, *status.implicitly_defined_symbols]:
             defined_symbol = frame.symbol_state_space[each_symbol_index]
@@ -531,6 +630,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                         index=each_symbol_index,
                         node_id=defined_symbol.symbol_id,
                         name=defined_symbol.name,
+                        context=tmp_context,
                     ),
                     SFGNode(
                         node_type=SFG_NODE_KIND.STATE,
@@ -560,6 +660,8 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         frame.latest_source_cache = {}
 
         if not symbol_graph.has_node(stmt_id) :
+            status.in_state_bits = self.collect_in_state_bits(stmt_id, stmt, frame)
+            status.out_state_bits = status.in_state_bits
             return P2ResultFlag()
 
         # collect in state bits
@@ -583,9 +685,9 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         method_summary = frame.method_summary_template
         continue_flag = self.complete_in_states_and_check_continue_flag(stmt_id, frame, stmt, status, in_states, method_summary)
         if not continue_flag:
+            self.restore_states_of_defined_symbol_and_status(stmt_id, frame, status, old_defined_symbol_states, old_implicitly_defined_symbols, old_status_defined_states)
             if status.in_state_bits != old_in_state_bits:
                 status.out_state_bits = status.in_state_bits
-            self.restore_states_of_defined_symbol_and_status(stmt_id, frame, status, old_defined_symbol_states, old_implicitly_defined_symbols, old_status_defined_states)
             return P2ResultFlag()
 
         self.unset_states_of_defined_symbol(stmt_id, frame, status)
@@ -623,7 +725,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 self.get_next_stmts_for_state_analysis(stmt_id, symbol_graph)
             )
 
-        if change_flag.state_changed or change_flag.symbol_def_changed:
+        if frame.state_flow_graph and (change_flag.state_changed or change_flag.symbol_def_changed):
             self.add_sfg_edge_of_defined_symbol_to_state(stmt_id, stmt, status, frame, old_defined_symbol_states)
 
         return change_flag
@@ -631,24 +733,36 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
     @profile
     def analyze_stmts(self, frame: ComputeFrame):
         # perf counters (debug only)
+        check_budget = (
+            self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
+            and config.MAX_ENTRY_SECONDS > 0
+            and hasattr(self, "_entry_budget_exhausted")
+        )
+        step_counter = 0
         while len(frame.stmt_worklist) != 0:
+            if check_budget:
+                step_counter += 1
+                if (step_counter & 0xFF) == 0 and self._entry_budget_exhausted(
+                    frame.method_id, frame.symbol_state_space
+                ):
+                    break
             stmt_id = frame.stmt_worklist.peek()
             if stmt_id <= 0 or stmt_id not in frame.stmt_counters:
                 frame.stmt_worklist.pop()
                 continue
 
             stmt = frame.unit_gir.get_stmt_by_id(stmt_id)
+            if stmt is None:
+                frame.stmt_worklist.pop()
+                continue
             if stmt_id in frame.loop_total_rounds:
                 if frame.stmt_counters[stmt_id] <= frame.loop_total_rounds[stmt_id]:
-                    frame.stmt_worklist.add(util.graph_successors(frame.cfg, stmt_id))
                     frame.stmts_with_symbol_update.add(stmt_id)
                 else:
                     frame.stmt_worklist.pop()
                     continue
             else:
-                if frame.stmt_counters[stmt_id] < self.max_analysis_round:
-                    frame.stmt_worklist.add(util.graph_successors(frame.cfg, stmt_id))
-                else:
+                if frame.stmt_counters[stmt_id] >= self.max_analysis_round:
                     frame.stmt_worklist.pop()
                     continue
 
@@ -676,12 +790,23 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 self.update_method_def_use_summary(stmt_id, frame)
 
             frame.stmt_worklist.pop()
+            frame.stmt_worklist.add(util.graph_successors(frame.cfg, stmt_id))
             frame.stmt_counters[stmt_id] += 1
             frame.is_first_round[stmt_id] = False
 
+    def _make_p2_sfg(self, method_id):
+        options = getattr(self, "options", None)
+        if options is not None and (
+            getattr(options, "debug", False)
+            or getattr(options, "complete_graph", False)
+            or getattr(options, "graph", False)
+        ):
+            return None
+        return NullStateFlowGraph(method_id)
+
     @profile
     def analyze_method(self, method_id):
-        current_frame = ComputeFrame(method_id=method_id, loader=self.loader)
+        current_frame = ComputeFrame(method_id=method_id, loader=self.loader, state_flow_graph=self._make_p2_sfg(method_id))
         frame_stack = ComputeFrameStack().add(current_frame)
         while len(frame_stack) != 0:
             frame = frame_stack.peek()
@@ -711,7 +836,8 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                                 method_id = callee_id,
                                 caller_id = data.caller_id,
                                 call_stmt_id = data.call_stmt_id,
-                                loader = self.loader
+                                loader = self.loader,
+                                state_flow_graph = self._make_p2_sfg(callee_id),
                             )
                             frame_stack.add(new_frame)
                 # new_frame = ComputeFrame(method_id = data.method_id, caller_id = data.caller_id, call_stmt_id = data.call_stmt_id, loader = self.loader)
@@ -724,26 +850,194 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
             self.generate_and_save_analysis_summary(frame, frame.method_summary_template)
             self.loader.save_stmt_status_p2(frame.method_id, frame.stmt_id_to_status)
-            self.loader.save_symbol_bit_vector_p2(frame.method_id, frame.symbol_bit_vector_manager)
-            self.loader.save_state_bit_vector_p2(frame.method_id, frame.state_bit_vector_manager)
+            if self.options.debug:
+                self.loader.save_symbol_bit_vector_p2(frame.method_id, frame.symbol_bit_vector_manager)
+                self.loader.save_state_bit_vector_p2(frame.method_id, frame.state_bit_vector_manager)
             self.loader.save_symbol_state_space_p2(frame.method_id, frame.symbol_state_space)
             self.loader.save_method_symbol_graph_p2(frame.method_id, frame.symbol_graph.graph)
             self.loader.save_method_defined_symbols_p2(frame.method_id, frame.defined_symbols)
             self.loader.save_method_defined_states_p2(frame.method_id, frame.defined_states)
             self.loader.save_method_def_use_summary(frame.method_id, frame.method_def_use_summary)
-            self.loader.save_method_sfg(frame.method_id, frame.state_flow_graph.graph)
-            self.save_graph_to_dot(frame.state_flow_graph.graph, frame.method_id, self.analysis_phase_id, frame.symbol_state_space)
+            if frame.state_flow_graph:
+                self.loader.save_method_sfg(frame.method_id, frame.state_flow_graph.graph)
+                self.save_graph_to_dot(frame.state_flow_graph.graph, frame.method_id, self.analysis_phase_id, frame.symbol_state_space)
 
             if frame.method_id not in self._p2_total_methods_set:
                 self._p2_total_methods_set.add(frame.method_id)
 
             frame_stack.pop()
+            frame.stmt_state_analysis = None
+            frame.frame_stack = None
 
     def sort_methods_by_unit_id(self, methods):
-        return sorted(list(methods), key=lambda method: self.loader.convert_method_id_to_unit_id(method))
+        return sorted(methods, key=lambda method: (self.loader.convert_method_id_to_unit_id(method), method))
 
     def reversed_methods_by_unit_id(self, methods):
         return reversed(self.sort_methods_by_unit_id(methods))
+
+    def _build_unit_scc_levels(self, methods, num_workers):
+        unit_to_methods = collections.defaultdict(list)
+        orphan_methods = []
+        for mid in methods:
+            uid = self.loader.convert_method_id_to_unit_id(mid)
+            if uid > 0:
+                unit_to_methods[uid].append(mid)
+            else:
+                orphan_methods.append(mid)
+
+        orphan_methods.sort(reverse=True)
+        for uid in unit_to_methods:
+            unit_to_methods[uid].sort(reverse=True)
+
+        method_to_unit = {
+            mid: uid for uid, mids in unit_to_methods.items() for mid in mids
+        }
+        bcg_unit_graph = nx.DiGraph()
+        bcg_unit_graph.add_nodes_from(unit_to_methods.keys())
+        bcg = self.loader.get_classified_method_call()
+        if bcg is not None and bcg.graph is not None:
+            for u, v in bcg.graph.edges():
+                uu = method_to_unit.get(u)
+                uv = method_to_unit.get(v)
+                if uu is not None and uv is not None and uu != uv:
+                    bcg_unit_graph.add_edge(uu, uv)
+
+        def _condense_levels(g):
+            if g.number_of_nodes() == 0:
+                return [], 0
+            cond = nx.condensation(g)
+            scc_level = {}
+            for scc_id in reversed(list(nx.topological_sort(cond))):
+                succs = list(cond.successors(scc_id))
+                scc_level[scc_id] = 0 if not succs else 1 + max(scc_level[s] for s in succs)
+            max_lvl = max(scc_level.values()) if scc_level else -1
+            levels = [[] for _ in range(max_lvl + 1)]
+            max_scc_methods = 0
+            for scc_id, lvl in scc_level.items():
+                members = tuple(sorted(cond.nodes[scc_id]["members"], reverse=True))
+                scc_m = sum(len(unit_to_methods[u]) for u in members)
+                if scc_m > max_scc_methods:
+                    max_scc_methods = scc_m
+                levels[lvl].append(members)
+            return levels, max_scc_methods
+
+        chosen_levels, _ = _condense_levels(bcg_unit_graph)
+        imp_deps = self.loader.get_import_deps()
+        if imp_deps is not None and imp_deps.number_of_edges() > 0:
+            comb = bcg_unit_graph.copy()
+            for uu, uv in imp_deps.edges():
+                if uu in unit_to_methods and uv in unit_to_methods and uu != uv:
+                    comb.add_edge(uu, uv)
+            comb_levels, comb_max_scc = _condense_levels(comb)
+            if comb_max_scc <= max(512, len(methods) // (num_workers * 2)) and len(comb_levels) <= 16:
+                chosen_levels = comb_levels
+
+        split_limit = max(512, len(methods) // 2)
+        final_levels = []
+        for lvl_tasks in chosen_levels:
+            expanded = []
+            for scc_units in lvl_tasks:
+                if len(scc_units) > 1 and sum(len(unit_to_methods[u]) for u in scc_units) > split_limit:
+                    expanded.extend((u,) for u in scc_units)
+                else:
+                    expanded.append(scc_units)
+            final_levels.append(expanded)
+
+        return orphan_methods, final_levels, unit_to_methods
+
+    def _merge_p2_worker_results(self, results):
+        members_loader = self.loader._class_id_to_members_loader
+        tmpl_records = self.loader._method_summary_template_loader.method_summary_records
+        du_loader = self.loader._method_def_use_summary_loader
+        du_records = du_loader.method_summary_records
+
+        written_class_ids_so_far = set()
+        merged_conflicts = {}
+        max_next_state_id = get_global_state_id()
+
+        for res in results:
+            for name in _P2_SHARDED_LOADERS:
+                written, next_bundle_id = res["sharded_loaders"][name]
+                getattr(self.loader, name).merge_worker_shard(written, next_bundle_id)
+
+            written_members, members_next_bid = res["members_shard"]
+            if written_members:
+                conflicts = [cid for cid in written_members if cid in written_class_ids_so_far]
+                prev_snapshots = {}
+                for cid in conflicts:
+                    prev_val = merged_conflicts.get(cid)
+                    if prev_val is None:
+                        prev_val = members_loader.get_item_by_id(cid) or {}
+                    prev_snapshots[cid] = dict(prev_val)
+
+                members_loader.merge_worker_shard(written_members, members_next_bid)
+                for cid in conflicts:
+                    incoming = members_loader.get_item_by_id(cid) or {}
+                    merged_conflicts[cid] = _merge_class_member_dicts(prev_snapshots[cid], incoming)
+                written_class_ids_so_far.update(written_members.keys())
+
+            self.analyzed_method_list.update(res["new_analyzed"])
+            self._p2_total_methods_set.update(res["new_analyzed"])
+            tmpl_records.update(res["summary_templates"])
+            du_records.update(res["def_use_summaries"])
+            for u, v, w in res["call_graph_edges"]:
+                self.call_graph.add_edge(u, v, w)
+            if res["next_state_id"] > max_next_state_id:
+                max_next_state_id = res["next_state_id"]
+
+        for cid, merged_dict in merged_conflicts.items():
+            members_loader.save(cid, merged_dict)
+
+        du_loader._normalized_summary_cache.clean()
+        configure_state_id_stride(max_next_state_id, 1)
+
+    def _run_methods_parallel(self, methods, num_workers):
+        if not methods:
+            return
+        orphan_methods, levels, unit_to_methods = self._build_unit_scc_levels(methods, num_workers)
+        for method_id in orphan_methods:
+            if method_id not in self.analyzed_method_list:
+                self.analyze_method(method_id)
+
+        members_loader = self.loader._class_id_to_members_loader
+        for level_tasks in levels:
+            task_method_lists = []
+            for scc_units in level_tasks:
+                mids = [
+                    mid
+                    for uid in scc_units
+                    for mid in unit_to_methods[uid]
+                    if mid not in self.analyzed_method_list
+                ]
+                if not mids:
+                    continue
+                stmt_weight = sum(len(self.loader.convert_unit_id_to_stmt_ids(uid)) for uid in scc_units)
+                task_method_lists.append((stmt_weight, scc_units[0], mids))
+
+            rem_count = sum(len(mids) for _, _, mids in task_method_lists)
+            if rem_count == 0:
+                continue
+
+            if len(task_method_lists) < 2 or rem_count < _P2_PARALLEL_MIN_METHODS:
+                for _, _, mids in sorted(task_method_lists, key=lambda item: -item[1]):
+                    for method_id in mids:
+                        if method_id not in self.analyzed_method_list:
+                            self.analyze_method(method_id)
+                continue
+
+            for name in _P2_SHARDED_LOADERS:
+                getattr(self.loader, name).export()
+            members_loader.export()
+
+            task_method_lists.sort(key=lambda item: (-item[0], -item[1]))
+            worker_count = min(num_workers, len(task_method_lists))
+            results = run_fork_dynamic(
+                self,
+                [mids for _, _, mids in task_method_lists],
+                _p2_level_worker,
+                worker_count,
+            )
+            self._merge_p2_worker_results(results)
 
     def run(self):
         if not self.options.quiet:
@@ -751,16 +1045,25 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
         # analyze all methods
         grouped_methods:SimplyGroupedMethodTypes = self.loader.get_grouped_methods()
+        direct_methods = grouped_methods.get_methods_with_direct_call()
+        dynamic_methods = grouped_methods.get_methods_with_dynamic_call()
         # initialize total method set for progress printing
-        self._p2_total_methods_set = set(grouped_methods.get_methods_with_direct_call()) | set(grouped_methods.get_methods_with_dynamic_call())
-        for method_id in grouped_methods.get_methods_with_direct_call():
-            if method_id not in self.analyzed_method_list:
-                self.analyze_method(method_id)
+        self._p2_total_methods_set = set(direct_methods) | set(dynamic_methods)
+        num_workers = can_fork_parallel(
+            self.options.cores, max(len(direct_methods), len(dynamic_methods))
+        )
+        if num_workers > 1:
+            self._run_methods_parallel(direct_methods, num_workers)
+            self._run_methods_parallel(dynamic_methods, num_workers)
+        else:
+            for method_id in self.reversed_methods_by_unit_id(direct_methods):
+                if method_id not in self.analyzed_method_list:
+                    self.analyze_method(method_id)
 
-        # in every round only analyze the stmts once
-        for method_id in grouped_methods.get_methods_with_dynamic_call():
-            if method_id not in self.analyzed_method_list:
-                self.analyze_method(method_id)
+            # in every round only analyze the stmts once
+            for method_id in self.reversed_methods_by_unit_id(dynamic_methods):
+                if method_id not in self.analyzed_method_list:
+                    self.analyze_method(method_id)
 
         # save all results here
         self.loader.save_call_graph_p2(self.call_graph)

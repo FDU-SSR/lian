@@ -107,8 +107,7 @@ def apply_async(data: EventData):
     real_method_ids = loader.convert_method_name_to_method_ids("on_node_execution")
     real_positional_args = []
     positional_args = args.positional_args
-    args_tuple = (None, None)
-
+    args_tuple = set()
     for arg_index, arg_set in enumerate(positional_args):
         if arg_index == 0:
             continue
@@ -162,8 +161,8 @@ def init(data: EventData):
     real_method_ids = loader.convert_method_name_to_method_ids("__init__")
     method_ids = set()
     for method_id in real_method_ids:
-        stmt = loader.get_stmt_gir(method_id)
-        if stmt.start_row == 167:
+        method_stmt = loader.get_stmt_gir(method_id)
+        if method_stmt is not None and method_stmt.start_row == 167:
             method_ids.add(method_id)
             break
 
@@ -190,7 +189,7 @@ def executor_class(data: EventData):
         if loader.convert_method_id_to_class_id(real_method_id) in class_ids:
             res = real_method_id
             break
-    real_method_ids = {res}
+    real_method_ids = {res} if res > 0 else set()
     # TODO 已经找到了正确的callee_id，待傲寒补充参数的传递
     # self.model_executor = executor_class(vllm_config=vllm_config, )
     # 将executor_class写死到ExecutorBase.__init__方法上去

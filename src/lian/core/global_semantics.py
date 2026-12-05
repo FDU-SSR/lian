@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
-import os,sys
+import gc
+import os, sys
+import time
 import pprint
 import copy
 from os.path import commonprefix
@@ -20,6 +22,7 @@ from lian.config.constants import (
     SENSITIVE_OPERATIONS
 )
 from lian.common_structs import (
+    BitVectorManager,
     MetaComputeFrame,
     P2ResultFlag,
     Symbol,
@@ -51,7 +54,48 @@ from lian.util.gir_block import GIRBlockViewer
 from lian.util.loader import Loader
 from lian.core.resolver import Resolver
 from lian.core.global_stmt_states import GlobalStmtStates
+from lian.common_structs.state_space import (
+    configure_state_id_stride,
+    get_global_state_id,
+)
+from lian.util.parallel import can_fork_parallel, run_fork_dynamic
 from networkx.generators.classic import complete_graph
+
+
+_P3_SHARDED_LOADERS = (
+    "_state_flow_graph_p3_loader",
+    "_callee_parameter_mapping_p3_loader",
+    "_class_id_to_members_loader",
+    "_stmt_status_p3_loader",
+    "_defined_symbols_p3_loader",
+    "_symbol_state_space_p3_loader",
+)
+
+
+def _p3_entry_worker(p3, worker_idx, num_workers, entry_iter):
+    configure_state_id_stride(get_global_state_id() + worker_idx, num_workers)
+    sharded_loaders = [getattr(p3.loader, name) for name in _P3_SHARDED_LOADERS]
+    for loader_obj in sharded_loaders:
+        loader_obj.begin_worker_shard(worker_idx, num_workers)
+
+    p3.path_manager = PathManager()
+    p3.caller_unknown_callee_edge = {}
+    p3.loader._method_summary_instance_loader.method_summary_records = {}
+
+    for entry_point in entry_iter:
+        p3._analyze_single_entry(entry_point)
+
+    sharded_results = {
+        name: loader_obj.finish_worker_shard()
+        for name, loader_obj in zip(_P3_SHARDED_LOADERS, sharded_loaders)
+    }
+    return {
+        "sharded_loaders": sharded_results,
+        "paths": list(p3.path_manager.iter_paths()),
+        "caller_unknown_callee_edge": p3.caller_unknown_callee_edge,
+        "summary_instances": p3.loader._method_summary_instance_loader.method_summary_records,
+        "next_state_id": get_global_state_id(),
+    }
 
 
 class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
@@ -64,6 +108,25 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         self.caller_unknown_callee_edge = {}
         self.call_site_analyze_counter = {}
         self.context_analyze_counter = {}
+        self.entry_summary_instances = {}
+        self.entry_last_summary = {}
+        self.entry_context_memo = {}
+        self._entry_start_time = 0.0
+        self._entry_budget_reported = False
+
+    def _entry_budget_exhausted(self, entry_point, global_space):
+        if config.MAX_ENTRY_SECONDS <= 0 or self._entry_start_time <= 0.0:
+            return False
+        elapsed = time.monotonic() - self._entry_start_time
+        if elapsed <= config.MAX_ENTRY_SECONDS:
+            return False
+        if not self._entry_budget_reported:
+            self._entry_budget_reported = True
+            util.warn(
+                f"[EntryCap] entry={entry_point} exceeded {config.MAX_ENTRY_SECONDS}s, "
+                f"truncating remaining frames ({len(global_space)} space items produced so far)"
+            )
+        return True
 
     def _describe_method_context(self, method_id):
         method_name = "<unknown>"
@@ -282,9 +345,6 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 frame.method_def_use_summary.local_symbol_ids
             )
 
-            for stmt in frame.stmt_worklist:
-                frame.stmts_with_symbol_update.add(stmt)
-
             frame.stmt_state_analysis = GlobalStmtStates(
                 analysis_phase_id = self.analysis_phase_id,
                 event_manager = self.event_manager,
@@ -293,7 +353,11 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 compute_frame = frame,
                 path_manager = self.path_manager,
                 caller_unknown_callee_edge = self.caller_unknown_callee_edge,
+                analyzed_method_list=self.analyzed_method_list,
                 complete_graph=self.options.complete_graph,
+                entry_summary_instances=self.entry_summary_instances,
+                entry_last_summary=self.entry_last_summary,
+                entry_context_memo=self.entry_context_memo,
             )
 
             self.adjust_index_of_status_space(
@@ -332,7 +396,11 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             compute_frame = frame,
             path_manager = self.path_manager,
             caller_unknown_callee_edge = self.caller_unknown_callee_edge,
+            analyzed_method_list=self.analyzed_method_list,
             complete_graph=self.options.complete_graph,
+            entry_summary_instances=self.entry_summary_instances,
+            entry_last_summary=self.entry_last_summary,
+            entry_context_memo=self.entry_context_memo,
         )
 
         frame.stmt_worklist = SimpleWorkList(graph = frame.cfg)
@@ -355,19 +423,23 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             stmt_id: stmt_status.copy()
             for stmt_id, stmt_status in (source_status or {}).items()
         }
-        source_symbol_bit_vector = self.loader.get_symbol_bit_vector_p2(method_id)
-        symbol_bit_vector_manager = (
-            source_symbol_bit_vector.copy() if source_symbol_bit_vector else None
-        )
-        source_state_bit_vector = self.loader.get_state_bit_vector_p2(method_id)
-        state_bit_vector_manager = (
-            source_state_bit_vector.copy() if source_state_bit_vector else None
-        )
+        if self.options.debug:
+            source_symbol_bit_vector = self.loader.get_symbol_bit_vector_p2(method_id)
+            symbol_bit_vector_manager = (
+                source_symbol_bit_vector.copy() if source_symbol_bit_vector else BitVectorManager()
+            )
+            source_state_bit_vector = self.loader.get_state_bit_vector_p2(method_id)
+            state_bit_vector_manager = (
+                source_state_bit_vector.copy() if source_state_bit_vector else BitVectorManager()
+            )
+        else:
+            symbol_bit_vector_manager = BitVectorManager()
+            state_bit_vector_manager = BitVectorManager()
         frame.symbol_bit_vector_manager = symbol_bit_vector_manager
         frame.state_bit_vector_manager = state_bit_vector_manager
         source_method_summary = self.loader.get_method_summary_template(method_id)
         method_summary_template = (
-            source_method_summary.copy() if source_method_summary else None
+            source_method_summary.copy() if source_method_summary else MethodSummaryTemplate(method_id)
         )
         frame.method_summary_template = method_summary_template
         baseline_index = len(global_space)
@@ -433,8 +505,10 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             resolved_state_indexes = self.resolver.resolve_symbol_states(old_key_state, frame.frame_stack, frame, stmt_id, stmt, status)
             util.add_to_dict_with_default_set(frame.method_summary_instance.resolver_result, old_key_state_index, resolved_state_indexes)
             for each_resolved_state_index in resolved_state_indexes:
-                each_resolved_state: State = frame.symbol_state_space[each_resolved_state_index]
-                each_resolved_state.state_id = old_key_state.state_id
+                if each_resolved_state_index >= old_length:
+                    each_resolved_state = frame.symbol_state_space[each_resolved_state_index]
+                    if isinstance(each_resolved_state, State):
+                        each_resolved_state.state_id = old_key_state.state_id
             new_state_indexes.update(resolved_state_indexes)
 
         # append callee space to caller space
@@ -468,7 +542,12 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
     #     last_frame.summary_collection[key] = summary_data
 
     def analyze_frame_stack(self, frame_stack: ComputeFrameStack, global_space, sfg: StateFlowGraph):
+        if getattr(self, "_entry_start_time", 0.0) <= 0.0:
+            self._entry_start_time = time.monotonic()
+        entry_point = frame_stack[1].method_id if len(frame_stack) >= 2 and frame_stack[1] is not None else -1
         while len(frame_stack) >= 2:
+            if self._entry_budget_exhausted(entry_point, global_space):
+                break
             # get current compute frame
             frame: ComputeFrame = frame_stack.peek()
             if frame.is_meta_frame:
@@ -501,6 +580,9 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                             call_site_analyze_counter=self.call_site_analyze_counter,
                             context_analyze_counter=self.context_analyze_counter,
                         )
+                        pending_sigs = getattr(frame, "_pending_callee_sigs", None)
+                        if pending_sigs and key in pending_sigs:
+                            new_frame._context_memo_sig = pending_sigs.pop(key)
                         frame_stack.add(new_frame)
                         children_done_flag = False
                         break
@@ -534,17 +616,33 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             # summary_data = self.generate_analysis_summary_and_s2space(frame)
             # self.save_result_to_last_frame_v3(frame_stack, frame, summary_data)
             summary = self.generate_and_save_analysis_summary(frame, frame.method_summary_instance)
-            # TODO: if there is already a summary for this context, we need to merge the two summaries
-            self.loader.save_method_summary_instance(context_id, summary)
-            self.loader.save_stmt_status_p3(context_id, frame.stmt_id_to_status)
-            self.loader.save_method_defined_symbols_p3(context_id, frame.defined_symbols)
+            self.entry_summary_instances[context_id] = summary
+            self.entry_last_summary[frame.method_id] = summary
+            sig = getattr(frame, "_context_memo_sig", None)
+            if sig is not None:
+                self.entry_context_memo[sig] = (
+                    summary,
+                    getattr(frame, "_param_sfg_nodes", None),
+                )
+            if self.options.debug:
+                self.loader.save_method_summary_instance(context_id, summary)
+                self.loader.save_stmt_status_p3(context_id, frame.stmt_id_to_status)
+                self.loader.save_method_defined_symbols_p3(context_id, frame.defined_symbols)
             # self.loader.save_symbol_bit_vector_p3(context_id, frame.symbol_bit_vector_manager)
             # self.loader.save_state_bit_vector_p3(context_id, frame.state_bit_vector_manager)
             # self.loader.save_method_symbol_graph_p3(context_id, frame.symbol_graph.graph)
 
             frame_stack.pop()
+            frame.stmt_state_analysis = None
+            frame.frame_stack = None
             if not self.options.quiet:
                 print(f"<method {frame.method_id}> is Done")
+
+        while len(frame_stack) >= 2:
+            rem_frame = frame_stack.pop()
+            if rem_frame is not None and not getattr(rem_frame, "is_meta_frame", False):
+                rem_frame.stmt_state_analysis = None
+                rem_frame.frame_stack = None
 
         # meta_frame: MetaComputeFrame = frame_stack[0]
         # return meta_frame.summary_collection
@@ -563,6 +661,57 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         frame_stack.add(entry_frame)
         return frame_stack
 
+    def _analyze_single_entry(self, entry_point):
+        global_space = SymbolStateSpace()
+        self.call_site_analyze_counter = {}
+        self.context_analyze_counter = {}
+        self.entry_summary_instances = {}
+        self.entry_last_summary = {}
+        self.entry_context_memo = {}
+        self._entry_start_time = time.monotonic()
+        self._entry_budget_reported = False
+        sfg = StateFlowGraph(entry_point)
+        frame_stack = self.init_frame_stack(entry_point, global_space, sfg)
+        self.analyze_frame_stack(frame_stack, global_space, sfg)
+        self.loader.save_global_sfg_by_entry_point(entry_point, sfg)
+        self.save_graph_to_dot(sfg.graph, entry_point, self.analysis_phase_id, global_space)
+        if self.options.debug:
+            self.loader.save_symbol_state_space_p3(entry_point, global_space)
+        self.entry_summary_instances.clear()
+        self.entry_last_summary.clear()
+        self.entry_context_memo.clear()
+        need_gc = len(global_space) >= 200000
+        del frame_stack, sfg, global_space
+        if need_gc:
+            gc.collect()
+
+    def _run_entries_parallel(self, entry_points, num_workers):
+        for name in _P3_SHARDED_LOADERS:
+            getattr(self.loader, name).export()
+
+        ordered_entries = sorted(
+            entry_points,
+            key=lambda ep: (-len(self.loader.convert_method_id_to_stmt_ids(ep)), ep),
+        )
+        results = run_fork_dynamic(self, ordered_entries, _p3_entry_worker, num_workers)
+
+        summary_loader = self.loader._method_summary_instance_loader
+        max_next_state_id = get_global_state_id()
+        for res in results:
+            for name in _P3_SHARDED_LOADERS:
+                written, next_bundle_id = res["sharded_loaders"][name]
+                getattr(self.loader, name).merge_worker_shard(written, next_bundle_id)
+            for call_path in res["paths"]:
+                self.path_manager.add_path(call_path)
+            for caller_key, edges in res["caller_unknown_callee_edge"].items():
+                self.caller_unknown_callee_edge.setdefault(caller_key, set()).update(edges)
+            if res["summary_instances"]:
+                summary_loader.method_summary_records.update(res["summary_instances"])
+            if res["next_state_id"] > max_next_state_id:
+                max_next_state_id = res["next_state_id"]
+
+        configure_state_id_stride(max_next_state_id, 1)
+
     def run(self):
         if not self.options.quiet:
             print("\n########### # Phase III: Global (Top-down) Semantic Analysis ##########")
@@ -570,21 +719,17 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         if not self.options.enable_p2:
             self.max_analysis_round = config.MAX_ANALYSIS_ROUND_FOR_PRELIM_ANALYSIS
         
-        entry_points = self.loader.get_entry_points()
-        entry_count = len(entry_points)
-        for entry_index, entry_point in enumerate(entry_points, start=1):
-            if not self.options.quiet:
-                print(f"[P3] entry {entry_index}/{entry_count} started: {entry_point}")
-            global_space = SymbolStateSpace()
-            self.call_site_analyze_counter = {}
-            self.context_analyze_counter = {}
-            sfg = StateFlowGraph(entry_point)
-            frame_stack = self.init_frame_stack(entry_point, global_space, sfg)
-            self.analyze_frame_stack(frame_stack, global_space, sfg)
-            self.loader.save_global_sfg_by_entry_point(entry_point, sfg)
-            self.save_graph_to_dot(sfg.graph, entry_point, self.analysis_phase_id, global_space)
-            self.loader.save_symbol_state_space_p3(entry_point, global_space)
-            if not self.options.quiet:
-                print(f"[P3] entry {entry_index}/{entry_count} completed: {entry_point}")
+        entry_points = sorted(self.loader.get_entry_points() or ())
+        num_workers = can_fork_parallel(self.options.cores, len(entry_points))
+        if num_workers > 1:
+            self._run_entries_parallel(entry_points, num_workers)
+        else:
+            entry_count = len(entry_points)
+            for entry_index, entry_point in enumerate(entry_points, start=1):
+                if not self.options.quiet:
+                    print(f"[P3] entry {entry_index}/{entry_count} started: {entry_point}")
+                self._analyze_single_entry(entry_point)
+                if not self.options.quiet:
+                    print(f"[P3] entry {entry_index}/{entry_count} completed: {entry_point}")
 
         self.loader.save_call_paths_p3(self.path_manager.paths)

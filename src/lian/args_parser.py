@@ -83,6 +83,7 @@ class ArgsParser:
             enable_p2 = False,
             basic_semantics = False,
             enable_context_budget = False,
+            strict_parse_mode = False,
         )
 
     def print_help(self):

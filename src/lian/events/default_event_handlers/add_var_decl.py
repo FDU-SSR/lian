@@ -96,7 +96,7 @@ def remove_unnecessary_tmp_variables_in_list(stmts: list):
         final_target = curr_content.get("target")
         temp_var = curr_content.get("operand")
 
-        if (not temp_var or not temp_var.startswith(LIAN_INTERNAL.VARIABLE_DECL_PREF)):
+        if not isinstance(temp_var, str) or not temp_var.startswith(LIAN_INTERNAL.VARIABLE_DECL_PREF):
             continue
 
         """
@@ -193,8 +193,10 @@ def adjust_variable_decls(data: EventData):
             process_variable_decl(frame, value, current_stmt_index, is_python_like, global_stmts_to_insert)
 
         elif key in ("global_stmt", "nonlocal_stmt"):
-            name = value.get("name")
-            if name in frame.variables:
+            name = value.get("name") or value.get("target")
+            if not name:
+                pass
+            elif name in frame.variables:
                 util.error(f"global or nonlocal variable <{name}> has defined!")
             else:
                 frame.variables[name] = True

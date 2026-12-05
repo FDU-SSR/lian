@@ -350,11 +350,10 @@ class LoaderQueryMixin:
     def get_class_method_name_by_method_id(self, method_id):
         method_name = self.convert_method_id_to_method_name(method_id)
         class_id = self.convert_method_id_to_class_id(method_id)
-        class_name = self.convert_class_id_to_class_name(class_id)
-        if class_name:
+        class_name = self.convert_class_id_to_class_name(class_id) if class_id > 0 else ""
+        if isinstance(class_name, str) and class_name:
             return f"{class_name}.{method_name}"
-        else:
-            return method_name
+        return method_name
 
     def _get_source_code_from_start_to_end(self, lines, start, end):
         """获取给定行数区间的source_code"""
@@ -396,10 +395,12 @@ class LoaderQueryMixin:
             获取stmt的source_code(包含注释)
             对于method_decl语句，会获得整个方法体的源代码
         """
-        if stmt_id < 0:
+        if stmt_id <= 0:
             return []
         unit_source_code = self.get_unit_source_code_by_stmt_id(stmt_id)
         stmt = self.get_stmt_gir(stmt_id)
+        if stmt is None or util.isna(stmt.start_row):
+            return []
         if stmt.operation == 'method_decl':
             start = stmt.start_row
             if stmt.start_row <= 0:
@@ -412,21 +413,29 @@ class LoaderQueryMixin:
             给定method_id，获取method_decl源代码(仅函数声明部分)
         """
         method_decl_stmt = self.get_stmt_gir(method_id)
+        if method_decl_stmt is None:
+            return []
         parameters_decl_id = None
         if util.is_available(method_decl_stmt.parameters):
             parameters_decl_id = int(method_decl_stmt.parameters) + 1 # +1才是第一个parameter_decl的位置，不+1是block_start
         unit_source_code = self.get_unit_source_code_by_stmt_id(method_id)
         if util.is_available(parameters_decl_id):
             parameters_decl = self.get_stmt_gir(parameters_decl_id)
-            return self._get_source_code_from_start_to_end(unit_source_code, parameters_decl.start_row, parameters_decl.end_row)
-        else:
-            method_decl_line_id = int(method_decl_stmt.start_row)
-            return unit_source_code[method_decl_line_id]
+            if parameters_decl is not None and not util.isna(parameters_decl.start_row):
+                return self._get_source_code_from_start_to_end(unit_source_code, parameters_decl.start_row, parameters_decl.end_row)
+        if util.isna(method_decl_stmt.start_row):
+            return []
+        method_decl_line_id = int(method_decl_stmt.start_row)
+        if 0 <= method_decl_line_id < len(unit_source_code):
+            return [unit_source_code[method_decl_line_id]]
+        return []
 
     def get_stmt_parent_method_source_code(self, stmt_id):
         # python文件行号从一开始，tree-sitter从0开始
         unit_id = self.convert_stmt_id_to_unit_id(stmt_id)
         unit_gir = self.get_unit_gir(unit_id)
+        if unit_gir is None:
+            return []
         stmt_id_to_stmt = {}
         for row in unit_gir:
             stmt_id_to_stmt[row.stmt_id] = row
@@ -437,14 +446,19 @@ class LoaderQueryMixin:
             current_stmt = stmt_id_to_stmt.get(parent_stmt_id)
 
         unit_info = self.convert_module_id_to_module_info(unit_id)
+        if unit_info is None or not getattr(unit_info, "original_path", None):
+            return []
         lang_name = unit_info.lang
         unit_path = unit_info.original_path
 
-        with open(unit_path, 'r') as f:
-            lines = f.readlines()
+        try:
+            with open(unit_path, 'r', encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+        except OSError:
+            return []
         lines = [line.rstrip() for line in lines]
 
-        if current_stmt.name == "%unit_init" or current_stmt.name == "%class_sinit":
+        if current_stmt and (current_stmt.name == "%unit_init" or current_stmt.name == "%class_sinit"):
             block_start_stmt_id = current_stmt.stmt_id + 1
             stmts = []
             for id, stmt in stmt_id_to_stmt.items():
@@ -457,16 +471,18 @@ class LoaderQueryMixin:
 
         method_start_line = 0
         method_end_line = -1
-        if current_stmt:
+        if current_stmt and not util.isna(current_stmt.start_row):
             method_start_line = int(current_stmt.start_row)
-            method_end_line = int(current_stmt.end_row) + 1
+            method_end_line = int(current_stmt.end_row) + 1 if not util.isna(current_stmt.end_row) else -1
         method_start_line = method_start_line - 1
         if method_start_line > 0:
             method_start_line = util.determine_comment_line(lang_name, method_start_line, lines)
         else:
             method_start_line = 0
-        if method_start_line > int(current_stmt.decorators):
-            method_start_line = int(current_stmt.decorators)
+        if current_stmt and not util.isna(current_stmt.decorators):
+            dec_line = util.str_to_int(current_stmt.decorators)
+            if dec_line is not None and method_start_line > dec_line:
+                method_start_line = dec_line
         code_with_comment = []
         if method_end_line > 0 and method_end_line < len(lines):
             code_with_comment = lines[method_start_line: method_end_line]
@@ -479,7 +495,7 @@ class LoaderQueryMixin:
         unit_path = self.convert_unit_id_to_unit_path(unit_id)
         method_name = self.convert_method_id_to_method_name(method_id)
         class_id = self.convert_method_id_to_class_id(method_id)
-        class_name = self.convert_class_id_to_class_name(class_id)
+        class_name = self.convert_class_id_to_class_name(class_id) if class_id > 0 else "None"
         if util.is_empty(class_name):
             class_name = "None"
 
@@ -524,12 +540,15 @@ class LoaderQueryMixin:
                 and util.is_available(module_symbol.unit_path)
                 and module_symbol.unit_path.endswith(unit_name)
             ):
-                method_ids = method_ids | self.convert_unit_id_to_method_ids(module_symbol.module_id)
+                method_ids.update(self.convert_unit_id_to_method_ids(module_symbol.module_id))
 
         return method_ids
 
     def get_parent_class_by_class_name(self, class_name):
-        type_graph = self.get_type_graph().graph
+        type_graph = self.get_type_graph()
+        if type_graph is None or getattr(type_graph, "graph", None) is None:
+            return []
+        type_graph = type_graph.graph
         class_relevant_info = []
         for u, v, wt in type_graph.edges(data="weight"):
             if wt.name == class_name:
@@ -546,10 +565,13 @@ class LoaderQueryMixin:
         return class_relevant_info
 
     def get_son_class_by_class_name(self, class_name):
-        type_graph = self.get_type_graph().graph
+        type_graph = self.get_type_graph()
+        if type_graph is None or getattr(type_graph, "graph", None) is None:
+            return []
+        type_graph = type_graph.graph
         class_relevant_info = []
         for u, v, wt in type_graph.edges(data="weight"):
-            if class_name in wt.parent_name:
+            if wt.parent_name == class_name:
                 class_relevant_info.append(TypeNode(
                     name=wt.name,
                     class_stmt_id=u,
@@ -569,9 +591,9 @@ class LoaderQueryMixin:
             return -1
 
         for stmt in unit_gir:
-            start_row = stmt.start_row + 1
-            if math.isnan(start_row):
+            if util.isna(stmt.start_row):
                 continue
+            start_row = int(stmt.start_row) + 1
             if start_row == line_num:
                 return self.convert_stmt_id_to_method_id(stmt.stmt_id)
         return -1
@@ -588,10 +610,10 @@ class LoaderQueryMixin:
             for module_symbol in module_symbol_table:
                 if module_symbol.original_path == rule.unit_path:
                     unit_id = module_symbol.module_id
-                    method_ids = self.convert_unit_id_to_method_ids(unit_id)
+                    method_ids.update(self.convert_unit_id_to_method_ids(unit_id))
         elif rule.unit_name:
             for module_symbol in module_symbol_table:
-                if isinstance(module_symbol.original_path, float) and math.isnan(module_symbol.original_path):
+                if not isinstance(module_symbol.original_path, str) or not module_symbol.original_path:
                     continue
                 if not os.path.isfile(module_symbol.original_path):
                     continue
@@ -600,11 +622,11 @@ class LoaderQueryMixin:
                     method_ids.update(self.convert_unit_id_to_method_ids(unit_id))
         for method_id in method_ids:
             method_stmt = self.get_stmt_gir(method_id)
-            start_row = method_stmt.start_row + 1
-            end_row = method_stmt.end_row + 1
-            if math.isnan(start_row):
+            if method_stmt is None or util.isna(method_stmt.start_row) or util.isna(method_stmt.end_row):
                 continue
-            if int(start_row) <= rule.line_num <= int(end_row):
+            start_row = int(method_stmt.start_row) + 1
+            end_row = int(method_stmt.end_row) + 1
+            if start_row <= rule.line_num <= end_row:
                 return method_id
         return -1
 

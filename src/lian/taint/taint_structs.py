@@ -109,7 +109,7 @@ class TaintEnv:
         return self.symbols_to_bv.get(symbol_id, 0)
 
     def remove_symbol_tag(self, symbol_id):
-        del self.symbols_to_bv[symbol_id]
+        self.symbols_to_bv.pop(symbol_id, None)
 
     def set_states_tag(self, state_ids, tag):
         for id in state_ids:
@@ -119,7 +119,7 @@ class TaintEnv:
         return self.states_to_bv.get(state_id, 0)
 
     def remove_state_tag(self, state_id):
-        del self.states_to_bv[state_id]
+        self.states_to_bv.pop(state_id, None)
 
     def merge_tag(self, _id, tag_list):
         pass
@@ -161,7 +161,7 @@ class TaintStateManager:
         return self.access_path_to_tag.get(access_path, config.NO_TAINT)
 
     def delete_path(self, access_path):
-        self.access_path_to_tag.pop(access_path)
+        self.access_path_to_tag.pop(access_path, None)
 
     def get_access_path_tag_in_sink(self, access_path):
         tag = config.NO_TAINT
@@ -182,7 +182,7 @@ class TaintStateManager:
         self.symbol_id_to_access_path[symbol_id].origin_access_path = [origin_access_path]
 
         #给b加tag
-        if symbol_id in self.taint_tag and origin_access_path in self.access_path_to_tag:
+        if origin_access_path in self.access_path_to_tag:
             self.taint_tag[symbol_id] = self.access_path_to_tag[origin_access_path]
 
     def add_tag_and_path_for_field_write(self, symbol_id, field_name, tag):
@@ -205,7 +205,7 @@ class TaintStateManager:
 
             # 把arg的children_path给param
             if arg_id in caller_manager.symbol_id_to_access_path:
-                taint_state.children_access_path = caller_manager.symbol_id_to_access_path[arg_id].children_access_path
+                taint_state.children_access_path = list(caller_manager.symbol_id_to_access_path[arg_id].children_access_path)
             self.symbol_id_to_access_path[param_id] = taint_state
 
             # 把arg的tag给param
@@ -265,14 +265,14 @@ class TagBitVectorManager:
         return False
 
     def kill(self, bit_vector, bit_pos_list):
-         #killed_ids = []
         for bit_id in bit_pos_list:
-            bit_pos = self.tag_info_to_bit_pos.get(bit_id)
+            if isinstance(bit_id, int):
+                bit_pos = bit_id if bit_id > 0 else None
+            else:
+                bit_pos = self.tag_info_to_bit_pos.get(bit_id)
             if bit_pos is not None:
                 target_mask = (1 << bit_pos)
-                if bit_vector & target_mask != 0:
-                    #killed_ids.append(bit_id)
-                    bit_vector &= ~target_mask
+                bit_vector &= ~target_mask
         return bit_vector
 
     def copy(self):

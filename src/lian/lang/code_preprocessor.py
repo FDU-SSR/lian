@@ -51,26 +51,31 @@ class prepare_code:
                 if "ldexternalmodulevar" in instruction:
                     hexi_index = instruction["ldexternalmodulevar"]["index"]
                     index = int(hexi_index, 16)
+                    literal_id = None
                     for record in self.module_record:
-                        if record["module_record"]["path"] == path:
-                            literal_id = record["module_record"]["moduleRecordIdx"]
+                        mod_rec = record.get("module_record", {})
+                        if mod_rec.get("path") == path:
+                            literal_id = mod_rec.get("moduleRecordIdx")
                             break
-                    for literal in self.module_literal:
-                        if literal["module_literal"]["id"] == literal_id:
-                            module_tag_array = literal["module_literal"]["module_tag_array"]
-                            tag = module_tag_array[index]
-                            start_row = instruction["ldexternalmodulevar"]["start_row"]
-                            end_row = instruction["ldexternalmodulevar"]["end_row"]
-                            func["method_decl"]["body"][i] = {
-                                "field_read":{
-                                    "receiver_object":tag["module_path"],
-                                    "field":tag["import_name"],
-                                    "target": "acc",
-                                    "start_row": start_row,
-                                    "end_row": end_row,
-                                }
-                            }
-                            break
+                    if literal_id is not None:
+                        for literal in self.module_literal:
+                            mod_lit = literal.get("module_literal", {})
+                            if mod_lit.get("id") == literal_id:
+                                module_tag_array = mod_lit.get("module_tag_array", [])
+                                if 0 <= index < len(module_tag_array):
+                                    tag = module_tag_array[index]
+                                    start_row = instruction["ldexternalmodulevar"]["start_row"]
+                                    end_row = instruction["ldexternalmodulevar"]["end_row"]
+                                    func["method_decl"]["body"][i] = {
+                                        "field_read":{
+                                            "receiver_object":tag["module_path"],
+                                            "field":tag["import_name"],
+                                            "target": "acc",
+                                            "start_row": start_row,
+                                            "end_row": end_row,
+                                        }
+                                    }
+                                break
 
                 elif "getmodulenamespace" in instruction:
                     hexi_index = instruction["getmodulenamespace"]["slot"]
@@ -210,17 +215,20 @@ class prepare_code:
         # print(scope_list)
         # print(path)
         # print(self.module_record)
-        literal_id = 0
+        literal_id = None
         for record in self.module_record:
-            if record["module_record"]["path"] == path:
-                literal_id = record["module_record"]["scopeNames"]
+            mod_rec = record.get("module_record", {})
+            if mod_rec.get("path") == path:
+                literal_id = mod_rec.get("scopeNames")
                 break
 
         scope_name_array = None
-        for literal in self.module_literal:
-            if literal["module_literal"]["id"] == literal_id:
-                scope_name_array = literal["module_literal"]["scope_name_array"]
-                break
+        if literal_id is not None:
+            for literal in self.module_literal:
+                mod_lit = literal.get("module_literal", {})
+                if mod_lit.get("id") == literal_id:
+                    scope_name_array = mod_lit.get("scope_name_array")
+                    break
 
         for scope in scope_list:
             # scope为class
@@ -305,9 +313,9 @@ class prepare_code:
                         }
                     }
 
-        variable_pool = {}
         for func in code:
             if self.is_func_main_0(func):
+                variable_pool = {}
                 for instruction in func["method_decl"]["body"]:
 
                     if self.is_checkholebyname_stmt(instruction):
@@ -316,7 +324,7 @@ class prepare_code:
                     if self.is_define_class_stmt(instruction):
                         stmt = instruction["define_class"]
                         variable_pool[stmt["target"]] = stmt["operand"]
-                        self.class_to_parent[stmt["operand"]] = variable_pool[stmt["parent"]]
+                        self.class_to_parent[stmt["operand"]] = variable_pool.get(stmt["parent"], stmt["parent"])
                     if self.is_load_ViewPU(instruction):
                         variable_pool["acc"] = "ViewPU"
                     elif "assign_stmt" in instruction and "type" not in instruction["assign_stmt"]:
@@ -365,14 +373,17 @@ class prepare_code:
                     parent_not_found = True
                     break
                 parent_stmt_id = parent_stmt["parent_stmt_id"]
-                if "lex_env" in parent_stmt and len(parent_stmt["lex_env"]) != 0:
+                if parent_stmt.get("lex_env"):
                     lex_env_id -= 1
                     lex_env = parent_stmt["lex_env"]
-            try:
-                lex_env = ast.literal_eval(lex_env)
-            except ValueError as e:
-                print(f"error: {e}，raw: {lex_env}")
-                continue
+            if isinstance(lex_env, str):
+                try:
+                    lex_env = ast.literal_eval(lex_env)
+                except (ValueError, SyntaxError) as e:
+                    print(f"error: {e}，raw: {lex_env}")
+                    continue
+            if not isinstance(lex_env, (list, tuple)):
+                lex_env = []
             if parent_not_found or index >= len(lex_env):
                 stmt["target"] = "unknown"
                 stmt["operand"] = "unknown"

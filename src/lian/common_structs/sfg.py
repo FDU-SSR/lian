@@ -5,6 +5,7 @@ from collections import defaultdict
 
 from lian.config.constants import SFG_NODE_KIND
 from lian.util import readable_gir, util
+from lian.util.data_model import Row
 from lian.common_structs.call_path import CallSite
 from lian.common_structs.dataflow import SymbolGraph
 
@@ -47,6 +48,23 @@ class StateFlowGraph(SymbolGraph):
             if util.is_empty(src_node):
                 return
             self._add_one_edge(src_node, dst_node, weight)
+
+
+class NullStateFlowGraph:
+    """No-op StateFlowGraph used in P2 when SFG output is not requested."""
+
+    __slots__ = ("method_id", "graph", "state_index_to_nodes")
+
+    def __init__(self, method_id=-1):
+        self.method_id = method_id
+        self.graph = None
+        self.state_index_to_nodes = {}
+
+    def add_edge(self, src_node, dst_node, weight=None):
+        pass
+
+    def __bool__(self):
+        return False
 
 class SFGNode:
     """
@@ -102,11 +120,17 @@ class SFGNode:
         if stmt is not None:
             self.stmt = stmt
             self.line_no = stmt.start_row
-            if len(name) == 0:
+            if not name:
                 self.name = stmt.operation
 
-            # if config.COMPLETE_SFG_DUMP_FLAG:
-            self.operation = readable_gir.get_gir_str(stmt)
+            if type(stmt) is Row:
+                cached = stmt._gir_str
+                if cached is None:
+                    cached = readable_gir.get_gir_str(stmt)
+                    object.__setattr__(stmt, "_gir_str", cached)
+                self.operation = cached
+            else:
+                self.operation = readable_gir.get_gir_str(stmt)
 
         self._hash = hash((self.node_type, self.def_stmt_id, self.index, self.node_id, self.context_id))
 
@@ -146,6 +170,9 @@ class SFGNode:
             index = self.index,
             node_id = self.node_id,
             context = self.context_id,
+            name = self.name,
+            stmt = self.stmt,
+            access_path = self.access_path.copy() if self.access_path else [],
         )
 
     def to_tuple(self):
@@ -199,7 +226,7 @@ class SFGEdge:
             edge_type = self.edge_type,
             stmt_id = self.stmt_id,
             round = self.round,
-            #phase = self.phase,
+            pos = self.pos,
             name = self.name,
         )
 
