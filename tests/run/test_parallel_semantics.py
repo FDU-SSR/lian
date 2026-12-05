@@ -20,9 +20,10 @@ from lian.common_structs.state_space import (
 from lian.config import config, schema
 from lian.core.global_semantics import P3GlobalSemanticAnalysis
 from lian.core.prelim_semantics import P2PrelimSemanticAnalysis
+from lian.core.prelim_semantics.analyzer import _merge_class_member_dicts
 from lian.main import Lian
 from lian.util.loader.base import GeneralLoader, _iter_loader_columns
-from lian.util.loader.basic_loaders import UniqueSymbolIDAssignerLoader
+from lian.util.loader.basic_loaders import ClassIDToMembersLoader, UniqueSymbolIDAssignerLoader
 from lian.util.parallel import partition_lpt, run_fork_dynamic, run_fork_workers
 
 
@@ -461,6 +462,190 @@ class TestParallelSemantics(unittest.TestCase):
         self.assertEqual(js_seq["call_paths"], js_par["call_paths"])
         self.assertEqual(js_seq["sfg_by_entry"], js_par["sfg_by_entry"])
         self.assertEqual(js_seq["unknown_callees"], js_par["unknown_callees"])
+
+    def test_p2_class_members_field_merge_lossless(self):
+        snap_a1 = {"stmt_id": 1, "value": "a1"}
+        snap_a2 = {"stmt_id": 2, "value": "a2"}
+        snap_b1 = {"stmt_id": 3, "value": "b1"}
+        merged = _merge_class_member_dicts(
+            {"f1": {"__snapshots__": [snap_a1]}, "tags": {1, 2}},
+            {
+                "f1": {"__snapshots__": [snap_a1, snap_a2]},
+                "f2": {"__snapshots__": [snap_b1]},
+                "tags": {2, 3},
+            },
+        )
+        self.assertEqual(merged["f1"]["__snapshots__"], [snap_a1, snap_a2])
+        self.assertEqual(merged["f2"]["__snapshots__"], [snap_b1])
+        self.assertEqual(merged["tags"], {1, 2, 3})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            opts = SimpleNamespace(debug=False, quiet=True, complete_graph=False)
+            members_loader = ClassIDToMembersLoader(
+                opts, [], os.path.join(tmp, "class_members"), 16, 8
+            )
+            fake_du = SimpleNamespace(
+                method_summary_records={},
+                _normalized_summary_cache=SimpleNamespace(clean=lambda: None),
+            )
+            fake_loader = SimpleNamespace(
+                _class_id_to_members_loader=members_loader,
+                _method_summary_template_loader=SimpleNamespace(method_summary_records={}),
+                _method_def_use_summary_loader=fake_du,
+            )
+            p2 = P2PrelimSemanticAnalysis.__new__(P2PrelimSemanticAnalysis)
+            p2.loader = fake_loader
+            p2.analyzed_method_list = set()
+            p2._p2_total_methods_set = set()
+            p2.call_graph = SimpleNamespace(add_edge=lambda u, v, w: None)
+
+            members_loader.begin_worker_shard(0, 2)
+            members_loader.save(100, {"left_field": {"__snapshots__": [snap_a1]}})
+            w0_shard = members_loader.finish_worker_shard()
+
+            members_loader.begin_worker_shard(1, 2)
+            members_loader.save(100, {"right_field": {"__snapshots__": [snap_b1]}})
+            w1_shard = members_loader.finish_worker_shard()
+
+            res_template = lambda shard: {
+                "sharded_loaders": {},
+                "members_shard": shard,
+                "new_analyzed": set(),
+                "summary_templates": {},
+                "def_use_summaries": {},
+                "call_graph_edges": [],
+                "next_state_id": get_global_state_id(),
+            }
+            orig_sharded = sys.modules["lian.core.prelim_semantics.analyzer"]._P2_SHARDED_LOADERS
+            try:
+                sys.modules["lian.core.prelim_semantics.analyzer"]._P2_SHARDED_LOADERS = ()
+                p2._merge_p2_worker_results([res_template(w0_shard), res_template(w1_shard)])
+            finally:
+                sys.modules["lian.core.prelim_semantics.analyzer"]._P2_SHARDED_LOADERS = orig_sharded
+
+            combined = members_loader.get_item_by_id(100)
+            self.assertIn("left_field", combined)
+            self.assertIn("right_field", combined)
+
+    def _run_p2_fixture(self, lang, files, p2_cores, debug=False):
+        old_argv = sys.argv
+        old_debug = config.DEBUG_FLAG
+        configure_state_id_stride(config.START_INDEX, 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = os.path.join(tmp, "repo")
+            ws_dir = os.path.join(tmp, "ws")
+            for rel_path, content in files.items():
+                full_path = os.path.join(repo_dir, rel_path)
+                os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                with open(full_path, "w") as f:
+                    f.write(content)
+            try:
+                config.DEBUG_FLAG = bool(debug)
+                sys.argv = [
+                    "lian", "semantic", "-l", lang, "--enable-p2",
+                    "-c", "1", "-f", "-d" if debug else "-q", repo_dir, "-w", ws_dir,
+                ]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    lian = Lian().parse_cmds().init_submodules()
+                    lian.lang_analysis()
+                    P1BasicSemanticAnalysis(lian).run()
+                    lian.options.cores = p2_cores
+                    p2 = P2PrelimSemanticAnalysis(lian).run()
+                    analyzed = set(p2.analyzed_method_list)
+                    lian.loader.release_p1_and_p2_write_only_caches()
+                    lian.options.cores = 1
+                    P3GlobalSemanticAnalysis(lian, analyzed).run()
+                    lian.loader.export()
+
+                loader = lian.loader
+                cg_p2 = loader.get_call_graph_p2()
+                cg_edges = (
+                    {(u, v, d.get("weight")) for u, v, d in cg_p2.graph.edges(data=True)}
+                    if cg_p2 is not None and cg_p2.graph is not None
+                    else set()
+                )
+                summaries = {}
+                for mid in analyzed:
+                    tmpl = loader.get_method_summary_template(mid)
+                    if tmpl is None:
+                        continue
+                    summaries[mid] = (
+                        set(tmpl.parameter_symbols.keys()),
+                        set(tmpl.return_symbols.keys()),
+                        set(tmpl.defined_external_symbols.keys()),
+                        set(tmpl.used_external_symbols.keys()),
+                        set(tmpl.this_symbols.keys()),
+                    )
+                eps = sorted(loader.get_entry_points() or ())
+                sfg_by_entry = {}
+                for ep in eps:
+                    g = loader.get_global_sfg_by_entry_point(ep)
+                    sfg_by_entry[ep] = (g.number_of_nodes(), g.number_of_edges()) if g is not None else None
+                return {
+                    "analyzed": analyzed,
+                    "cg_edges": cg_edges,
+                    "summaries": summaries,
+                    "call_paths": {tuple(cp.path) for cp in (loader.get_call_paths_p3() or ())},
+                    "sfg_by_entry": sfg_by_entry,
+                }
+            finally:
+                config.DEBUG_FLAG = old_debug
+                sys.argv = old_argv
+
+    def test_p2_parallel_matches_sequential_python_and_js(self):
+        py_files = {"mod/__init__.py": ""}
+        for i in range(8):
+            py_files[f"mod/m_{i}.py"] = (
+                f"class Box{i}:\n"
+                f"    def __init__(self, v):\n"
+                f"        self.v = v\n"
+                f"    def get(self, x):\n"
+                f"        self.v = x\n"
+                f"        return self.v\n"
+                f"def leaf_{i}(a):\n"
+                f"    return a + '_p'\n"
+                f"def dyn_{i}(cb, x):\n"
+                f"    return cb(x)\n"
+                f"def run_{i}(val):\n"
+                f"    b = Box{i}(leaf_{i}(val))\n"
+                f"    r = dyn_{i}(leaf_{i}, val)\n"
+                f"    return b.get(r)\n"
+                f"top_{i} = run_{i}('seed_{i}')\n"
+            )
+
+        for dbg in (False, True):
+            seq = self._run_p2_fixture("python", py_files, p2_cores=1, debug=dbg)
+            par = self._run_p2_fixture("python", py_files, p2_cores=4, debug=dbg)
+            self.assertGreaterEqual(len(seq["analyzed"]), 36)
+            self.assertEqual(seq["analyzed"], par["analyzed"])
+            self.assertEqual(seq["cg_edges"], par["cg_edges"])
+            self.assertEqual(seq["summaries"], par["summaries"])
+            self.assertEqual(seq["call_paths"], par["call_paths"])
+            self.assertEqual(seq["sfg_by_entry"], par["sfg_by_entry"])
+
+        js_files = {}
+        for i in range(8):
+            js_files[f"src/m_{i}.js"] = (
+                f"class Box{i} {{\n"
+                f"  constructor(v) {{ this.v = v; }}\n"
+                f"  get(x) {{ this.v = x; return this.v; }}\n"
+                f"}}\n"
+                f"function leaf_{i}(a) {{ return a + '_js'; }}\n"
+                f"function dyn_{i}(cb, x) {{ return cb(x); }}\n"
+                f"function run_{i}(val) {{\n"
+                f"  const b = new Box{i}(leaf_{i}(val));\n"
+                f"  return b.get(dyn_{i}(leaf_{i}, val));\n"
+                f"}}\n"
+                f"const top_{i} = run_{i}('seed_{i}');\n"
+            )
+        js_seq = self._run_p2_fixture("javascript", js_files, p2_cores=1, debug=False)
+        js_par = self._run_p2_fixture("javascript", js_files, p2_cores=4, debug=False)
+        self.assertGreaterEqual(len(js_seq["analyzed"]), 36)
+        self.assertEqual(js_seq["analyzed"], js_par["analyzed"])
+        self.assertEqual(js_seq["cg_edges"], js_par["cg_edges"])
+        self.assertEqual(js_seq["summaries"], js_par["summaries"])
+        self.assertEqual(js_seq["call_paths"], js_par["call_paths"])
+        self.assertEqual(js_seq["sfg_by_entry"], js_par["sfg_by_entry"])
 
 
 if __name__ == "__main__":

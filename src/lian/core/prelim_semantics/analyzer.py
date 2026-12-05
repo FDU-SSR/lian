@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 
+import collections
+import json
+import networkx as nx
+
 from lian.config import config
 from lian.config.constants import (
     ANALYSIS_PHASE_ID,
@@ -14,6 +18,11 @@ from lian.config.constants import (
 from lian.events.handler_template import EventData
 from lian.util import util
 from lian.util.loader import Loader
+from lian.util.parallel import can_fork_parallel, run_fork_dynamic
+from lian.common_structs.state_space import (
+    configure_state_id_stride,
+    get_global_state_id,
+)
 from lian.core.resolver import Resolver
 from lian.core.stmt_states import StmtStates
 from lian.common_structs import (
@@ -37,6 +46,85 @@ from lian.common_structs import (
 )
 from lian.core.prelim_semantics.reachability import ReachabilityMixin
 from lian.core.prelim_semantics.summary_builder import SummaryBuilderMixin
+
+
+_P2_PARALLEL_MIN_METHODS = 32
+_P2_SHARDED_LOADERS = (
+    "_stmt_status_p2_loader",
+    "_symbol_state_space_p2_loader",
+    "_symbol_state_space_summary_p2_loader",
+    "_symbol_graph_p2_loader",
+    "_defined_symbols_p2_loader",
+    "_defined_states_p2_loader",
+    "_callee_parameter_mapping_p2_loader",
+    "_state_flow_graph_p2_loader",
+    "_symbol_bit_vector_manager_p2_loader",
+    "_state_bit_vector_manager_p2_loader",
+)
+
+
+def _merge_class_member_dicts(existing: dict, incoming: dict) -> dict:
+    merged = dict(existing) if existing else {}
+    for field_name, inc_val in (incoming or {}).items():
+        if field_name not in merged:
+            merged[field_name] = inc_val
+            continue
+        ext_val = merged[field_name]
+        if (
+            isinstance(ext_val, dict) and "__snapshots__" in ext_val
+            and isinstance(inc_val, dict) and "__snapshots__" in inc_val
+        ):
+            snaps = list(ext_val["__snapshots__"])
+            seen = {json.dumps(s, sort_keys=True, default=str) for s in snaps}
+            for s in inc_val["__snapshots__"]:
+                if len(snaps) >= config.MAX_FIELD_STATES:
+                    break
+                k = json.dumps(s, sort_keys=True, default=str)
+                if k not in seen:
+                    seen.add(k)
+                    snaps.append(s)
+            merged[field_name] = {"__snapshots__": snaps}
+        elif isinstance(ext_val, set) and isinstance(inc_val, set):
+            merged[field_name] = ext_val | inc_val
+        else:
+            merged[field_name] = inc_val
+    return merged
+
+
+def _p2_level_worker(p2, worker_idx, num_workers, task_iter):
+    configure_state_id_stride(get_global_state_id() + worker_idx, num_workers)
+    sharded_loaders = [getattr(p2.loader, name) for name in _P2_SHARDED_LOADERS]
+    for loader_obj in sharded_loaders:
+        loader_obj.begin_worker_shard(worker_idx, num_workers)
+    members_loader = p2.loader._class_id_to_members_loader
+    members_loader.begin_worker_shard(worker_idx, num_workers)
+
+    base_analyzed = p2.analyzed_method_list
+    p2.analyzed_method_list = set(base_analyzed)
+    p2.call_graph = CallGraph()
+
+    for method_ids in task_iter:
+        for method_id in method_ids:
+            if method_id not in p2.analyzed_method_list:
+                p2.analyze_method(method_id)
+
+    new_analyzed = p2.analyzed_method_list - base_analyzed
+    tmpl_records = p2.loader._method_summary_template_loader.method_summary_records
+    du_records = p2.loader._method_def_use_summary_loader.method_summary_records
+    sharded_results = {
+        name: loader_obj.finish_worker_shard()
+        for name, loader_obj in zip(_P2_SHARDED_LOADERS, sharded_loaders)
+    }
+    members_shard = members_loader.finish_worker_shard()
+    return {
+        "sharded_loaders": sharded_results,
+        "members_shard": members_shard,
+        "new_analyzed": new_analyzed,
+        "summary_templates": {mid: tmpl_records[mid] for mid in new_analyzed if mid in tmpl_records},
+        "def_use_summaries": {mid: du_records[mid] for mid in new_analyzed if mid in du_records},
+        "call_graph_edges": list(p2.call_graph.graph.edges(data="weight")),
+        "next_state_id": get_global_state_id(),
+    }
 
 
 class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
@@ -787,22 +875,195 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
     def reversed_methods_by_unit_id(self, methods):
         return reversed(self.sort_methods_by_unit_id(methods))
 
+    def _build_unit_scc_levels(self, methods, num_workers):
+        unit_to_methods = collections.defaultdict(list)
+        orphan_methods = []
+        for mid in methods:
+            uid = self.loader.convert_method_id_to_unit_id(mid)
+            if uid > 0:
+                unit_to_methods[uid].append(mid)
+            else:
+                orphan_methods.append(mid)
+
+        orphan_methods.sort(reverse=True)
+        for uid in unit_to_methods:
+            unit_to_methods[uid].sort(reverse=True)
+
+        method_to_unit = {
+            mid: uid for uid, mids in unit_to_methods.items() for mid in mids
+        }
+        bcg_unit_graph = nx.DiGraph()
+        bcg_unit_graph.add_nodes_from(unit_to_methods.keys())
+        bcg = self.loader.get_classified_method_call()
+        if bcg is not None and bcg.graph is not None:
+            for u, v in bcg.graph.edges():
+                uu = method_to_unit.get(u)
+                uv = method_to_unit.get(v)
+                if uu is not None and uv is not None and uu != uv:
+                    bcg_unit_graph.add_edge(uu, uv)
+
+        def _condense_levels(g):
+            if g.number_of_nodes() == 0:
+                return [], 0
+            cond = nx.condensation(g)
+            scc_level = {}
+            for scc_id in reversed(list(nx.topological_sort(cond))):
+                succs = list(cond.successors(scc_id))
+                scc_level[scc_id] = 0 if not succs else 1 + max(scc_level[s] for s in succs)
+            max_lvl = max(scc_level.values()) if scc_level else -1
+            levels = [[] for _ in range(max_lvl + 1)]
+            max_scc_methods = 0
+            for scc_id, lvl in scc_level.items():
+                members = tuple(sorted(cond.nodes[scc_id]["members"], reverse=True))
+                scc_m = sum(len(unit_to_methods[u]) for u in members)
+                if scc_m > max_scc_methods:
+                    max_scc_methods = scc_m
+                levels[lvl].append(members)
+            return levels, max_scc_methods
+
+        chosen_levels, _ = _condense_levels(bcg_unit_graph)
+        imp_deps = self.loader.get_import_deps()
+        if imp_deps is not None and imp_deps.number_of_edges() > 0:
+            comb = bcg_unit_graph.copy()
+            for uu, uv in imp_deps.edges():
+                if uu in unit_to_methods and uv in unit_to_methods and uu != uv:
+                    comb.add_edge(uu, uv)
+            comb_levels, comb_max_scc = _condense_levels(comb)
+            if comb_max_scc <= max(512, len(methods) // (num_workers * 2)) and len(comb_levels) <= 16:
+                chosen_levels = comb_levels
+
+        split_limit = max(512, len(methods) // 2)
+        final_levels = []
+        for lvl_tasks in chosen_levels:
+            expanded = []
+            for scc_units in lvl_tasks:
+                if len(scc_units) > 1 and sum(len(unit_to_methods[u]) for u in scc_units) > split_limit:
+                    expanded.extend((u,) for u in scc_units)
+                else:
+                    expanded.append(scc_units)
+            final_levels.append(expanded)
+
+        return orphan_methods, final_levels, unit_to_methods
+
+    def _merge_p2_worker_results(self, results):
+        members_loader = self.loader._class_id_to_members_loader
+        tmpl_records = self.loader._method_summary_template_loader.method_summary_records
+        du_loader = self.loader._method_def_use_summary_loader
+        du_records = du_loader.method_summary_records
+
+        written_class_ids_so_far = set()
+        merged_conflicts = {}
+        max_next_state_id = get_global_state_id()
+
+        for res in results:
+            for name in _P2_SHARDED_LOADERS:
+                written, next_bundle_id = res["sharded_loaders"][name]
+                getattr(self.loader, name).merge_worker_shard(written, next_bundle_id)
+
+            written_members, members_next_bid = res["members_shard"]
+            if written_members:
+                conflicts = [cid for cid in written_members if cid in written_class_ids_so_far]
+                prev_snapshots = {}
+                for cid in conflicts:
+                    prev_val = merged_conflicts.get(cid)
+                    if prev_val is None:
+                        prev_val = members_loader.get_item_by_id(cid) or {}
+                    prev_snapshots[cid] = dict(prev_val)
+
+                members_loader.merge_worker_shard(written_members, members_next_bid)
+                for cid in conflicts:
+                    incoming = members_loader.get_item_by_id(cid) or {}
+                    merged_conflicts[cid] = _merge_class_member_dicts(prev_snapshots[cid], incoming)
+                written_class_ids_so_far.update(written_members.keys())
+
+            self.analyzed_method_list.update(res["new_analyzed"])
+            self._p2_total_methods_set.update(res["new_analyzed"])
+            tmpl_records.update(res["summary_templates"])
+            du_records.update(res["def_use_summaries"])
+            for u, v, w in res["call_graph_edges"]:
+                self.call_graph.add_edge(u, v, w)
+            if res["next_state_id"] > max_next_state_id:
+                max_next_state_id = res["next_state_id"]
+
+        for cid, merged_dict in merged_conflicts.items():
+            members_loader.save(cid, merged_dict)
+
+        du_loader._normalized_summary_cache.clean()
+        configure_state_id_stride(max_next_state_id, 1)
+
+    def _run_methods_parallel(self, methods, num_workers):
+        if not methods:
+            return
+        orphan_methods, levels, unit_to_methods = self._build_unit_scc_levels(methods, num_workers)
+        for method_id in orphan_methods:
+            if method_id not in self.analyzed_method_list:
+                self.analyze_method(method_id)
+
+        members_loader = self.loader._class_id_to_members_loader
+        for level_tasks in levels:
+            task_method_lists = []
+            for scc_units in level_tasks:
+                mids = [
+                    mid
+                    for uid in scc_units
+                    for mid in unit_to_methods[uid]
+                    if mid not in self.analyzed_method_list
+                ]
+                if not mids:
+                    continue
+                stmt_weight = sum(len(self.loader.convert_unit_id_to_stmt_ids(uid)) for uid in scc_units)
+                task_method_lists.append((stmt_weight, scc_units[0], mids))
+
+            rem_count = sum(len(mids) for _, _, mids in task_method_lists)
+            if rem_count == 0:
+                continue
+
+            if len(task_method_lists) < 2 or rem_count < _P2_PARALLEL_MIN_METHODS:
+                for _, _, mids in sorted(task_method_lists, key=lambda item: -item[1]):
+                    for method_id in mids:
+                        if method_id not in self.analyzed_method_list:
+                            self.analyze_method(method_id)
+                continue
+
+            for name in _P2_SHARDED_LOADERS:
+                getattr(self.loader, name).export()
+            members_loader.export()
+
+            task_method_lists.sort(key=lambda item: (-item[0], -item[1]))
+            worker_count = min(num_workers, len(task_method_lists))
+            results = run_fork_dynamic(
+                self,
+                [mids for _, _, mids in task_method_lists],
+                _p2_level_worker,
+                worker_count,
+            )
+            self._merge_p2_worker_results(results)
+
     def run(self):
         if not self.options.quiet:
             print("\n############ # Phase II: Preliminary (Bottom-up) Analysis # ##########")
 
         # analyze all methods
         grouped_methods:SimplyGroupedMethodTypes = self.loader.get_grouped_methods()
+        direct_methods = grouped_methods.get_methods_with_direct_call()
+        dynamic_methods = grouped_methods.get_methods_with_dynamic_call()
         # initialize total method set for progress printing
-        self._p2_total_methods_set = set(grouped_methods.get_methods_with_direct_call()) | set(grouped_methods.get_methods_with_dynamic_call())
-        for method_id in self.reversed_methods_by_unit_id(grouped_methods.get_methods_with_direct_call()):
-            if method_id not in self.analyzed_method_list:
-                self.analyze_method(method_id)
+        self._p2_total_methods_set = set(direct_methods) | set(dynamic_methods)
+        num_workers = can_fork_parallel(
+            self.options.cores, max(len(direct_methods), len(dynamic_methods))
+        )
+        if num_workers > 1:
+            self._run_methods_parallel(direct_methods, num_workers)
+            self._run_methods_parallel(dynamic_methods, num_workers)
+        else:
+            for method_id in self.reversed_methods_by_unit_id(direct_methods):
+                if method_id not in self.analyzed_method_list:
+                    self.analyze_method(method_id)
 
-        # in every round only analyze the stmts once
-        for method_id in self.reversed_methods_by_unit_id(grouped_methods.get_methods_with_dynamic_call()):
-            if method_id not in self.analyzed_method_list:
-                self.analyze_method(method_id)
+            # in every round only analyze the stmts once
+            for method_id in self.reversed_methods_by_unit_id(dynamic_methods):
+                if method_id not in self.analyzed_method_list:
+                    self.analyze_method(method_id)
 
         # save all results here
         self.loader.save_call_graph_p2(self.call_graph)
