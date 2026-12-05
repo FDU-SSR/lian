@@ -28,8 +28,9 @@
 ## 特点
 
 * **源码输入**：支持源代码分析，无需编译器参与；
-* **多语言支持**：支持Python、JavaScript、Java、C、LLVM、TypeScript、Go、PHP、Rust MIR、鸿蒙ArkTS和ABC字节码等静态和动态语言；
+* **多语言支持**：支持 `Python、JavaScript、TypeScript、Java、Go、Rust、C、C++、C#、PHP、Ruby` 共 11 门高级语言，以及 `鸿蒙 ArkTS / ABC 字节码、LLVM IR、Rust MIR、Smali`；
 * **指针级高精度**：实现流敏感（Flow-sensitive）和上下文敏感（Context-sensitive）的指针分析；
+* **多核并行扩展性**：Linux 下支持通过 `-c <核数>` 对前端解析及 P1/P2/P3 全语义阶段启用多进程并行加速，结合共享只读基表控制峰值内存，支持百万行级大型开源项目分析；
 * **动态语义建模**：支持对原型链、高阶函数、动态属性解析的分析；
 * **安全导向**：提供强大的污点分析引擎，方便快速构建漏洞挖掘工具。
 
@@ -78,6 +79,16 @@ $ ./scripts/lian.sh -l <language> <path_to_code>
 $ ./scripts/lian.sh -l abc <字节码文件路径.txt>
 ```
 
+开启二阶段过程间摘要分析与 Linux 多核并行分析时，使用：
+
+```shell
+$ ./scripts/lian.sh -l rust --enable-p2 -c 4 -f <path_to_code>
+```
+
+- `-l <语言>`：目标语言标识，支持英文逗号分隔（可选 `python`、`java`、`javascript`、`typescript`、`go`、`rust`、`c`、`cpp`、`csharp`、`php`、`ruby`、`abc`、`llvm`、`smali`）。
+- `--enable-p2`：开启 P2 过程间初步摘要分析。
+- `-c <核数>`：配置并行 CPU 核数，加速前端解析及 P1/P2/P3 语义分析阶段（Linux `fork`）。
+
 **3. 使用上下文预算限制上下文敏感分析：**
 
 P3 自上而下分析是上下文敏感的：同一方法被不同调用点调用时，会在不同的上下文中分别分析，在大规模代码上可能引起上下文爆炸。为了控制分析规模，Lian 提供了可选的*上下文预算*：
@@ -86,16 +97,17 @@ P3 自上而下分析是上下文敏感的：同一方法被不同调用点调�
 $ ./scripts/lian.sh --enable-context-budget -l <language> <path_to_code>
 ```
 
-开启后，P3 分析在任一以下限制达到上限时停止展开调用点（两个阈值都在 `src/lian/config/config.py` 中定义）：
+开启后，P3 分析会按以下上限约束调用点展开规模与单入口分析耗时（均定义在 `src/lian/config/config.py` 中）：
 
 | 参数 | 默认值 | 含义 |
 |---|---|---|
 | `MAX_METHOD_CONTEXT` | `5` | 单个方法最多被展开分析的上下文数 |
 | `MAX_TOTAL_CONTEXT` | `12000` | 每个入口点允许展开的上下文总数 |
+| `MAX_ENTRY_SECONDS` | `300` | 单入口分析墙钟超时上限（秒），`<= 0` 关闭 |
 
 被预算拦截的调用点不再内联展开，分析会回退到被调用方法已有的摘要进行近似，用少量精度换取有界的分析时间和内存消耗。
 
-该预算**默认关闭**。当大型代码库的分析过慢或内存占用过高时再开启，并通过调整 `src/lian/config/config.py` 中的两个常量来权衡精度与性能。
+该预算**默认关闭**。当大型代码库的分析过慢或内存占用过高时再开启 `--enable-context-budget`，并通过调整 `src/lian/config/config.py` 中的阈值来权衡精度与性能。
 
 ## 文档与支持
 
