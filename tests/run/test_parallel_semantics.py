@@ -5,21 +5,25 @@ import io
 import os
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 
 import tests.run.init_test as init_test
 
+from lian.basics.basic_analysis import P1BasicSemanticAnalysis
 from lian.common_structs import State, Symbol, SymbolStateSpace
 from lian.common_structs.state_space import (
     configure_state_id_stride,
     get_global_state_id,
 )
 from lian.config import config, schema
+from lian.core.global_semantics import P3GlobalSemanticAnalysis
+from lian.core.prelim_semantics import P2PrelimSemanticAnalysis
 from lian.main import Lian
 from lian.util.loader.base import GeneralLoader, _iter_loader_columns
 from lian.util.loader.basic_loaders import UniqueSymbolIDAssignerLoader
-from lian.util.parallel import partition_lpt, run_fork_workers
+from lian.util.parallel import partition_lpt, run_fork_dynamic, run_fork_workers
 
 
 class _ShardTestLoader(GeneralLoader):
@@ -54,6 +58,15 @@ def _stride_id_worker(state, worker_idx, num_workers, count):
         neg_ids,
         id_assigner.finish_worker_stride(),
     )
+
+
+def _dynamic_test_worker(state, worker_idx, num_workers, item_iter):
+    handled = []
+    for item in item_iter:
+        if item == 0:
+            time.sleep(0.05)
+        handled.append((worker_idx, item))
+    return handled
 
 
 class TestParallelSemantics(unittest.TestCase):
@@ -305,6 +318,149 @@ class TestParallelSemantics(unittest.TestCase):
         js_par = self._run_fixture_project("javascript", js_files, cores=4)
         self.assertGreater(js_seq["method_count"], 4)
         self.assertEqual(js_seq, js_par)
+
+    def test_run_fork_dynamic_work_stealing(self):
+        batches = run_fork_dynamic(None, list(range(24)), _dynamic_test_worker, 4)
+        flat = [item for worker_items in batches for _, item in worker_items]
+        self.assertEqual(len(flat), 24)
+        self.assertEqual(sorted(flat), list(range(24)))
+        non_empty_workers = [len(worker_items) for worker_items in batches if worker_items]
+        self.assertGreaterEqual(len(non_empty_workers), 2)
+
+    def _run_p3_fixture(self, lang, files, p3_cores, debug=False):
+        old_argv = sys.argv
+        old_debug = config.DEBUG_FLAG
+        configure_state_id_stride(config.START_INDEX, 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = os.path.join(tmp, "repo")
+            ws_dir = os.path.join(tmp, "ws")
+            for rel_path, content in files.items():
+                full_path = os.path.join(repo_dir, rel_path)
+                os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                with open(full_path, "w") as f:
+                    f.write(content)
+            try:
+                config.DEBUG_FLAG = bool(debug)
+                sys.argv = [
+                    "lian", "semantic", "-l", lang, "--enable-p2",
+                    "-c", "1", "-f", "-d" if debug else "-q", repo_dir, "-w", ws_dir,
+                ]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    lian = Lian().parse_cmds().init_submodules()
+                    lian.lang_analysis()
+                    P1BasicSemanticAnalysis(lian).run()
+                    analyzed = P2PrelimSemanticAnalysis(lian).run().analyzed_method_list
+                    lian.loader.release_p1_and_p2_write_only_caches()
+                    lian.options.cores = p3_cores
+                    p3 = P3GlobalSemanticAnalysis(lian, analyzed)
+                    p3.run()
+                    lian.loader.export()
+
+                eps = sorted(lian.loader.get_entry_points() or ())
+                sfg_by_entry = {}
+                space_sizes = {}
+                for ep in eps:
+                    g = lian.loader.get_global_sfg_by_entry_point(ep)
+                    sfg_by_entry[ep] = (g.number_of_nodes(), g.number_of_edges()) if g is not None else None
+                    if debug:
+                        sp = lian.loader.get_symbol_state_space_p3(ep)
+                        space_sizes[ep] = len(sp) if sp is not None else 0
+
+                summary_keys = (
+                    set(lian.loader._method_summary_instance_loader.method_summary_records.keys())
+                    if debug
+                    else set()
+                )
+                return {
+                    "entries": eps,
+                    "call_paths": {tuple(cp.path) for cp in (lian.loader.get_call_paths_p3() or ())},
+                    "sfg_by_entry": sfg_by_entry,
+                    "unknown_callees": dict(p3.caller_unknown_callee_edge),
+                    "summary_keys": summary_keys,
+                    "space_sizes": space_sizes,
+                }
+            finally:
+                config.DEBUG_FLAG = old_debug
+                sys.argv = old_argv
+
+    def test_p3_parallel_matches_sequential_python_and_js(self):
+        py_files = {
+            "app/__init__.py": "",
+            "app/models.py": (
+                "class Box:\n"
+                "    def __init__(self, v):\n"
+                "        self.v = v\n"
+                "    def put_and_get(self, x):\n"
+                "        self.v = x\n"
+                "        return self.v\n"
+            ),
+            "app/worker_1.py": (
+                "from app.models import Box\n"
+                "def ep1(a):\n"
+                "    external_sink_1(a)\n"
+                "    return Box(a).put_and_get(a)\n"
+                "out1 = ep1('v1')\n"
+            ),
+            "app/worker_2.py": (
+                "from app.models import Box\n"
+                "def ep2(b):\n"
+                "    external_sink_2(b)\n"
+                "    return Box(b).put_and_get(b)\n"
+                "out2 = ep2('v2')\n"
+            ),
+            "app/worker_3.py": (
+                "def leaf(v):\n"
+                "    return v + '_ok'\n"
+                "def ep3(c):\n"
+                "    external_sink_3(c)\n"
+                "    return leaf(c)\n"
+                "out3 = ep3('v3')\n"
+            ),
+            "app/worker_4.py": (
+                "def ep4(d):\n"
+                "    external_sink_4(d)\n"
+                "    return d\n"
+                "out4 = ep4('v4')\n"
+            ),
+            "app/worker_5.py": (
+                "def ep5(e):\n"
+                "    external_sink_5(e)\n"
+                "    return e\n"
+                "out5 = ep5('v5')\n"
+            ),
+        }
+        for dbg in (False, True):
+            seq = self._run_p3_fixture("python", py_files, p3_cores=1, debug=dbg)
+            par = self._run_p3_fixture("python", py_files, p3_cores=4, debug=dbg)
+            self.assertGreaterEqual(len(seq["entries"]), 5)
+            self.assertGreater(len(seq["unknown_callees"]), 0)
+            self.assertEqual(seq["call_paths"], par["call_paths"])
+            self.assertEqual(seq["sfg_by_entry"], par["sfg_by_entry"])
+            self.assertEqual(seq["unknown_callees"], par["unknown_callees"])
+            if dbg:
+                self.assertEqual(seq["summary_keys"], par["summary_keys"])
+                self.assertTrue(all(sz > 0 for sz in par["space_sizes"].values()))
+
+        js_files = {
+            "src/box.js": (
+                "class Box {\n"
+                "  constructor(v) { this.v = v; }\n"
+                "  get(x) { this.v = x; return this.v; }\n"
+                "}\n"
+                "module.exports = { Box };\n"
+            ),
+            "src/e1.js": "const { Box } = require('./box');\nfunction e1(a) { unknownFn1(a); return new Box(a).get(a); }\nconst r1 = e1('1');\n",
+            "src/e2.js": "const { Box } = require('./box');\nfunction e2(b) { unknownFn2(b); return new Box(b).get(b); }\nconst r2 = e2('2');\n",
+            "src/e3.js": "function helper(v) { return v + 'x'; }\nfunction e3(c) { unknownFn3(c); return helper(c); }\nconst r3 = e3('3');\n",
+            "src/e4.js": "function e4(d) { unknownFn4(d); return d; }\nconst r4 = e4('4');\n",
+            "src/e5.js": "function e5(e) { unknownFn5(e); return e; }\nconst r5 = e5('5');\n",
+        }
+        js_seq = self._run_p3_fixture("javascript", js_files, p3_cores=1, debug=False)
+        js_par = self._run_p3_fixture("javascript", js_files, p3_cores=4, debug=False)
+        self.assertGreaterEqual(len(js_seq["entries"]), 5)
+        self.assertEqual(js_seq["call_paths"], js_par["call_paths"])
+        self.assertEqual(js_seq["sfg_by_entry"], js_par["sfg_by_entry"])
+        self.assertEqual(js_seq["unknown_callees"], js_par["unknown_callees"])
 
 
 if __name__ == "__main__":

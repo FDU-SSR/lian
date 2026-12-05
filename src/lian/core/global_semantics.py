@@ -54,7 +54,48 @@ from lian.util.gir_block import GIRBlockViewer
 from lian.util.loader import Loader
 from lian.core.resolver import Resolver
 from lian.core.global_stmt_states import GlobalStmtStates
+from lian.common_structs.state_space import (
+    configure_state_id_stride,
+    get_global_state_id,
+)
+from lian.util.parallel import can_fork_parallel, run_fork_dynamic
 from networkx.generators.classic import complete_graph
+
+
+_P3_SHARDED_LOADERS = (
+    "_state_flow_graph_p3_loader",
+    "_callee_parameter_mapping_p3_loader",
+    "_class_id_to_members_loader",
+    "_stmt_status_p3_loader",
+    "_defined_symbols_p3_loader",
+    "_symbol_state_space_p3_loader",
+)
+
+
+def _p3_entry_worker(p3, worker_idx, num_workers, entry_iter):
+    configure_state_id_stride(get_global_state_id() + worker_idx, num_workers)
+    sharded_loaders = [getattr(p3.loader, name) for name in _P3_SHARDED_LOADERS]
+    for loader_obj in sharded_loaders:
+        loader_obj.begin_worker_shard(worker_idx, num_workers)
+
+    p3.path_manager = PathManager()
+    p3.caller_unknown_callee_edge = {}
+    p3.loader._method_summary_instance_loader.method_summary_records = {}
+
+    for entry_point in entry_iter:
+        p3._analyze_single_entry(entry_point)
+
+    sharded_results = {
+        name: loader_obj.finish_worker_shard()
+        for name, loader_obj in zip(_P3_SHARDED_LOADERS, sharded_loaders)
+    }
+    return {
+        "sharded_loaders": sharded_results,
+        "paths": list(p3.path_manager.iter_paths()),
+        "caller_unknown_callee_edge": p3.caller_unknown_callee_edge,
+        "summary_instances": p3.loader._method_summary_instance_loader.method_summary_records,
+        "next_state_id": get_global_state_id(),
+    }
 
 
 class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
@@ -620,6 +661,57 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         frame_stack.add(entry_frame)
         return frame_stack
 
+    def _analyze_single_entry(self, entry_point):
+        global_space = SymbolStateSpace()
+        self.call_site_analyze_counter = {}
+        self.context_analyze_counter = {}
+        self.entry_summary_instances = {}
+        self.entry_last_summary = {}
+        self.entry_context_memo = {}
+        self._entry_start_time = time.monotonic()
+        self._entry_budget_reported = False
+        sfg = StateFlowGraph(entry_point)
+        frame_stack = self.init_frame_stack(entry_point, global_space, sfg)
+        self.analyze_frame_stack(frame_stack, global_space, sfg)
+        self.loader.save_global_sfg_by_entry_point(entry_point, sfg)
+        self.save_graph_to_dot(sfg.graph, entry_point, self.analysis_phase_id, global_space)
+        if self.options.debug:
+            self.loader.save_symbol_state_space_p3(entry_point, global_space)
+        self.entry_summary_instances.clear()
+        self.entry_last_summary.clear()
+        self.entry_context_memo.clear()
+        need_gc = len(global_space) >= 200000
+        del frame_stack, sfg, global_space
+        if need_gc:
+            gc.collect()
+
+    def _run_entries_parallel(self, entry_points, num_workers):
+        for name in _P3_SHARDED_LOADERS:
+            getattr(self.loader, name).export()
+
+        ordered_entries = sorted(
+            entry_points,
+            key=lambda ep: (-len(self.loader.convert_method_id_to_stmt_ids(ep)), ep),
+        )
+        results = run_fork_dynamic(self, ordered_entries, _p3_entry_worker, num_workers)
+
+        summary_loader = self.loader._method_summary_instance_loader
+        max_next_state_id = get_global_state_id()
+        for res in results:
+            for name in _P3_SHARDED_LOADERS:
+                written, next_bundle_id = res["sharded_loaders"][name]
+                getattr(self.loader, name).merge_worker_shard(written, next_bundle_id)
+            for call_path in res["paths"]:
+                self.path_manager.add_path(call_path)
+            for caller_key, edges in res["caller_unknown_callee_edge"].items():
+                self.caller_unknown_callee_edge.setdefault(caller_key, set()).update(edges)
+            if res["summary_instances"]:
+                summary_loader.method_summary_records.update(res["summary_instances"])
+            if res["next_state_id"] > max_next_state_id:
+                max_next_state_id = res["next_state_id"]
+
+        configure_state_id_stride(max_next_state_id, 1)
+
     def run(self):
         if not self.options.quiet:
             print("\n########### # Phase III: Global (Top-down) Semantic Analysis ##########")
@@ -627,34 +719,17 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         if not self.options.enable_p2:
             self.max_analysis_round = config.MAX_ANALYSIS_ROUND_FOR_PRELIM_ANALYSIS
         
-        entry_points = self.loader.get_entry_points()
-        entry_count = len(entry_points)
-        for entry_index, entry_point in enumerate(entry_points, start=1):
-            if not self.options.quiet:
-                print(f"[P3] entry {entry_index}/{entry_count} started: {entry_point}")
-            global_space = SymbolStateSpace()
-            self.call_site_analyze_counter = {}
-            self.context_analyze_counter = {}
-            self.entry_summary_instances = {}
-            self.entry_last_summary = {}
-            self.entry_context_memo = {}
-            self._entry_start_time = time.monotonic()
-            self._entry_budget_reported = False
-            sfg = StateFlowGraph(entry_point)
-            frame_stack = self.init_frame_stack(entry_point, global_space, sfg)
-            self.analyze_frame_stack(frame_stack, global_space, sfg)
-            self.loader.save_global_sfg_by_entry_point(entry_point, sfg)
-            self.save_graph_to_dot(sfg.graph, entry_point, self.analysis_phase_id, global_space)
-            if self.options.debug:
-                self.loader.save_symbol_state_space_p3(entry_point, global_space)
-            self.entry_summary_instances.clear()
-            self.entry_last_summary.clear()
-            self.entry_context_memo.clear()
-            need_gc = len(global_space) >= 200000
-            del frame_stack, sfg, global_space
-            if need_gc:
-                gc.collect()
-            if not self.options.quiet:
-                print(f"[P3] entry {entry_index}/{entry_count} completed: {entry_point}")
+        entry_points = sorted(self.loader.get_entry_points() or ())
+        num_workers = can_fork_parallel(self.options.cores, len(entry_points))
+        if num_workers > 1:
+            self._run_entries_parallel(entry_points, num_workers)
+        else:
+            entry_count = len(entry_points)
+            for entry_index, entry_point in enumerate(entry_points, start=1):
+                if not self.options.quiet:
+                    print(f"[P3] entry {entry_index}/{entry_count} started: {entry_point}")
+                self._analyze_single_entry(entry_point)
+                if not self.options.quiet:
+                    print(f"[P3] entry {entry_index}/{entry_count} completed: {entry_point}")
 
         self.loader.save_call_paths_p3(self.path_manager.paths)

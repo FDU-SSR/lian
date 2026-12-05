@@ -69,3 +69,31 @@ def run_fork_workers(state, worker_fn, worker_payloads) -> list:
         _FORK_STATE = None
         _FORK_WORKER_FN = None
         gc.unfreeze()
+
+
+def _dynamic_worker_wrapper(state, worker_idx, num_workers, _payload):
+    user_state, items, cursor, user_fn = state
+    total = len(items)
+
+    def _iter_items():
+        while True:
+            with cursor.get_lock():
+                idx = cursor.value
+                if idx >= total:
+                    break
+                cursor.value = idx + 1
+            yield items[idx]
+
+    return user_fn(user_state, worker_idx, num_workers, _iter_items())
+
+
+def run_fork_dynamic(state, items, worker_fn, num_workers: int) -> list:
+    """Execute worker_fn across num_workers forked workers pulling items dynamically."""
+    ctx = multiprocessing.get_context("fork")
+    cursor = ctx.Value("i", 0)
+    wrapped_state = (state, items, cursor, worker_fn)
+    return run_fork_workers(
+        wrapped_state,
+        _dynamic_worker_wrapper,
+        [None] * num_workers,
+    )
