@@ -2,7 +2,7 @@
 - lang: python
   rules:
     - operation: call_stmt
-      name: sourc
+      name: source
       tag: ["%target"]  # 规范引号，移除多余空格
 # ######################################## 适配污点使用，勿删 ################################################
 # 25个CVE的source变量
@@ -33,7 +33,7 @@
 - lang: python
   rules:
     - operation: call_stmt
-      name: sourc
+      name: source
       tag: [ "%target" ]  # 规范引号，移除多余空格
     # CVE-2023-51449
     - operation: parameter_decl
