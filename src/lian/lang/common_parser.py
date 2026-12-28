@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 
 import re
-import ast
 import sys
 
 from tree_sitter import Node
@@ -78,27 +77,6 @@ class Parser:
         self._declaration_map = None
         self._expression_map = None
         self._statement_map = None
-
-        # self.CONSTANTS_MAP = {
-        #     "None"                          : LianInternal.NULL,
-        #     "none"                          : LianInternal.NULL,
-        #     "NONE"                          : LianInternal.NULL,
-        #     "NULL"                          : LianInternal.NULL,
-        #     "Null"                          : LianInternal.NULL,
-        #     "null"                          : LianInternal.NULL,
-
-        #     "true"                          : LianInternal.TRUE,
-        #     "True"                          : LianInternal.TRUE,
-        #     "TRUE"                          : LianInternal.TRUE,
-
-        #     "false"                         : LianInternal.FALSE,
-        #     "False"                         : LianInternal.FALSE,
-        #     "FALSE"                         : LianInternal.FALSE,
-
-        #     "undef"                         : LianInternal.UNDEFINED,
-        #     "undefine"                      : LianInternal.UNDEFINED,
-        #     "undefined"                     : LianInternal.UNDEFINED,
-        # }
 
         self.init()
         if self._literal_map is None and hasattr(self, "LITERAL_MAP") and type(self).literal is Parser.literal:
@@ -482,9 +460,6 @@ class Parser:
     def global_super(self):
         return LIAN_INTERNAL.SUPER
 
-    def global_parent(self):
-        return LIAN_INTERNAL.PARENT
-
     def find_children_by_type(self, input_node, input_type):
         """
         查找指定类型的所有子节点
@@ -521,24 +496,6 @@ class Parser:
         node = self.find_child_by_field(input_node, input_field)
         if node:
             return self.find_child_by_type(node, input_type)
-
-    def find_child_by_type_field(self, input_node, input_type, input_field):
-        """
-        组合查询：先按类型过滤，再按字段查找
-        """
-        node = self.find_child_by_type(input_node, input_type)
-        if node:
-            return self.find_child_by_field(node, input_field)
-
-    def find_child_by_field_field(self, input_node, input_field, input_field2):
-        """
-        多级字段查找：
-        1. 通过第一个字段获取子节点
-        2. 在子节点中查找第二个字段
-        """
-        node = self.find_child_by_field(input_node, input_field)
-        if node:
-            return self.find_child_by_field(node, input_field2)
 
     def read_node_text(self, input_node):
         """

@@ -355,13 +355,6 @@ class Parser(common_parser.Parser):
 
         return tmp_var
 
-    # 提取指针中的成分
-    def parse_pointer(self, node, statements):
-        argument = self.find_child_by_field(node, "argument")
-        # 可能有多重指针
-        shadow_argument = self.parse(argument, statements)
-        return shadow_argument
-
     # 从数组元素中提取出数组名和下标
     def parse_array(self, node, statements):
         array = self.find_child_by_field(node, "argument")
@@ -1007,29 +1000,6 @@ class Parser(common_parser.Parser):
 
                 gir_node["fields"].extend(field_statements)
 
-    def struct_array(self, node, struct_name, statements):
-        tmp_var = self.tmp_variable()
-        self.append_stmts(statements,  node, {"new_array" : {"data_type": struct_name,
-                                          "target": tmp_var}})
-        index = 0
-        for child_list in node.children:
-            #这里只能用笨办法找成员struct的名字，懒得找
-            if child_list.type == "initializer_list":
-                tmp_struct = self.tmp_variable()
-                child_count = child_list.named_child_count
-                self.append_stmts(statements,  node, {"new_struct":{"data_type" :struct_name, "target":tmp_struct}})
-                for field_idx in range(child_count):
-                    value = self.parse(child_list.named_child(field_idx), statements)
-                    self.append_stmts(statements,  node, {"field_write" :
-                                       {"receiver_object" : tmp_struct,
-                                        "field" : "not found yet",
-                                        "source" : value}})
-                self.append_stmts(statements,  node, {"array_write":
-                                   {"array" : tmp_var,
-                                    "source" : tmp_struct,
-                                    "index" : str(index)}})
-            index = index + 1
-
     def strip_outer_array_dimension(self, data_type):
         if not data_type:
             return ""
@@ -1238,130 +1208,6 @@ class Parser(common_parser.Parser):
             "array_dims": array_dims,
         }
 
-    def internal_struct_init(self, node, statements, value, mytype, struct_name):
-        struct_or_union = "struct" if mytype.type == "struct_specifier" else "union"
-        # 此时，相应的结构体类型声明的处理应该已经结束了。因此去已经处理的statements列表中找到对应的结构体类型，取出里面的字段名，并赋值
-        tmp_var_id = self.tmp_variable()
-
-        self.append_stmts(statements,  node, {"new_struct" :{"data_type" :struct_name, "target" : tmp_var_id}})
-        # 处理stru = {.field1 = value1,.field2 = value2}的初始化情况
-        initializer_pairs = self.find_children_by_type(value,"initializer_pair")
-        if initializer_pairs:
-            for initializer_pair in initializer_pairs:
-                designator = self.find_child_by_field(initializer_pair,"designator")
-                init_value = self.find_child_by_field(initializer_pair,"value")
-                shadow_designator= self.parse(designator,[])
-                shadow_init_value = self.parse(init_value,statements)
-                self.append_stmts(statements,  node, {"field_write":
-                            {"receiver_object": tmp_var_id, "field": shadow_designator, "source": shadow_init_value}})
-
-        else:
-            for stmt in statements:
-                if f"{struct_or_union}_decl" in stmt and stmt[f"{struct_or_union}_decl"]["name"] == struct_name.split(' ')[0]:
-                    members = stmt[f"{struct_or_union}_decl"]["fields"]
-                    # 先判断初始化语句和成员数量是否匹配
-                    if len(members) < value.named_child_count:
-                        util.debug(f"{struct_name}初始化时的成员数量有误，应该是{len(members)}个成员，",
-                                   "但初始化语句中有{value.named_child_count}个成员")
-                        continue
-
-                    value_number = value.named_child_count
-                    for field_index,field_member_list in enumerate(members):
-                        if value_number == 0:
-                            continue
-                        # field_member_list是一个包含单个字典的列表，其中的元素才是我们要的字典
-                        field_member = field_member_list[0] if isinstance(field_member_list, list) else field_member_list
-                        # util.debug(f"field_index: {field_index} , field_member: {field_member}")
-                        if any("variable_decl" in member for member in field_member):
-                            field_name = field_member["variable_decl"]["name"]
-                            field_value = self.parse(value.named_child(field_index), statements)
-                            self.append_stmts(statements,  node, {"field_write":
-                                                    {"receiver_object": tmp_var_id, "field": field_name,
-                                                    "source": field_value}})
-                            value_number = value_number - 1
-                    break  # 找到第一个struct即可
-                else:
-                    util.debug(f"ERROR=========处理{struct_or_union}变量初始化时出现错误，找不到对应的{struct_or_union}类型！")
-        return tmp_var_id
-
-    def array_declaration(self, node, statements, value, modifiers, shadow_type):
-        middle_result = None
-        array_node = node
-        array_dimensions = []
-        #处理声明时赋值情况
-        #提取右边的值
-        if value and value.type == "initializer_list" and value.named_child_count > 0:
-            element = []
-            stack = [value]
-            while stack:
-                cur = stack.pop()
-                if cur.type == "initializer_list":
-                    children = cur.children
-                    if children:
-                        stack.extend(reversed(children))
-                else:
-                    parsed = self.parse(cur, statements)
-                    if parsed is not None:
-                        element.append(parsed)
-            middle_result = element
-        #提取维度信息
-        tmp_value = value
-
-        while True:
-            #  如果有初始赋值语句，则用其推断维度。原因是有些数组声明时可能不会显式声明size节点
-            if value:
-                size = len(middle_result) if middle_result is not None else 0
-                array_dimensions.append(size)
-                tmp_value = self.find_child_by_type(tmp_value, "initializer_list")
-                if tmp_value is None:
-                    break
-                continue  # 就不用size节点了
-            else:
-                size = self.find_child_by_field(array_node, "size")
-                size = 1
-                array_dimensions.append(size)
-                """ if size:
-                    size = int(self.read_node_text(size))
-                    array_dimensions.append(size) """
-                array_node = self.find_child_by_type(array_node, "array_declarator")
-                if array_node is None:
-                    # 使用size节点得到的维度数组是反过来的，需要将其逆置
-                    array_dimensions.reverse()
-                    break
-
-        array_dimensions_len = len(array_dimensions)
-
-        for current_dim_index in range(array_dimensions_len):  # current_dim_index 0~len-1
-            inner_array_create_count = 1
-
-            # 计算需要创建几个当前层级的数组
-            for e in array_dimensions[:array_dimensions_len - 1 - current_dim_index]:
-                inner_array_create_count *= e
-            # util.debug(f"第{current_dim_index}轮，需要创建{inner_array_create_count}个数组")
-
-            new_middle_result = []  # 存储本轮的结果，用作在下一轮前替换middle_result
-
-            # 创建当前层级数组
-            for array_create_id in range(inner_array_create_count):
-                inner_array_tmp_var = self.tmp_variable()
-                self.append_stmts(statements,  node, {"new_array": {"attrs": modifiers, "data_type": shadow_type,
-                                                    "target": inner_array_tmp_var}})
-                # 若有赋值操作
-                if value:
-                    index = 0
-                    current_arr_size = array_dimensions[-(current_dim_index + 1)]  # 当前维度的数组的大小。注意负索引从-1开始计数
-                    for i in range(current_arr_size):
-                        self.append_stmts(statements,  node, {"array_write": {"array": inner_array_tmp_var,
-                                                            "index": str(index), "source": middle_result[
-                                current_arr_size * array_create_id + i]}})
-                        index += 1
-                    # 将临时数组名保存，之后给外层数组赋值
-                    new_middle_result.append(inner_array_tmp_var)
-
-            middle_result = new_middle_result
-            shadow_type = f"{shadow_type}[]"
-        shadow_value = inner_array_tmp_var
-        return shadow_value
     # 变量、常量、数组、指针声明
     def array_declarator_suffix(self, declarator):
         dimensions = []

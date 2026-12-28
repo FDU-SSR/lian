@@ -73,45 +73,6 @@ class Parser(common_parser.Parser):
             "labeled_statement"           : self.labeled_statement,
         }
 
-    def parse_path(self, path):
-        """
-        解析文件路径，返回一个由目录组成的字符串（用点号分隔）和不带后缀的文件名。
-
-        :param path: 文件的完整路径（可以是绝对路径、相对路径或仅文件名）
-        :return: (dirpath, filename) 其中 dirpath 是由目录组成的字符串，filename 是不带后缀的文件名
-        """
-        # 处理相对路径
-        if path.startswith('./'):
-            path = path[2:]
-
-        # 分割路径为目录和文件名
-        dir_path, full_filename = os.path.split(path)
-
-        # 用于存储所有目录名
-        directories = []
-
-        # 如果路径是绝对路径，去掉开头的斜杠
-        if os.path.isabs(path):
-            dir_path = dir_path[1:]
-
-        # 循环分割目录，直到没有更多目录
-        while dir_path:
-            dir_path, dir_name = os.path.split(dir_path)
-            # 去掉路径起始位置的 .
-            if dir_name and dir_name != '".' and dir_name!= "'.":
-                directories.append(dir_name)
-
-        # 反转目录列表，使其从根目录到最内层目录
-        directories.reverse()
-
-        # 使用点号连接所有目录名
-        dirpath = '.'.join(directories) if directories else ''
-
-        # 分离文件名和后缀
-        filename, _ = os.path.splitext(full_filename)
-
-        return dirpath, filename
-
     def pack_args(self, node, statements: list):
         tmp_var = self.tmp_variable()
         self.append_stmts(statements, node, {

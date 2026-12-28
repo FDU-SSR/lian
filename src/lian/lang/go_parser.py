@@ -1176,39 +1176,6 @@ class Parser(common_parser.Parser):
         type_info = ["negated_type", type_text]
         return type_info
 
-    def simple_type(self, node, statements):
-        type_kind = node.type
-        type_info = []
-
-        if type_kind == "map_type":
-            type_info = self.map_type(node, statements)
-
-        elif type_kind == "slice_type":
-            type_info = self.slice_type(node, statements)
-
-        elif type_kind == "array_type":
-            type_info = self.array_type(node, statements)
-
-        elif type_kind == "implicit_length_array_type":
-            element_node = self.find_child_by_field(node, "element")
-            element_type = self.parse_type(element_node, statements)
-
-            type_info = ["implicit_length_array_type", {"element": element_type}]
-
-        elif type_kind == "struct_type":
-            type_info = self.struct_type(node, statements)
-
-        elif type_kind == "type_identifier":
-            type_info = self.type_identifier(node, statements)
-
-        elif type_kind == "generic_type":
-            type_info = self.generic_type(node, statements)
-
-        elif type_kind == "qualified_type":
-            type_info = self.qualified_type(node, statements)
-
-        return type_info
-
     def label_statement(self, node, statements):
         label_node = self.find_child_by_field(node, "label")
         named = [c for c in node.named_children if not self.is_comment(c)]

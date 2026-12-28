@@ -305,12 +305,6 @@ class Parser(common_parser.Parser):
         else:
             return shadow_node
 
-    def summary_substitution(self, node: Node, statements: list, replacement: list):
-        expr = node.named_children[0]
-        shadow_expr = self.parse(expr, statements)
-        replacement.append((expr, shadow_expr))
-        return shadow_expr
-
     def throw_expression(self, node: Node, statements: list):
         shadow_expr = ""
         if node.named_child_count > 0:
@@ -996,24 +990,6 @@ class Parser(common_parser.Parser):
 
         self.append_stmts(statements, node, {"if_stmt": {"condition": shadow_condition, "then_body": true_body, "else_body": false_body}})
 
-    def else_if_statement_list(self, node_list: list, statements: list):
-        if len(node_list) == 0:
-            return
-
-        stmt_list = statements
-
-        while len(node_list) != 0:
-            current_node = node_list.pop(0)
-            if current_node.type == "else_clause":
-                self.parse(self.find_child_by_field(current_node, "body"), stmt_list)
-                break
-
-            # else_if_clause
-            false_body = []
-            self.fake_if_statement(current_node, stmt_list, false_body)
-
-            stmt_list = false_body
-
     def for_statement(self, node: Node, statements: list):
         init = self.find_child_by_field(node, "initialize")
         condition = self.find_child_by_field(node, "condition")
@@ -1511,15 +1487,6 @@ class Parser(common_parser.Parser):
                             continue
                         if sub.type == "namespace_use_clause":
                             self._emit_namespace_use_clause(node, sub, group_ns, statements)
-
-    def parse_namespace(self, child_list, subname):
-        tmp_var = self.tmp_variable()
-        for index, child in enumerate(child_list):
-            if index == 0:
-                shadow_name = tmp_var
-            else:
-                shadow_name += "\\" + self.read_node_text(child)
-        return shadow_name
 
     def global_declaration(self, node: Node, statements: list):
         for name in node.named_children:

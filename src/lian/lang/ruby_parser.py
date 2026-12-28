@@ -693,20 +693,6 @@ class Parser(common_parser.Parser):
             if not self.is_comment(child):
                 self.append_stmts(statements, node, {'del_stmt': {'name': self.read_node_text(child)}})
 
-    def parse_call_receiver(self, node, statements):
-        receiver = self.find_child_by_field(node, 'receiver')
-        remaining_content = self.read_node_text(node).split('.')
-
-        receiver_object = remaining_content[0]
-        remaining_content = remaining_content[1:]
-
-        for shadow_name in remaining_content:
-            tmp_var = self.tmp_variable()
-            self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": receiver_object , "field": shadow_name}})
-            receiver_object = tmp_var
-
-        return receiver_object
-
     def parse_element_reference(self, node, statements):
         myobject = self.find_child_by_field(node, "object")
         shadow_object = self.parse(myobject, statements)

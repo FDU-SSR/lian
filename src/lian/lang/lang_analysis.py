@@ -3,14 +3,12 @@
 import builtins
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from pathlib import Path
 import multiprocessing
 import os,sys
 import pprint
 import types
 from ctypes import c_void_p, cdll
 import tree_sitter
-import importlib
 
 if not hasattr(builtins, "profile"):
     builtins.profile = lambda func: func
@@ -35,30 +33,6 @@ def determine_lang_by_path(file_path):
     ext = os.path.splitext(file_path)[1].lower()
     return EXTENSIONS_LANG.get(ext, None)
 
-
-def is_empty_strict_version(node):
-    """
-    严格模式检查数据结构是否为空：
-    1. 递归遍历列表/集合元素
-    2. 检查字典键值对存在性
-    3. 所有嵌套结构均为空时返回True
-    """
-    if not node:
-        return True
-
-    if isinstance(node, list) or isinstance(node, set):
-        for child in node:
-            if not is_empty_strict_version(child):
-                return False
-        return True
-
-    elif isinstance(node, dict):
-        for myvalue in node.values():
-            if not is_empty_strict_version(myvalue):
-                return False
-        return True
-
-    return False
 
 def is_empty(node):
     """
@@ -96,16 +70,6 @@ class GIRProcessing:
         previous = self.node_id
         self.node_id += 1
         return previous
-
-    def get_id_from_node(self, node):
-        """
-        从节点提取或分配语句ID：
-        1. 检查节点是否包含stmt_id字段
-        2. 不存在时调用assign_id生成新ID
-        """
-        if "stmt_id" not in node:
-            node["stmt_id"] = self.assign_id()
-        return node["stmt_id"]
 
     def init_stmt_id(self, stmt, parent_stmt_id):
         stmt["parent_stmt_id"] = parent_stmt_id
@@ -258,20 +222,6 @@ class GIRProcessing:
                 return first
         return None
 
-    def flatten_block(self, block, parent_stmt_id, dataframe: list):
-        """
-        扁平化处理代码块：
-        1. 创建块开始节点
-        2. 迭代处理所有子节点
-        3. 创建块结束节点
-        4. 返回块ID标识
-        """
-        block_id = self.assign_id()
-        dataframe.append({"operation": "block_start", "stmt_id": block_id, "parent_stmt_id": parent_stmt_id})
-        self._flatten_stmts_iterative(block, dataframe, parent_stmt_id=block_id, initial_last_node={})
-        dataframe.append({"operation": "block_end", "stmt_id": block_id, "parent_stmt_id": parent_stmt_id})
-        return block_id
-
     def flatten_gir(self, stmts):
         """
         执行完整GIR扁平化流程：
@@ -297,15 +247,10 @@ class GIRProcessing:
         return (self.node_id, flattened_nodes)
 
 class GIRParser:
-    def __init__(self, options, event_manager, loader, output_path):
+    def __init__(self, options, event_manager, loader, output_path=None):
         self.options = options
         self.event_manager = event_manager
         self.loader = loader
-
-        self.accumulated_rows = []
-        self.output_path = output_path
-        self.max_rows = config.MAX_ROWS
-        self.count = 0
         self.anonymous_func_to_scope = {}
         self._ast_parser_cache = {}
 

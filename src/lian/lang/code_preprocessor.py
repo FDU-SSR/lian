@@ -1,8 +1,5 @@
 import ast
-import copy
-import pprint
 from lian.config.constants import ABC_INTERNAL as AnalyzerInternal
-from lian.util import util
 class prepare_code:
     def __init__(self, anonymous_func_to_scope = None):
         self.module_literal = []
@@ -121,7 +118,6 @@ class prepare_code:
     def integrate_method_in_module(self, integrated_code):
         new_intergrated_code = []
         for module in integrated_code:
-            method_to_lexenv = {}
             methods = module["class_decl"]["methods"]
             new_module = {"class_decl":{'name':module["class_decl"]["name"],'methods':[]}}
             for method in methods:
@@ -400,11 +396,6 @@ class prepare_code:
                 stmt["target"] = lex_env[index]
         return flatten_stmt
 
-    def find_parent_stmt(self, flatten_stmt, parent_stmt_id):
-        for stmt in flatten_stmt:
-            if stmt["stmt_id"] == parent_stmt_id:
-                return stmt
-
     def add_nest_class(self, new_module, scope_name, method, parent_name):
         if "nested" not in new_module["class_decl"] :
             new_module["class_decl"]["nested"] = [{"class_decl": {"name": scope_name, "methods": [method], "supers":[parent_name]}}]
@@ -429,11 +420,6 @@ class prepare_code:
 
     def is_define_class_stmt(self, stmt):
         if "define_class" in stmt:
-            return True
-        return False
-
-    def is_try_label_stmt(self, stmt):
-        if "label_stmt" in stmt and stmt["label_stmt"]["name"].startswith("try"):
             return True
         return False
 
