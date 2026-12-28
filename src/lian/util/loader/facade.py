@@ -15,17 +15,13 @@ from lian.common_structs import (
     UnitSymbolDeclSummary,
 )
 from lian.util.loader.basic_loaders import (
-    CallStmtIDToCallFormatInfoLoader,
     ClassIDToFieldIDLoader,
     ClassIDToMembersLoader,
     ClassIDToMethodIDLoader,
     ClassIDToMethodsLoader,
-    ClassIDToStmtIDLoader,
     ClassIDToNameLoader,
     EntryPointsLoader,
-    ExternalSymbolIDCollectionLoader,
     GroupedMethodsLoader,
-    MethodIDToMethodDeclFormatLoader,
     MethodIDToMethodNameLoader,
     MethodIDToParameterIDLoader,
     MethodIDToStmtIDLoader,
@@ -101,10 +97,6 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.frontend_path, config.UNIQUE_SYMBOL_IDS_PATH),
         )
 
-        self._external_symbol_id_collection_loader = ExternalSymbolIDCollectionLoader(
-            os.path.join(self.semantic_p1_path, config.EXTERNAL_SYMBOL_ID_COLLECTION_PATH)
-        )
-
         self._cfg_loader: CFGLoader = CFGLoader(
             options,
             schema.control_flow_graph_schema,
@@ -135,14 +127,6 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p1_path, config.CLASS_METHODS_PATH),
         )
 
-        self._call_stmt_id_to_call_format_info_loader = CallStmtIDToCallFormatInfoLoader(
-            os.path.join(self.semantic_p1_path, config.CALL_STMT_ID_TO_CALL_FORMAT_INFO_PATH)
-        )
-
-        self._method_id_to_method_decl_format_loader = MethodIDToMethodDeclFormatLoader(
-            os.path.join(self.semantic_p1_path, config.METHOD_ID_TO_METHOD_DECL_FORMAT_PATH)
-        )
-
         self._unit_id_to_stmt_id_loader = UnitIDToStmtIDLoader(
             os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_STMT_ID_PATH)
         )
@@ -153,10 +137,6 @@ class Loader(LoaderQueryMixin):
 
         self._unit_id_to_class_id_loader = UnitIDToClassIDLoader(
             os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_CLASS_ID_PATH)
-        )
-
-        self._class_id_to_stmt_id_loader = ClassIDToStmtIDLoader(
-            os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_STMT_ID_PATH)
         )
 
         self._method_id_to_stmt_id_loader = MethodIDToStmtIDLoader(
@@ -747,21 +727,6 @@ class Loader(LoaderQueryMixin):
     def save_methods_in_class(self, class_id, methods):
         return self._class_id_to_methods_loader.save(class_id, methods)
 
-    def convert_stmt_id_to_call_stmt_format(self, stmt_id):
-        return self._call_stmt_id_to_call_format_info_loader.get(stmt_id)
-
-    def save_stmt_id_to_call_stmt_format(self, stmt_id, call_format_info):
-        return self._call_stmt_id_to_call_format_info_loader.save(stmt_id, call_format_info)
-
-    def get_map_call_stmt_id_to_call_format_info(self):
-        return self._call_stmt_id_to_call_format_info_loader.get_map_call_stmt_id_to_call_format_info()
-
-    def convert_method_id_to_method_decl_format(self, method_id):
-        return self._method_id_to_method_decl_format_loader.get(method_id)
-
-    def save_method_id_to_method_decl_format(self, method_id, method_decl_format):
-        return self._method_id_to_method_decl_format_loader.save(method_id, method_decl_format)
-
     def convert_unit_id_to_stmt_ids(self, unit_id):
         return self._unit_id_to_stmt_id_loader.convert_one_to_many(unit_id)
 
@@ -773,12 +738,6 @@ class Loader(LoaderQueryMixin):
 
     def get_all_stmt_ids(self):
         return self._unit_id_to_stmt_id_loader.get_all_stmt_ids()
-
-    def save_method_external_symbol_id_collection(self, method_id, external_symbol_id_collection):
-        self._external_symbol_id_collection_loader.save_external_symbol_id_collection(method_id, external_symbol_id_collection)
-
-    def get_method_external_symbol_id_collection(self, method_id):
-        return self._external_symbol_id_collection_loader.get_external_symbol_id_collection(method_id)
 
     def convert_unit_id_to_variable_ids(self, unit_id):
         return self._unit_id_to_variable_id_loader.convert_one_to_many(unit_id)
@@ -879,15 +838,6 @@ class Loader(LoaderQueryMixin):
 
     def is_class_decl(self, class_id):
         return self._unit_id_to_class_id_loader.is_class_decl(class_id)
-
-    def save_class_id_to_stmt_ids(self, class_id, stmt_ids):
-        return self._class_id_to_stmt_id_loader.save(class_id, stmt_ids)
-
-    def convert_class_id_to_stmt_ids(self, class_id):
-        return self._class_id_to_stmt_id_loader.convert_one_to_many(class_id)
-
-    def convert_stmt_id_to_class_id(self, stmt_id):
-        return self._class_id_to_stmt_id_loader.convert_many_to_one(stmt_id)
 
     def save_method_id_to_stmt_ids(self, method_id, stmt_ids):
         return self._method_id_to_stmt_id_loader.save(method_id, stmt_ids)

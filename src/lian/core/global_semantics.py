@@ -133,9 +133,9 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         unit_path = "<unknown>"
 
         try:
-            method_format = self.loader.convert_method_id_to_method_decl_format(method_id)
-            if method_format and getattr(method_format, "name", None):
-                method_name = method_format.name
+            name = self.loader.convert_method_id_to_method_name(method_id)
+            if name:
+                method_name = name
         except Exception:
             pass
 

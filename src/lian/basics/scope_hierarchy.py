@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
 
-import pprint
-import re
-import networkx as nx
-
-from lian.config import config
-from lian.core.resolver import Resolver
 from lian.config.constants import (
     CASE_AS_OPERATION,
     CLASS_DECL_OPERATION,
@@ -40,7 +34,6 @@ class UnitScopeHierarchyAnalysis:
         self.unit_gir = GIRBlockViewer(unit_gir)
 
         self.scope_space = ScopeSpace()
-        self.symbol_decl_summary = UnitSymbolDeclSummary()
 
         self.stmt_id_to_scope_id_cache = {}
         self.class_stmt_ids = set()
@@ -55,14 +48,10 @@ class UnitScopeHierarchyAnalysis:
         self.symbol_name_to_decl_stmts = {}
         self.import_stmt_ids = set()
         self.all_scope_ids = set()
-        self.symbol_name_to_scope_ids = {}
-        self.scope_id_to_symbol_info = {}
-        self.scope_id_to_available_scope_ids = {}
         self.class_id_to_class_field_ids = {}
         self.class_id_to_class_method_ids = {}
         self.class_id_to_members = {}
 
-        self.class_id_to_stmt_ids = {}
         self.method_id_to_stmt_ids = {}
 
     @profile
@@ -493,16 +482,6 @@ class UnitScopeHierarchyAnalysis:
         )
 
     def scan_classes_and_methods(self):
-        for class_id in self.class_stmt_ids:
-            stmt_list = []
-            stmt = self.unit_gir.get_stmt_by_id(class_id)
-            stmt_list.extend(self.unit_gir.get_block_stmt_ids(stmt.static_init))
-            stmt_list.extend(self.unit_gir.get_block_stmt_ids(stmt.init))
-            stmt_list.extend(self.unit_gir.get_block_stmt_ids(stmt.fields))
-            stmt_list.extend(self.unit_gir.get_block_stmt_ids(stmt.methods))
-            stmt_list.extend(self.unit_gir.get_block_stmt_ids(stmt.nested))
-            self.class_id_to_stmt_ids[class_id] = stmt_list
-
         for method_id in sorted(self.method_stmt_ids):
             stmt_list = []
             stmt = self.unit_gir.get_stmt_by_id(method_id)
@@ -531,8 +510,6 @@ class UnitScopeHierarchyAnalysis:
         self.loader.save_stmt_id_to_scope_id(self.stmt_id_to_scope_id_cache)
         self.loader.save_unit_symbol_name_to_decl_ids(self.unit_id, self.symbol_name_to_decl_stmts)
 
-        for stmt_id in sorted(self.class_id_to_stmt_ids.keys()):
-            self.loader.save_class_id_to_stmt_ids(stmt_id, self.class_id_to_stmt_ids[stmt_id])
         for stmt_id in sorted(self.method_id_to_stmt_ids.keys()):
             self.loader.save_method_id_to_stmt_ids(stmt_id, self.method_id_to_stmt_ids[stmt_id])
 
@@ -550,6 +527,3 @@ class UnitScopeHierarchyAnalysis:
         self.loader.save_unit_scope_hierarchy(self.unit_id, self.scope_space)
 
         return self.loader.get_unit_scope_hierarchy(self.unit_id)
-
-    def display_results(self):
-        pprint.pprint(self.scope_space.to_dict())

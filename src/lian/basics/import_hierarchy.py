@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 
 from collections import deque
-import pprint
 import re
 import networkx as nx
-import pdb
-from lian.config import config
-from lian.core.resolver import Resolver
 from lian.config.constants import (
     IMPORT_GRAPH_EDGE_KIND,
     LIAN_SYMBOL_KIND
@@ -475,16 +471,6 @@ class ImportHierarchy:
 
 
         self.loader.save_unit_export_symbols(unit_id, results)
-
-    def debug_import_graph(self):
-        graph = self.import_graph
-        # 打印所有边
-        print("All edges in the import graph:")
-
-        for each_node in graph.nodes:
-            out_edges = graph[each_node]
-            for each_out_edge in out_edges:
-                print(f"  {each_node} -> {each_out_edge}")
 
     @profile
     def run(self):

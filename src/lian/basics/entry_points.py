@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 
 import os
-import ast
-import dataclasses,pprint
-import lian.util.data_model as dm
+import dataclasses
 
 from lian.util import util
 from lian.config import config
@@ -106,27 +104,26 @@ class EntryPointGenerator:
         lang_keys = (unit_info.lang, "") if unit_info.lang else ("",)
         matched = []
 
+        def _matches_unit(rule):
+            if rule.unit_id >= 0 and rule.unit_id != module_id:
+                return False
+            if rule.is_unit_path_available and rule.unit_path not in unit_path:
+                return False
+            if rule.is_exclude_paths_available and any(ex in unit_path for ex in rule.exclude_paths):
+                return False
+            return True
+
         for lang_key in lang_keys:
             for idx, rule in self._generic_rules_by_lang.get(lang_key, ()):
-                if rule.unit_id >= 0 and rule.unit_id != module_id:
-                    continue
-                if rule.is_unit_path_available and rule.unit_path not in unit_path:
-                    continue
-                if rule.is_exclude_paths_available and any(ex in unit_path for ex in rule.exclude_paths):
-                    continue
-                matched.append((idx, rule))
+                if _matches_unit(rule):
+                    matched.append((idx, rule))
 
             for rule_unit_name, grouped_rules in self._unit_name_rules_by_lang.get(lang_key, {}).items():
                 if rule_unit_name not in unit_name:
                     continue
                 for idx, rule in grouped_rules:
-                    if rule.unit_id >= 0 and rule.unit_id != module_id:
-                        continue
-                    if rule.is_unit_path_available and rule.unit_path not in unit_path:
-                        continue
-                    if rule.is_exclude_paths_available and any(ex in unit_path for ex in rule.exclude_paths):
-                        continue
-                    matched.append((idx, rule))
+                    if _matches_unit(rule):
+                        matched.append((idx, rule))
 
         if len(matched) > 1:
             matched.sort(key=lambda item: item[0])

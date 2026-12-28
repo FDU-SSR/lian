@@ -438,69 +438,6 @@ class SymbolNameToDeclIDsLoader(GeneralLoader):
         return symbol_name_to_scope_ids
 
 
-class CallStmtIDToCallFormatInfoLoader:
-    def __init__(self, path):
-        self.call_stmt_id_to_call_format_info = {}
-        self.path = path
-        self._dirty = False
-
-    def get_map_call_stmt_id_to_call_format_info(self):
-        return self.call_stmt_id_to_call_format_info
-
-    def save(self, call_stmt_id, call_format_info):
-        self.call_stmt_id_to_call_format_info[call_stmt_id] = call_format_info
-        self._dirty = True
-
-    def get(self, call_stmt_id):
-        return self.call_stmt_id_to_call_format_info.get(call_stmt_id, None)
-
-    def export(self):
-        if not self._dirty or len(self.call_stmt_id_to_call_format_info) == 0:
-            return
-
-        results = []
-        for (stmt_id, call_format_info) in self.call_stmt_id_to_call_format_info.items():
-            results.append(call_format_info)
-        DataModel(results).save(self.path)
-        self._dirty = False
-
-    def restore(self):
-        df = DataModel().load(self.path)
-        for row in df:
-            self.call_stmt_id_to_call_format_info[row.stmt_id] = row.to_dict()
-        self._dirty = False
-
-
-class MethodIDToMethodDeclFormatLoader:
-    def __init__(self, path):
-        self.method_id_to_method_decl_format = {}
-        self.path = path
-        self._dirty = False
-
-    def save(self, method_id, method_decl_format):
-        self.method_id_to_method_decl_format[method_id] = method_decl_format
-        self._dirty = True
-
-    def get(self, method_id):
-        return self.method_id_to_method_decl_format.get(method_id, None)
-
-    def export(self):
-        if not self._dirty or len(self.method_id_to_method_decl_format) == 0:
-            return
-
-        results = []
-        for (method_id, method_decl_format) in self.method_id_to_method_decl_format.items():
-            results.append(method_decl_format)
-        DataModel(results).save(self.path)
-        self._dirty = False
-
-    def restore(self):
-        df = DataModel().load(self.path)
-        for row in df:
-            self.method_id_to_method_decl_format[row.method_id] = row.to_dict()
-        self._dirty = False
-
-
 class UnitIDToStmtIDLoader:
     def __init__(self, path):
         self.unit_id_to_stmt_ids = {}
@@ -615,11 +552,6 @@ class UnitIDToClassIDLoader(OneToManyMapLoader):
         return stmt_id in self.many_to_one
 
 
-class ClassIDToStmtIDLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.class_id_to_stmt_id_schema)
-
-
 class MethodIDToStmtIDLoader(OneToManyMapLoader):
     def __init__(self, path):
         super().__init__(path, schema.method_id_to_stmt_id_schema)
@@ -728,43 +660,6 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
                 self.one_to_many[class_id] = []
             self.one_to_many[class_id].append(method)
         self._dirty = False
-
-
-class ExternalSymbolIDCollectionLoader:
-    def __init__(self, path):
-        self.path = path
-        self.method_id_to_external_symbol_id_collection = {}
-
-    def save_external_symbol_id_collection(self, method_id, external_symbol_id_collection):
-        results = set()
-        if isinstance(external_symbol_id_collection, dict):
-            for symbol_name, symbol_id in external_symbol_id_collection.items():
-                results.add(symbol_id)
-        elif isinstance(external_symbol_id_collection, list):
-            results = set(external_symbol_id_collection)
-        else:
-            results = external_symbol_id_collection
-        self.method_id_to_external_symbol_id_collection[method_id] = results
-
-    def get_external_symbol_id_collection(self, method_id):
-        return self.method_id_to_external_symbol_id_collection.get(method_id, set())
-
-    def export(self):
-        if len(self.method_id_to_external_symbol_id_collection) == 0:
-            return
-        results = []
-        for (method_id, external_symbol_id_collection) in self.method_id_to_external_symbol_id_collection.items():
-            results.append({
-                'method_id': method_id,
-                'external_symbol_id_collection': external_symbol_id_collection
-            })
-        DataModel(results).save(self.path)
-
-    def restore(self):
-        df = DataModel().load(self.path)
-        for row in df:
-            vals = row.external_symbol_id_collection
-            self.method_id_to_external_symbol_id_collection[row.method_id] = set(vals) if vals is not None else set()
 
 
 class EntryPointsLoader:

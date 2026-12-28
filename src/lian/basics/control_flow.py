@@ -2,15 +2,12 @@
 
 import networkx as nx
 
-from lian.config import config,schema
 from lian.util import util
 from lian.config.constants import CONTROL_FLOW_KIND
 from lian.common_structs import (
     ControlFlowGraph,
     CFGNode,
-    ComputeFrame
 )
-import lian.util.data_model as dm
 from lian.util.loader import Loader
 from lian.util.gir_block import GIRBlockViewer
 
@@ -460,47 +457,6 @@ class ControlFlowAnalysis:
             else:
                 # Links non-CFGNode items
                 self.cfg.add_edge(node, current_stmt, CONTROL_FLOW_KIND.EMPTY)
-
-    def analyze_init_block(self, current_block, parent_stmts = None, special_stmts = None):
-        if parent_stmts is None:
-            parent_stmts = []
-        if special_stmts is None:
-            special_stmts = []
-        counter = 0
-        previous = parent_stmts
-        last_parameter_decl_stmts = []
-        last_parameter_init_stmts = []
-        first_init_stmt = True
-
-        if util.is_empty(current_block):
-            return previous
-
-        while counter < len(current_block):
-            current = current_block.access(counter)
-            if current.operation == "parameter_decl":
-                self.link_parent_stmts_to_current_stmt(parent_stmts, current)
-                last_parameter_init_stmts.extend(previous)
-                last_parameter_decl_stmts.append(CFGNode(current, CONTROL_FLOW_KIND.PARAMETER_UNINIT))
-                previous = [current]
-                counter += 1
-                first_init_stmt = True
-            else:
-                handler = self.stmt_handlers.get(current.operation, None)
-                if first_init_stmt:
-                    previous = [CFGNode(previous, CONTROL_FLOW_KIND.PARAMETER_INIT)]
-                    first_init_stmt = False
-                if handler is None:
-                    self.link_parent_stmts_to_current_stmt(previous, current)
-                    previous = [current]
-                    counter += 1
-                else:
-                    previous, boundary = handler(current_block, current, previous, special_stmts)
-                    if boundary < 0:
-                        break
-                    counter = boundary + 1
-                if counter >= len(current_block):
-                    last_parameter_init_stmts.extend(previous)
-        return last_parameter_decl_stmts + last_parameter_init_stmts
 
     def analyze_block(self, current_block: GIRBlockViewer, parent_stmts = None, special_stmts = None):
         """

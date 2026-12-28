@@ -114,11 +114,7 @@ SYMBOL_NAME_TO_DECL_IDS_PATH                                 = "symbol_name_to_d
 SCOPE_ID_TO_SYMBOL_INFO_PATH                                 = "scope_to_symbol_info"
 SCOPE_ID_TO_AVAILABLE_SCOPE_IDS_PATH                         = "scope_to_available_scope_ids"
 
-EXTERNAL_SYMBOL_ID_COLLECTION_PATH                           = "external_symbol_id_collection"
 UNIQUE_SYMBOL_IDS_PATH                                       = "unique_symbol_ids"
-
-CALL_STMT_ID_TO_CALL_FORMAT_INFO_PATH                        = "call_stmt_format"
-METHOD_ID_TO_METHOD_DECL_FORMAT_PATH                         = "method_decl_format"
 
 UNIT_ID_TO_STMT_ID_PATH                                      = "unit_to_stmt_id"
 UNIT_ID_TO_METHOD_ID_PATH                                    = "unit_to_method_id"
@@ -126,7 +122,6 @@ UNIT_ID_TO_CLASS_ID_PATH                                     = "unit_to_class_id
 UNIT_ID_TO_NAMESPACE_ID_PATH                                 = "unit_to_namespace_id"
 UNIT_ID_TO_VARIABLE_ID_PATH                                  = "unit_to_variable_id"
 UNIT_ID_TO_IMPORT_STMT_ID_PATH                               = "unit_to_import_stmt"
-CLASS_ID_TO_STMT_ID_PATH                                     = "class_to_stmt_id"
 METHOD_ID_TO_STMT_ID_PATH                                    = "method_to_stmt_id"
 METHOD_ID_TO_PARAMETER_ID_PATH                               = "method_to_parameter_id"
 CLASS_ID_TO_METHOD_ID_PATH                                   = "class_to_method_id"
