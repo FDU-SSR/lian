@@ -330,11 +330,22 @@ class TestSummaryStateDeduplication(unittest.TestCase):
             self.assertTrue(ga_ids.isdisjoint(gb_ids))
             self.assertTrue(all(v < 0 for v in ga_ids | gb_ids))
 
-            def_use_path = workspace_dir / "lian_workspace" / "semantic_p1" / "method_def_use_summary"
-            df_du = pd.read_feather(def_use_path)
             f0_ext = set()
-            for vals in df_du["defined_external_symbol_ids"]:
-                f0_ext.update(int(v) for v in vals)
+            db_path = workspace_dir / "lian_workspace" / "metadata.db"
+            if db_path.is_file():
+                import json as _json
+                import sqlite3 as _sqlite3
+                conn = _sqlite3.connect(str(db_path))
+                try:
+                    for (raw_ext,) in conn.execute("SELECT defined_external_symbol_ids FROM method_def_use_summary"):
+                        f0_ext.update(int(v) for v in _json.loads(raw_ext))
+                finally:
+                    conn.close()
+            else:
+                def_use_path = workspace_dir / "lian_workspace" / "semantic_p1" / "method_def_use_summary"
+                df_du = pd.read_feather(def_use_path)
+                for vals in df_du["defined_external_symbol_ids"]:
+                    f0_ext.update(int(v) for v in vals)
             self.assertTrue(ga_ids.issubset(f0_ext))
             self.assertTrue(gb_ids.issubset(f0_ext))
 

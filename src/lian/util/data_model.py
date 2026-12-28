@@ -227,7 +227,7 @@ class DataModel:
             os.makedirs(parent, exist_ok=True)
         try:
             table = pa.Table.from_pydict(cols_map)
-            paf.write_feather(table, path)
+            paf.write_feather(table, path, compression="zstd", compression_level=1)
             return True
         except Exception:
             if os.path.exists(path):
@@ -256,7 +256,7 @@ class DataModel:
         if parent:
             os.makedirs(parent, exist_ok=True)
         try:
-            data.to_feather(path)
+            data.to_feather(path, compression="zstd", compression_level=1)
             return self
         except Exception as e:
             if isinstance(e, UnicodeEncodeError):
@@ -264,7 +264,7 @@ class DataModel:
                     sanitized = data.copy(deep=False)
                     for column in sanitized.select_dtypes(include=["object", "string"]).columns:
                         sanitized[column] = sanitized[column].map(self._sanitize_utf8_value)
-                    sanitized.to_feather(path)
+                    sanitized.to_feather(path, compression="zstd", compression_level=1)
                     return self
                 except Exception:
                     pass
@@ -272,7 +272,7 @@ class DataModel:
                 data = data.copy(deep=False)
                 for column in data.select_dtypes(include=["object", "string"]).columns:
                     data[column] = data[column].map(self.normalize_object_value)
-                data.to_feather(path)
+                data.to_feather(path, compression="zstd", compression_level=1)
                 return self
             except Exception as e2:
                 print(e2 if e2 else e)

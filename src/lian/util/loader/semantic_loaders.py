@@ -333,9 +333,9 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
         ) in _iter_loader_columns(flattened_item, cols):
             if symbol_or_state == SYMBOL_OR_STATE.SYMBOL:
                 item = Symbol(
-                    stmt_id = stmt_id,
-                    symbol_id = symbol_id,
-                    source_unit_id = source_unit_id,
+                    stmt_id = int(stmt_id) if not util.isna(stmt_id) else -1,
+                    symbol_id = int(symbol_id) if not util.isna(symbol_id) else -1,
+                    source_unit_id = int(source_unit_id) if not util.isna(source_unit_id) else -1,
                     name = name,
                     default_data_type = default_data_type,
                     states = {int(s) for s in states} if (states is not None and len(states) > 0) else set(),
@@ -362,14 +362,14 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                 fields = {} if (not raw_fields or raw_fields == "{}") else json.loads(raw_fields, object_hook=json_dict_value_list_to_set_hook)
                 array = [] if (not raw_array or raw_array == "[]") else json.loads(raw_array, object_hook=json_dict_value_list_to_set_hook)
                 item = State(
-                    stmt_id = stmt_id,
+                    stmt_id = int(stmt_id) if not util.isna(stmt_id) else -1,
                     data_type = data_type,
-                    state_type = state_type,
-                    state_id = state_id,
+                    state_type = int(state_type) if not util.isna(state_type) else 0,
+                    state_id = int(state_id) if not util.isna(state_id) else -1,
                     value = value,
                     fields = fields,
                     array = array,
-                    tangping_flag = tangping_flag,
+                    tangping_flag = bool(tangping_flag) if not util.isna(tangping_flag) else False,
                     tangping_elements = tangping_elements,
                     source_symbol_id = int(source_symbol_id) if not util.isna(source_symbol_id) else -1,
                     source_state_id = int(source_state_id) if not util.isna(source_state_id) else -1,
