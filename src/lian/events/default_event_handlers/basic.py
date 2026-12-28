@@ -3,12 +3,9 @@
 import re
 import struct
 import ast
-import dataclasses
 
 from lian.events.handler_template import EventData
-from lian.util import util
 import lian.events.event_return as er
-from lian.config import type_table
 from lian.config.constants import (
     LIAN_INTERNAL
 )
@@ -355,40 +352,4 @@ def add_main_func(data: EventData):
     })
 
     data.out_data = out_data
-    return er.EventHandlerReturnKind.SUCCESS
-
-
-def unify_data_type(data: EventData):
-    code = data.in_data
-
-    type_info = type_table.get_lang_type_table(data.lang)
-    if type_info:
-        for row in code:
-            if "data_type" not in row or not row["data_type"]:
-                continue
-
-            dt = row["data_type"]
-            if "*" in dt or "[" in dt:
-                for i in range(len(dt) - 1, -1, -1):
-                    if dt[i] in ('*', '['):
-                        attr_tok = LIAN_INTERNAL.POINTER if dt[i] == '*' else LIAN_INTERNAL.ARRAY
-                        row["data_type"] = dt[:i]
-                        raw_attrs = row.get("attrs")
-                        if raw_attrs is None or raw_attrs == "":
-                            attrs = []
-                        elif isinstance(raw_attrs, list):
-                            attrs = raw_attrs
-                        elif isinstance(raw_attrs, str):
-                            attrs = ast.literal_eval(raw_attrs)
-                        else:
-                            attrs = list(raw_attrs)
-                        attrs.append(attr_tok)
-                        row["attrs"] = str(attrs)
-                        break
-
-            dt = row["data_type"]
-            if dt in type_info:
-                row["data_type"] = type_info[dt]
-
-    data.out_data = code
     return er.EventHandlerReturnKind.SUCCESS

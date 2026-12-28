@@ -1,23 +1,12 @@
 #!/usr/bin/env python3
 
-import dataclasses
-import pprint
 from lian.common_structs import State
 from lian.events.handler_template import EventData
 import lian.events.event_return as er
 from lian.config.constants import (
-    EVENT_KIND,
     LIAN_INTERNAL,
-    STATE_TYPE_KIND,
     JS_PROTOTYPE
 )
-from lian.common_structs import (
-    State
-)
-from lian.util import util
-
-def bind_method_call(data: EventData):
-    test = data.in_data
 
 def field_read_prototype(data: EventData):
     in_data = data.in_data

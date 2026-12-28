@@ -12,13 +12,6 @@ import os
 from lian.config import config
 from lian.util import util
 
-class Source:
-    def __init__(self, name, tag, value):
-        self.name = name
-        self.tag = tag
-        self.value = value
-
-
 @dataclasses.dataclass
 class Rule:
     """
@@ -118,124 +111,56 @@ class RuleManager:
 
         self.init()
 
+    def _load_rules(self, path, rule_kind, target_list, include_attr=False, include_key=False, include_vuln_type=False):
+        with open(path, 'r') as file:
+            data = util.yaml_safe_load(file)
+            for rule_group in (data or []):
+                lang = rule_group["lang"]
+                for rule in (rule_group.get("rules") or []):
+                    kwargs = dict(
+                        kind=rule_kind,
+                        lang=lang,
+                        name=rule.get("name", None),
+                        operation=rule.get("operation", None),
+                        receiver=rule.get("receiver", None),
+                        field=rule.get("field", []),
+                        target=rule.get("target", None),
+                        args=rule.get("args", None),
+                        tag=rule.get("tag", None),
+                        src=rule.get("src", None),
+                        dst=rule.get("dst", None),
+                        unit_path=rule.get("unit_path", None),
+                        unit_name=rule.get("unit_name", None),
+                        line_num=rule.get("line_num", None),
+                        unset=rule.get("unset", None),
+                    )
+                    if include_attr:
+                        kwargs["attr"] = rule.get("attr", None)
+                    if include_key:
+                        kwargs["key"] = rule.get("key", None)
+                    if include_vuln_type:
+                        kwargs["vuln_type"] = rule.get("vuln_type", None)
+                    target_list.append(Rule(**kwargs))
+
+    def _load_source_code_rules(self, path, rule_kind, target_list):
+        with open(path, 'r') as file:
+            data = util.yaml_safe_load(file)
+            for rule_group in (data or []):
+                lang = rule_group["lang"]
+                for rule in (rule_group.get("rules") or []):
+                    target_list.append(SourceCodeRule(
+                        kind=rule_kind,
+                        lang=lang,
+                        unit_path=rule.get("unit_path", None),
+                        line_num=rule.get("line_num", None),
+                        symbol_name=rule.get("symbol_name", None),
+                    ))
+
     def init(self):
         if self.default_settings:
-            with open(self.taint_source, 'r') as file:
-                data = util.yaml_safe_load(file)
-                rule_kind = "source"
-                for rule_group in (data or []):
-                    lang = rule_group["lang"]
-                    rules = rule_group.get("rules") or []
-                    for rule in rules:
-                        new_rule = Rule(
-                            kind=rule_kind,
-                            lang=lang,
-                            name=rule.get("name", None),
-                            operation=rule.get("operation", None),
-                            receiver=rule.get("receiver", None),
-                            field=rule.get("field", []),
-                            target=rule.get("target", None),
-                            args=rule.get("args", None),
-                            tag=rule.get("tag", None),
-                            src=rule.get("src", None),
-                            dst=rule.get("dst", None),
-                            attr=rule.get("attr", None),
-                            unit_path=rule.get("unit_path", None),
-                            unit_name=rule.get("unit_name", None),
-                            line_num=rule.get("line_num", None),
-                            key=rule.get("key", None),
-                            unset=rule.get("unset", None)
-                        )
-                        self.all_sources.append(new_rule)
+            self._load_rules(self.taint_source, "source", self.all_sources, include_attr=True, include_key=True)
+            self._load_rules(self.taint_sink, "sink", self.all_sinks, include_key=True, include_vuln_type=True)
+            self._load_rules(self.taint_prop, "prop", self.all_propagations)
 
-            with open(self.taint_sink, 'r') as file:
-                data = util.yaml_safe_load(file)
-                rule_kind = "sink"
-                for rule_group in (data or []):
-                    lang = rule_group["lang"]
-                    rules = rule_group.get("rules") or []
-                    for rule in rules:
-                        new_rule = Rule(
-                            kind=rule_kind,
-                            lang=lang,
-                            name=rule.get("name", None),
-                            operation=rule.get("operation", None),
-                            receiver=rule.get("receiver", None),
-                            field=rule.get("field", []),
-                            target=rule.get("target", None),
-                            args=rule.get("args", None),
-                            tag=rule.get("tag", None),
-                            src=rule.get("src", None),
-                            dst=rule.get("dst", None),
-                            unit_path=rule.get("unit_path", None),
-                            unit_name=rule.get("unit_name", None),
-                            line_num=rule.get("line_num", None),
-                            key=rule.get("key", None),
-                            unset=rule.get("unset", None),
-                            vuln_type=rule.get("vuln_type", None),
-                        )
-                        self.all_sinks.append(new_rule)
-
-            with open(self.taint_prop, 'r') as file:
-                data = util.yaml_safe_load(file)
-                rule_kind = "prop"
-                for rule_group in (data or []):
-                    lang = rule_group["lang"]
-                    rules = rule_group.get("rules") or []
-                    for rule in rules:
-                        new_rule = Rule(
-                            kind=rule_kind,
-                            lang=lang,
-                            name=rule.get("name", None),
-                            operation=rule.get("operation", None),
-                            receiver=rule.get("receiver", None),
-                            field=rule.get("field", []),
-                            target=rule.get("target", None),
-                            args=rule.get("args", None),
-                            tag=rule.get("tag", None),
-                            src=rule.get("src", None),
-                            dst=rule.get("dst", None),
-                            unit_path=rule.get("unit_path", None),
-                            unit_name=rule.get("unit_name", None),
-                            line_num=rule.get("line_num", None),
-                            unset=rule.get("unset", None)
-                        )
-                        self.all_propagations.append(new_rule)
-
-        with open(self.taint_source_from_code, 'r') as file:
-            data = util.yaml_safe_load(file)
-            rule_kind = "source"
-            for rule_group in (data or []):
-                lang = rule_group["lang"]
-                rules = rule_group.get("rules") or []
-                for rule in rules:
-                    new_rule = SourceCodeRule(
-                        kind=rule_kind,
-                        lang=lang,
-                        unit_path=rule.get("unit_path", None),
-                        line_num=rule.get("line_num", None),
-                        symbol_name=rule.get("symbol_name", None),
-                    )
-                    self.all_sources_from_code.append(new_rule)
-
-        with open(self.taint_sink_from_code, 'r') as file:
-            data = util.yaml_safe_load(file)
-            rule_kind = "sink"
-            for rule_group in (data or []):
-                lang = rule_group["lang"]
-                rules = rule_group.get("rules") or []
-                for rule in rules:
-                    new_rule = SourceCodeRule(
-                        kind=rule_kind,
-                        lang=lang,
-                        unit_path=rule.get("unit_path", None),
-                        line_num=rule.get("line_num", None),
-                        symbol_name=rule.get("symbol_name", None),
-                    )
-                    self.all_sinks_from_code.append(new_rule)
-
-    def add_rule(self, rule_type, rule):
-        pass
-
-    def delete_rule(self, rule_type, rule):
-        pass
+        self._load_source_code_rules(self.taint_source_from_code, "source", self.all_sources_from_code)
+        self._load_source_code_rules(self.taint_sink_from_code, "sink", self.all_sinks_from_code)

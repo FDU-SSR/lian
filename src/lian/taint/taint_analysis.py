@@ -767,15 +767,6 @@ class TaintAnalysis:
         self.path_finder.ta = self
         self.path_finder.invalidate_index()
 
-    def read_rules(self, operation, source_rules):
-        """从src.yaml文件中获取field_read语句类型的规则, 并根据每条规则创建taint_bv"""
-        rules = []
-
-        for rule in source_rules:
-            if rule.operation == operation:
-                rules.append(rule)
-        return rules
-
     def get_stmt_used_symbol_and_state_by_pos(self, node, pos = -1):
         if node.node_type != SFG_NODE_KIND.STMT:
             return None, None
@@ -1049,111 +1040,6 @@ class TaintAnalysis:
                 phase_id=phase_id,
                 taint_manager=taint_manager,
             )
-
-    def get_all_forward_nodes(self, source):
-        """
-        从 source 开始，遍历 SFG 返回所有与 taint 有关的 symbol、state、stmt 节点。
-        遵循传播逻辑：
-        - SYMBOL -> STATE (SYMBOL_STATE), SYMBOL -> STMT (SYMBOL_IS_USED), SYMBOL -> SYMBOL (SYMBOL_FLOW)
-        - STATE -> SYMBOL (逆向 SYMBOL_STATE), STATE -> STATE (STATE_INCLUSION/COPY)
-        - STMT -> SYMBOL (SYMBOL_IS_DEFINED)
-        """
-        worklist = deque([source])
-        visited = {source}
-
-        while worklist:
-            u = worklist.popleft()
-
-            if u.node_type == SFG_NODE_KIND.SYMBOL:
-                # 1. 向下传播到 STATE, STMT, 或其他 SYMBOL
-                for v in self.sfg.successors(u):
-                    if v in visited: continue
-                    edge_data = self.sfg.get_edge_data(u, v)
-                    if not edge_data: continue
-                    for data in edge_data.values():
-                        etype = data.edge_type
-                        if etype in (SFG_EDGE_KIND.SYMBOL_STATE, SFG_EDGE_KIND.SYMBOL_IS_USED,
-                                     SFG_EDGE_KIND.SYMBOL_FLOW, SFG_EDGE_KIND.INDIRECT_SYMBOL_FLOW):
-                            visited.add(v)
-                            worklist.append(v)
-                            break
-
-            elif u.node_type == SFG_NODE_KIND.STATE:
-                # 1. 找到该值所属的所有 SYMBOL (逆着 SYMBOL_STATE 边)
-                for v in self.sfg.predecessors(u):
-                    if v in visited: continue
-                    edge_data = self.sfg.get_edge_data(v, u)
-                    if not edge_data: continue
-                    for data in edge_data.values():
-                        if data.edge_type == SFG_EDGE_KIND.SYMBOL_STATE:
-                            visited.add(v)
-                            worklist.append(v)
-                            break
-                # 2. 向下传播到包含的子状态
-                for v in self.sfg.successors(u):
-                    if v in visited: continue
-                    edge_data = self.sfg.get_edge_data(u, v)
-                    if not edge_data: continue
-                    for data in edge_data.values():
-                        etype = data.edge_type
-                        if etype in (SFG_EDGE_KIND.STATE_INCLUSION, SFG_EDGE_KIND.INDIRECT_STATE_INCLUSION,
-                                     SFG_EDGE_KIND.STATE_COPY):
-                            visited.add(v)
-                            worklist.append(v)
-                            break
-
-            elif u.node_type == SFG_NODE_KIND.STMT:
-                # 1. 语句定义的变量受到污染
-                for v in self.sfg.successors(u):
-                    if v in visited: continue
-                    edge_data = self.sfg.get_edge_data(u, v)
-                    if not edge_data: continue
-                    for data in edge_data.values():
-                        if data.edge_type == SFG_EDGE_KIND.SYMBOL_IS_DEFINED:
-                            visited.add(v)
-                            worklist.append(v)
-                            break
-        return visited
-
-    def get_all_backward_nodes(self, sink_symbol):
-        """
-        从 sink 的 symbol 开始，逆着 def_use 链遍历 SFG，返回所有与 sink symbol 有关的 symbol、stmt 节点。
-        """
-        if sink_symbol.node_type != SFG_NODE_KIND.SYMBOL:
-            return set()
-
-        worklist = deque([sink_symbol])
-        visited = {sink_symbol}
-
-        while worklist:
-            u = worklist.popleft()
-
-            # 逆着数据流方向查找前驱
-            for v in self.sfg.predecessors(u):
-                if v in visited: continue
-                edge_data = self.sfg.get_edge_data(v, u)
-                if not edge_data: continue
-
-                is_related = False
-                for data in edge_data.values():
-                    etype = data.edge_type
-                    if u.node_type == SFG_NODE_KIND.SYMBOL:
-                        # SYMBOL 是被谁定义的 (STMT -> SYMBOL) 或 从哪个 SYMBOL 流过来的 (SYMBOL -> SYMBOL)
-                        if etype in (SFG_EDGE_KIND.SYMBOL_IS_DEFINED,
-                                     SFG_EDGE_KIND.SYMBOL_FLOW, SFG_EDGE_KIND.INDIRECT_SYMBOL_FLOW):
-                            is_related = True
-                    elif u.node_type == SFG_NODE_KIND.STMT:
-                        # STMT 使用了哪个 SYMBOL (SYMBOL -> STMT)
-                        if etype == SFG_EDGE_KIND.SYMBOL_IS_USED:
-                            is_related = True
-
-                    if is_related:
-                        # 后向遍历仅关注 SYMBOL 和 STMT
-                        if v.node_type in (SFG_NODE_KIND.SYMBOL, SFG_NODE_KIND.STMT):
-                            visited.add(v)
-                            worklist.append(v)
-                        break
-        return visited
 
     def print_and_write_flows(self, flows):
         quiet = getattr(self.options, "quiet", False)

@@ -3,7 +3,6 @@
 import os
 import pprint
 import re
-import sys
 import dataclasses
 import lian.events.event_return as er
 from lian.events.handler_template import EventData
@@ -16,7 +15,7 @@ from lian.config.constants import (
 )
 from lian.externs.extern_rule import Rule
 from lian.externs.modeling import abc_arkui, js_api
-from lian.common_structs import AccessPoint, InterruptionData, State, Symbol
+from lian.common_structs import AccessPoint, State, Symbol
 from lian.util import util
 
 
@@ -32,10 +31,6 @@ class ExternSystem:
         self.loader = loader
         self.rule_id = config.RULE_START_ID
         self.lang_to_externs = {}
-        self.method_name_to_externs = {}
-
-    def check_externs(self, path):
-        pass
 
     def validate_rule(self, rule):
         if not isinstance(rule, Rule):
@@ -124,11 +119,6 @@ class ExternSystem:
         if util.is_empty(data["lang"]) or util.is_empty(data["rules"]):
             return False
 
-        return True
-
-    def validate_configuration_rule(self, each_rule):
-        if not each_rule or "name" not in each_rule or "dst" not in each_rule:
-            return False
         return True
 
     def split_name_to_class_and_method_name(self, name, separator = "."):
@@ -346,39 +336,14 @@ class ExternSystem:
 
     def register_model_methods(self):
         # 不要写死，用options配置
-        all_modelings = dict()
-        if hasattr(self.options, "extern_path") and self.options.extern_path:
-            # all_modelings["abc"] = []
-            # sys.path.append(self.options.extern_path)  # 添加绝对路径
-            # from externs.modeling import abc_modeling
-            # method_name_to_model = abc_modeling.METHOD_NAME_TO_MODEL
-            # for key, value in method_name_to_model.items():
-            #     all_modelings["abc"].append(Rule(method_name=key, model_method=value))
-            pass
-        else:
-            all_modelings[config.ANY_LANG] = []
-
-            all_modelings["python"] = []
-
-            all_modelings["java"] = []
-
-            all_modelings["csharp"] = []
-
-            all_modelings["llvm"] = []
-
+        all_modelings = {}
+        if not (hasattr(self.options, "extern_path") and self.options.extern_path):
             # ArkUI 状态管理建模: 还原 ObservedProperty*PU / AppStorage 等封装类的
             # set/get/add 语义 (参考 HScope CollectionModeling 的对应处理)
             all_modelings["abc"] = [
                 Rule(method_name=name, model_method=func)
                 for name, func in abc_arkui.METHOD_NAME_TO_MODEL.items()
             ]
-
-            all_modelings["php"] = []
-
-            all_modelings["typescript"] = []
-
-            all_modelings["arkts"] = []
-
             all_modelings["javascript"] = [
                 Rule(method_name="call", model_method=js_api.js_call),
                 Rule(method_name="then", model_method=js_api.js_then),
