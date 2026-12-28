@@ -1,13 +1,11 @@
-# Lian Skill runtime
+# Lian Skill Runtime
 
-This directory contains the CLI, MCP server, and Python API for the Skill in
-`skills/lian/`. Build the Linux x86-64 wheel with
-`python3 scripts/build-skill.py wheel` from the repository root.
+Provides the `lian` CLI, `lian mcp serve` MCP server (compatible with both `mcp` 1.x `FastMCP` and 2.x `MCPServer`), and `lian_skill_runtime.api` Python interface wrapping the unmodified Lian engine.
 
-The builder bundles Lian's committed `src/lian/`, `lib/`, and
-`default_settings/` with their original layout. The adapter runs that engine in
-a subprocess and filters the input before the run. It maps the saved file paths
-back to the original project so CLI and MCP queries can cite the source.
+Build the Linux x86_64 wheel from the repository root:
 
-The installed entry points are `lian`, `lian mcp serve`, and
-`lian_skill_runtime.api`.
+```bash
+python3 scripts/build-skill.py wheel
+```
+
+The builder packages `src/lian/`, `lib/linux_x86_64/`, and `default_settings/` from `HEAD`. At runtime, source inputs are filtered before execution and saved file paths are mapped back to the original project.

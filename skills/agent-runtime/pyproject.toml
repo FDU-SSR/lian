@@ -37,7 +37,7 @@ dependencies = [
 
 [project.optional-dependencies]
 ui = ["streamlit", "matplotlib"]
-mcp = ["mcp>=2"]
+mcp = ["mcp>=1.2"]
 dev = ["line_profiler"]
 
 [project.scripts]

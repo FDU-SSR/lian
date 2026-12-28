@@ -65,6 +65,39 @@ def normalize_options(options: dict | None) -> dict:
     }
 
 
+def settings_snapshot(options: dict | None) -> str:
+    """Hash YAML files under default_settings/additional_settings so rule edits invalidate cache."""
+    opts = normalize_options(options)
+    digest = hashlib.sha256()
+    found_any = False
+    for key in ("default_settings", "additional_settings"):
+        raw = opts.get(key) or ""
+        if not raw:
+            continue
+        root = Path(raw).expanduser().resolve()
+        if not root.is_dir():
+            digest.update(f"{key}:missing:{root}\n".encode("utf-8"))
+            found_any = True
+            continue
+        found_any = True
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)))
+            for name in sorted(filenames):
+                if not name.endswith((".yaml", ".yml")):
+                    continue
+                fp = Path(dirpath) / name
+                if fp.is_symlink() or not fp.is_file():
+                    continue
+                rel = fp.relative_to(root).as_posix()
+                digest.update(f"{key}:{rel}\n".encode("utf-8"))
+                try:
+                    digest.update(fp.read_bytes())
+                except OSError:
+                    digest.update(b"<unreadable>")
+                digest.update(b"\n")
+    return digest.hexdigest() if found_any else ""
+
+
 class Workspace:
     def __init__(self, directory: str | os.PathLike | None = None):
         self.dir = Path(directory).expanduser().resolve() if directory else default_workspace_dir()
@@ -202,6 +235,10 @@ class Workspace:
             raise LianError(f"{prefix} changed since analysis. Run Lian again on {run['path']}.",
                             code=EXIT_STATE,
                             fix=f"Run `lian analyze {run['path']}` and retry the query.")
+        if run.get("settings_snapshot", "") != settings_snapshot(run.get("options")):
+            raise LianError(f"Settings rules changed since analysis. Run Lian again on {run['path']}.",
+                            code=EXIT_STATE,
+                            fix=f"Run `lian analyze {run['path']}` and retry the query.")
 
     # -- engine invocation --------------------------------------------------------
     @staticmethod
@@ -240,6 +277,7 @@ class Workspace:
             "seconds": round(seconds if seconds is not None else time.time() - started, 1),
             "engine_version": __version__, "engine_layout": "stock-checkout",
             "options": normalize_options(meta.get("options")),
+            "settings_snapshot": settings_snapshot(meta.get("options")),
             "scan": {"include": list(meta.get("scan", {}).get("include") or []),
                      "respect_gitignore": bool(meta.get("scan", {}).get("respect_gitignore", True))},
         }
@@ -281,6 +319,8 @@ class Workspace:
         if run.get("engine_version") != __version__ or run.get("engine_layout") != "stock-checkout":
             return None
         if normalize_options(run.get("options")) != options:
+            return None
+        if run.get("settings_snapshot", "") != settings_snapshot(options):
             return None
         if not os.path.isdir(os.path.join(run.get("results", ""), "frontend")):
             return None
@@ -533,7 +573,7 @@ class Workspace:
                 and (not language or run.get("language") == language)]
         if not runs:
             return {"project": full, "status": "not_analyzed", "run_id": None,
-                    "source_snapshot_valid": False, "last_success": None}
+                    "source_snapshot_valid": False, "settings_snapshot_valid": False, "last_success": None}
         if data.get("current") in dict(runs):
             key, run = data["current"], dict(runs)[data["current"]]
         else:
@@ -547,7 +587,8 @@ class Workspace:
         except OSError:
             current_snapshot = None
         snapshot_valid = current_snapshot == run.get("snapshot") and current_snapshot is not None
-        if not snapshot_valid:
+        settings_valid = run.get("settings_snapshot", "") == settings_snapshot(normalize_options(run.get("options")))
+        if not snapshot_valid or not settings_valid:
             state = "stale"
         elif not os.path.isdir(os.path.join(run.get("results", ""), "frontend")):
             state = "incompatible"
@@ -556,6 +597,7 @@ class Workspace:
         return {
             "project": full, "status": state, "run_id": key, "language": run.get("language"),
             "source_snapshot_valid": snapshot_valid,
+            "settings_snapshot_valid": settings_valid,
             "options": normalize_options(run.get("options")),
             "engine_version": run.get("engine_version"),
             "results": run.get("results"),
@@ -613,13 +655,16 @@ class Workspace:
         data = self.load_runs()
         runs = data["runs"]
         published = {key: run.get("results", "") for key, run in runs.items()}
+        active_gens = {Path(j["_generation"]).resolve() for j in self._jobs() if j.get("_state") == "running"}
         remove_generations = []
         for slot in sorted((self.dir / "runs").glob("*")) if (self.dir / "runs").is_dir() else []:
             if not slot.is_dir():
                 continue
             keep_results = {published[k] for k in published if Path(published[k]).parent.parent == slot}
             for generation in sorted(slot.glob("analysis-*")):
-                if generation.is_dir() and not any(Path(r).parent == generation for r in keep_results):
+                if (generation.is_dir()
+                        and generation.resolve() not in active_gens
+                        and not any(Path(r).parent == generation for r in keep_results)):
                     remove_generations.append(generation)
         remove_runs = []
         if keep is not None and keep >= 0 and len(runs) > keep:

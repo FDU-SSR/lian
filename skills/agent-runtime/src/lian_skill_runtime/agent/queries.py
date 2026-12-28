@@ -47,8 +47,13 @@ def render_notes(notes, context=1, whole=False):
     """Print code with '<--' markers around each marked line."""
     out = []
     for file in sorted({file for file, line in notes}):
-        with open(file, encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        try:
+            with open(file, encoding="utf-8", errors="replace") as fh:
+                lines = fh.read().splitlines()
+        except OSError as exc:
+            out.append(f"== {file} (unreadable: {exc})")
+            out.append("")
+            continue
         marked = [line for f2, line in notes if f2 == file]
         out.append(f"== {file}")
         last = 0
@@ -100,11 +105,12 @@ class QueryService:
     def method_info(self, loader, method_id):
         stmt = loader.get_stmt_gir(method_id)
         unit_id = loader.convert_method_id_to_unit_id(method_id)
+        mod = loader.convert_module_id_to_module_info(unit_id)
         return {
             "method_id": int(method_id),
             "name": loader.convert_method_id_to_method_name(method_id),
-            "file": loader.convert_module_id_to_module_info(unit_id).original_path,
-            "line": to_line(stmt.start_row),
+            "file": mod.original_path if mod is not None else "",
+            "line": to_line(stmt.start_row) if stmt is not None else None,
         }
 
     def real_path(self, loader, stmt_id):
@@ -145,7 +151,8 @@ class QueryService:
         return {(s.caller_id, s.call_stmt_id, s.callee_id) for path in loader.get_call_paths_p3() for s in path}
 
     def call_line(self, loader, call_stmt_id):
-        return self.real_path(loader, call_stmt_id), to_line(loader.get_stmt_gir(call_stmt_id).start_row)
+        stmt = loader.get_stmt_gir(call_stmt_id)
+        return self.real_path(loader, call_stmt_id), to_line(stmt.start_row) if stmt is not None else None
 
     def read_flows(self, run=None):
         run = run or self.active_run()
@@ -157,7 +164,7 @@ class QueryService:
 
     def flow_files(self, loader, flow):
         files = {self.real_path(loader, flow["source_stmt_id"]), self.real_path(loader, flow["sink_stmt_id"])}
-        files.update(self.real_path(loader, step["stmt_id"]) for step in flow["data_flow"])
+        files.update(self.real_path(loader, step["stmt_id"]) for step in (flow.get("data_flow") or []))
         return files
 
     def pick_flows(self, loader, flows, flow=0, file=""):
@@ -222,13 +229,23 @@ class QueryService:
         info["code"] = "\n".join(lines)
         return info
 
+    def _no_entry_note(self, loader) -> str:
+        if not list(loader.get_entry_points()):
+            return ("no entry points were analyzed (for pure libraries or web handlers with no "
+                    "top-level calls, pass an entry.yaml via additional_settings).")
+        return ""
+
     def find_callers(self, method_name: str) -> dict:
         loader = self.loader()
         with _quiet():
             if not loader.convert_method_name_to_method_ids(method_name):
                 raise LianError(f"there is no function named {method_name}. use list_methods or find_method to check the name.")
             names = loader.get_callers(method_name, phase="p3", match_by="name")
-        return {"function": method_name, "callers": sorted(names)}
+            note = self._no_entry_note(loader) if not names else ""
+        result = {"function": method_name, "callers": sorted(names)}
+        if note:
+            result["note"] = note
+        return result
 
     def find_callees(self, method_name: str, file: str = "") -> dict:
         loader = self.loader()
@@ -247,8 +264,8 @@ class QueryService:
                     })
             callees.sort(key=lambda item: (item["file"], item["line"] or 0, item["callee"]))
             result = {"function": method_name, "location": self.where(loader, method_id), "callees": callees}
-        if not callees:
-            result["note"] = "lian found no calls made by this function."
+            if not callees:
+                result["note"] = self._no_entry_note(loader) or "lian found no calls made by this function."
         return result
 
     def call_path(self, from_function: str, to_function: str, from_file: str = "", to_file: str = "") -> dict:
@@ -270,10 +287,10 @@ class QueryService:
                 paths.append(steps)
             result = {"from": self.where(loader, start), "to": self.where(loader, end),
                       "total_paths": len(paths), "paths": paths[:20]}
-        if not paths:
-            result["note"] = "lian found no chain of calls between these two functions."
-        elif len(paths) > 20:
-            result["note"] = f"showing the first 20 of {len(paths)} paths."
+            if not paths:
+                result["note"] = self._no_entry_note(loader) or "lian found no chain of calls between these two functions."
+            elif len(paths) > 20:
+                result["note"] = f"showing the first 20 of {len(paths)} paths."
         return result
 
     def _trace_setup(self, path: str):
@@ -347,7 +364,7 @@ class QueryService:
                     "sink": f"{self.short(sink_file)}:{flow['sink_line']}",
                     "sink_code": code_at(sink_file, flow["sink_line"]),
                     "steps": [f"{self.short(self.real_path(loader, s['stmt_id']))}:{s['start_line']}"
-                              for s in flow["data_flow"] if s["stmt_id"] != flow["sink_stmt_id"]],
+                              for s in (flow.get("data_flow") or []) if s["stmt_id"] != flow["sink_stmt_id"]],
                 })
         return {"total_flows": len(flows), "shown": len(result), "folder": self.ws.root, "flows": result}
 

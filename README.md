@@ -118,11 +118,13 @@ The context budget is **off by default**. Enable `--enable-context-budget` when 
 
 ## Install Lian Agent Skill
 
-Run the installation command from the repository root in WSL 2 Ubuntu x86_64 or Linux x86_64.
+Use Lian from Claude Code or Codex to answer questions about call graphs, value flow, and taint paths with `file:line` evidence (Linux x86_64 / WSL 2 Ubuntu x86_64).
 
 ```bash
 bash scripts/install-skill.sh
 ```
+
+See [skills/lian/SKILL.md](skills/lian/SKILL.md) and [skills/lian/references/usage.md](skills/lian/references/usage.md) for usage and troubleshooting.
 
 ## Documentation and Support
 

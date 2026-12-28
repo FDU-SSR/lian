@@ -127,7 +127,7 @@ def run_doctor(args) -> int:
           f"version {parser_version}; source {parser_source}; "
           f"missing: {', '.join(caps['missing_parsers']) or 'none'}",
           f"Install a wheel/checkout that ships the {platform_label(caps['platform'])} Python parser, "
-          "or build parsers with scripts/build_parsers.py.")
+          "or rebuild with `python3 scripts/build-skill.py wheel`.")
     settings_dir = None
     try:
         from lian.config import config
@@ -316,7 +316,7 @@ def run_status(args) -> int:
     if result.get("run_id"):
         lines.append(f"run id: {result['run_id']} ({result.get('language')})")
     if result.get("status") == "stale":
-        lines.append("the source changed since the last successful analysis; run `lian analyze` again.")
+        lines.append("source or rules changed since the last successful analysis; run `lian analyze` again.")
     if result.get("status") == "running":
         lines.append(f"pid: {result.get('pid')}  log: {result.get('log')}")
     if result.get("status") == "not_analyzed":
@@ -340,8 +340,8 @@ def _service(args) -> QueryService:
 
 def run_query(args) -> int:
     command = f"query {args.query_command}"
-    service = _service(args)
     try:
+        service = _service(args)
         with service.ws.lock():
             return _dispatch_query(args, service, command)
     except LianError as error:
@@ -543,6 +543,8 @@ def run_mcp(args) -> int:
     if args.mcp_command != "serve":
         print("usage: lian mcp serve", file=sys.stderr)
         return EXIT_USAGE
+    if getattr(args, "workspace", None):
+        os.environ["LIAN_WORKSPACE"] = str(Path(args.workspace).expanduser().resolve())
     try:
         from lian_skill_runtime.agent.mcp_server import run as serve
     except ImportError as exc:

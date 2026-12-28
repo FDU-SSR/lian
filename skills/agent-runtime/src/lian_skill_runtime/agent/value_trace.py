@@ -35,7 +35,8 @@ def evidence_locations(loader, root):
 
     @lru_cache(maxsize=None)
     def unit_file(unit):
-        return Path(loader.convert_module_id_to_module_info(unit).original_path).resolve()
+        info = loader.convert_module_id_to_module_info(unit)
+        return Path(info.original_path).resolve() if info is not None else None
 
     @lru_cache(maxsize=None)
     def location(stmt_id):
@@ -46,6 +47,8 @@ def evidence_locations(loader, root):
         if row is None or not math.isfinite(row) or row < 0:
             return None
         file = unit_file(loader.convert_stmt_id_to_unit_id(stmt_id))
+        if file is None:
+            return None
         return {
             "file": os.path.relpath(file, root).replace(os.sep, "/"),
             "line": int(row) + 1,
@@ -63,48 +66,31 @@ def matches(location, endpoint):
     return location is not None and location["file"] == endpoint["file"] and location["line"] == endpoint["line"]
 
 
-def trace_entry(graph, source, use, location, call_sites):
-    from lian.config.constants import SFG_EDGE_KIND as edge_kind, SFG_NODE_KIND as node_kind
-
-    source_nodes = []
-    outgoing = defaultdict(dict)
+def _match_use_nodes(symbols, use_edges, use, location):
+    """Match read/use sites, falling back to a function parameter_decl line if no read matched."""
     use_nodes = set()
-    symbols_by_site = defaultdict(list)
-    states = defaultdict(set)
-    returned = defaultdict(set)
-    for node in graph.nodes():
-        if node.node_type == node_kind.SYMBOL:
-            symbols_by_site[node.def_stmt_id].append(node)
-            if node.name == source["symbol"] and matches(location(node.def_stmt_id), source):
-                source_nodes.append(node)
+    use_stmt_ids = defaultdict(list)
+    for start, stmt_id in use_edges:
+        if start.name == use["symbol"] and matches(location(stmt_id), use):
+            use_nodes.add(start)
+            use_stmt_ids[start].append(stmt_id)
+    if not use_nodes:
+        for node in symbols:
+            if node.name != use["symbol"]:
+                continue
+            pos = location(node.def_stmt_id)
+            if pos and pos["operation"] == "parameter_decl" and matches(pos, use):
+                use_nodes.add(node)
+    return use_nodes, use_stmt_ids
 
-    for start, end, edge in graph.edges(data="weight"):
-        if edge is None or start.node_type != node_kind.SYMBOL:
-            continue
-        if end.node_type == node_kind.SYMBOL and edge.edge_type in (
-            edge_kind.SYMBOL_FLOW, edge_kind.INDIRECT_SYMBOL_FLOW, edge_kind.CALL_RETURN,
-        ):
-            statements = (edge.stmt_id, end.def_stmt_id)
-            if (edge.stmt_id == end.def_stmt_id and start.context_id != end.context_id
-                    and end.context_id in call_sites):
-                statements = (end.context_id, *statements)
-            outgoing[start][end] = statements
-        elif end.node_type == node_kind.STATE and edge.edge_type == edge_kind.SYMBOL_STATE:
-            states[start].add(end.node_id)
-        elif end.node_type == node_kind.STMT and edge.edge_type == edge_kind.SYMBOL_IS_USED:
-            use_location = location(end.def_stmt_id)
-            if start.name == use["symbol"] and matches(use_location, use):
-                use_nodes.add(start)
-            if use_location and use_location["operation"] == "return_stmt":
-                returned[end.context_id].add((start, end.def_stmt_id))
 
-    # Lian can attach a returned state to the result without a symbol-to-symbol
-    # edge. Join it only at the matching return statement and call result.
-    for call_id in call_sites:
-        for returned_symbol, return_id in returned.get(call_id, ()):
-            for result in symbols_by_site[call_id]:
-                if result.context_id != call_id and states[returned_symbol] & states[result]:
-                    outgoing[returned_symbol][result] = (return_id, call_id)
+def trace_entry(graph, source, use, location, call_sites):
+    symbols, outgoing, use_edges = _build_symbol_maps(graph, location, call_sites)
+    source_nodes = [
+        node for node in symbols
+        if node.name == source["symbol"] and matches(location(node.def_stmt_id), source)
+    ]
+    use_nodes, _ = _match_use_nodes(symbols, use_edges, use, location)
 
     parents = {node: None for node in source_nodes}
     queue = deque(sorted(source_nodes, key=node_order))
@@ -171,6 +157,9 @@ def trace_graphs(loader, root, source, use):
     }
 
 
+EXPR_PROPAGATION_OPS = {"assign_stmt", "type_cast_stmt", "array_read", "field_read", "slice_read"}
+
+
 def _build_symbol_maps(graph, location, call_sites):
     """Shared symbol-level edges (forward propagation) and statement reads."""
     from lian.config.constants import SFG_EDGE_KIND as edge_kind, SFG_NODE_KIND as node_kind
@@ -180,12 +169,20 @@ def _build_symbol_maps(graph, location, call_sites):
     returned = defaultdict(set)
     outgoing = defaultdict(dict)
     use_edges = []
+    stmt_defined = defaultdict(list)
+    stmt_used = defaultdict(list)
     for node in graph.nodes():
         if node.node_type == node_kind.SYMBOL:
             symbols.append(node)
             symbols_by_site[node.def_stmt_id].append(node)
     for start, end, edge in graph.edges(data="weight"):
-        if edge is None or start.node_type != node_kind.SYMBOL:
+        if edge is None:
+            continue
+        if (start.node_type == node_kind.STMT and end.node_type == node_kind.SYMBOL
+                and edge.edge_type == edge_kind.SYMBOL_IS_DEFINED):
+            stmt_defined[(start.def_stmt_id, start.context_id)].append(end)
+            continue
+        if start.node_type != node_kind.SYMBOL:
             continue
         if end.node_type == node_kind.SYMBOL and edge.edge_type in (
             edge_kind.SYMBOL_FLOW, edge_kind.INDIRECT_SYMBOL_FLOW, edge_kind.CALL_RETURN,
@@ -200,8 +197,16 @@ def _build_symbol_maps(graph, location, call_sites):
         elif end.node_type == node_kind.STMT and edge.edge_type == edge_kind.SYMBOL_IS_USED:
             use_edges.append((start, end.def_stmt_id))
             use_location = location(end.def_stmt_id)
-            if use_location and use_location["operation"] == "return_stmt":
-                returned[end.context_id].add((start, end.def_stmt_id))
+            if use_location:
+                if use_location["operation"] == "return_stmt":
+                    returned[end.context_id].add((start, end.def_stmt_id))
+                elif use_location["operation"] in EXPR_PROPAGATION_OPS:
+                    stmt_used[(end.def_stmt_id, end.context_id)].append(start)
+    for (stmt_id, ctx_id), used_syms in stmt_used.items():
+        for src_sym in used_syms:
+            for dst_sym in stmt_defined.get((stmt_id, ctx_id), ()):
+                if src_sym != dst_sym and dst_sym not in outgoing[src_sym]:
+                    outgoing[src_sym][dst_sym] = (stmt_id, dst_sym.def_stmt_id)
     for call_id in call_sites:
         for returned_symbol, return_id in returned.get(call_id, ()):
             for result in symbols_by_site[call_id]:
@@ -210,9 +215,15 @@ def _build_symbol_maps(graph, location, call_sites):
     return symbols, outgoing, use_edges
 
 
-def _steps_for_chain(chain, extra_ids, location):
+def _edge_path_steps(chain, outgoing, trailing_ids, location):
+    if not chain:
+        return []
+    stmt_ids = [chain[0].def_stmt_id]
+    for prev, curr in zip(chain, chain[1:]):
+        stmt_ids.extend(outgoing[prev].get(curr, (curr.def_stmt_id,)))
+    stmt_ids.extend(trailing_ids)
     steps = []
-    for stmt_id in [node.def_stmt_id for node in chain] + list(extra_ids):
+    for stmt_id in stmt_ids:
         position = location(stmt_id)
         if position and (not steps or steps[-1] != position):
             steps.append(position)
@@ -255,7 +266,7 @@ def forward_entry(graph, source, location, call_sites):
             chain.append(node)
             node = parents[node]
         chain.reverse()
-        steps = _steps_for_chain(chain, [stmt_id], location)
+        steps = _edge_path_steps(chain, outgoing, [stmt_id], location)
         path_key = tuple((s["file"], s["line"], s["operation"]) for s in steps)
         if path_key not in seen_paths:
             seen_paths.add(path_key)
@@ -266,12 +277,7 @@ def forward_entry(graph, source, location, call_sites):
 def backward_entry(graph, use, location, call_sites):
     """All definition sites that can reach a use inside one entry graph."""
     symbols, outgoing, use_edges = _build_symbol_maps(graph, location, call_sites)
-    use_nodes = set()
-    use_stmt_ids = defaultdict(list)
-    for start, stmt_id in use_edges:
-        if start.name == use["symbol"] and matches(location(stmt_id), use):
-            use_nodes.add(start)
-            use_stmt_ids[start].append(stmt_id)
+    use_nodes, use_stmt_ids = _match_use_nodes(symbols, use_edges, use, location)
     incoming = defaultdict(set)
     for start, targets in outgoing.items():
         for end in targets:
@@ -304,18 +310,15 @@ def backward_entry(graph, use, location, call_sites):
         if node in use_nodes:
             continue
         chain = [node]
-        extra = []
         current = node
         guard = 0
         while current not in use_nodes and current in nxt and guard < 200:
             guard += 1
             following = nxt[current]
-            extra.extend(outgoing[current].get(following, ()))
             chain.append(following)
             current = following
-        if current in use_nodes:
-            extra.extend(use_stmt_ids.get(current, []))
-        steps = _steps_for_chain(chain, extra, location)
+        trailing = use_stmt_ids.get(current, []) if current in use_nodes else []
+        steps = _edge_path_steps(chain, outgoing, trailing, location)
         path_key = tuple((s["file"], s["line"], s["operation"]) for s in steps)
         if path_key not in seen_paths:
             seen_paths.add(path_key)

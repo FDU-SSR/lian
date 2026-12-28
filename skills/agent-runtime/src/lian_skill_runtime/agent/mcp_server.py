@@ -1,24 +1,49 @@
 """MCP server exposing the shared Lian workspace and query layer over stdio.
 
-Tool names, parameters and messages are compatible with the original lian-mcp.py.
-Run with ``lian mcp serve`` or by importing this module with ``LIAN_SRC`` /
-``LIAN_WORKSPACE`` set (the compatibility wrapper lian-mcp.py does the latter).
+Run with ``lian mcp serve`` (honors ``LIAN_WORKSPACE``).
 """
 from __future__ import annotations
 
 import os
 
-from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+try:
+    from mcp.server.mcpserver import MCPServer as _MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+except ImportError:
+    from mcp.server.fastmcp import FastMCP as _MCPServer
+    from mcp.server.fastmcp.exceptions import ToolError
 
-from lian_skill_runtime.agent.errors import LianError
+try:
+    from mcp.types import ToolAnnotations
+except ImportError:
+    ToolAnnotations = None
+
+def _tool_annotations(read_only: bool, idempotent: bool | None = None):
+    if ToolAnnotations is None:
+        return None
+    fields = getattr(ToolAnnotations, "model_fields", {})
+    if "read_only_hint" in fields:
+        kwargs = {"read_only_hint": read_only, "destructive_hint": False, "open_world_hint": False}
+        if idempotent is not None:
+            kwargs["idempotent_hint"] = idempotent
+    else:
+        kwargs = {"readOnlyHint": read_only, "destructiveHint": False, "openWorldHint": False}
+        if idempotent is not None:
+            kwargs["idempotentHint"] = idempotent
+    return ToolAnnotations(**kwargs)
+
+
+_READ_ONLY = _tool_annotations(read_only=True)
+_CACHE_WRITE = _tool_annotations(read_only=False, idempotent=True)
+
+from lian_skill_runtime.agent.errors import EXIT_USAGE, LianError
+from lian_skill_runtime.agent.languages import supported_languages
 from lian_skill_runtime.agent.queries import QueryService
-from lian_skill_runtime.agent.workspace import Workspace
+from lian_skill_runtime.agent.workspace import Workspace, normalize_options
 
 WORKSPACE = Workspace(os.environ.get("LIAN_WORKSPACE"))
-SERVICE = QueryService(WORKSPACE)
 
-mcp = MCPServer(
+mcp = _MCPServer(
     "lian",
     instructions="run the lian static analyzer on code and explore results: methods, "
                  "source code, taint flows. Use run_lian first to analyze a file or folder; "
@@ -39,19 +64,41 @@ def _run(function):
         raise ToolError(error.message) from error
 
 
-@mcp.tool()
-def run_lian(path: str, language: str = "python") -> dict:
-    """runs lian on a file or folder and makes it the current run that the other tools read.
-    results of other paths are kept (see current_run / use_run); running the same path again replaces its results."""
+@mcp.tool(annotations=_CACHE_WRITE)
+def run_lian(
+    path: str,
+    language: str = "python",
+    additional_settings: str = "",
+    force: bool = False,
+    enable_context_budget: bool = False,
+    cores: int = 1,
+) -> dict:
+    """Run Lian on a file or folder and make it the current run for subsequent queries.
+    Reuses an existing valid snapshot unless force=True or source/rules changed."""
     def call():
-        if language != "python":
-            raise LianError(f"Unsupported language {language}. Use one of:['python'].")
+        langs = supported_languages()
+        if language not in langs:
+            raise LianError(f"Unsupported language {language}. Use one of: {', '.join(langs)}.", code=EXIT_USAGE)
+        options = normalize_options({
+            "additional_settings": additional_settings,
+            "enable_context_budget": enable_context_budget,
+            "cores": cores,
+        })
         with WORKSPACE.lock():
-            return WORKSPACE.analyze(path, language, options=None, force=False)
+            return WORKSPACE.analyze(path, language, options=options, force=force)
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
+def run_status(path: str, language: str = "python") -> dict:
+    """Check whether saved analysis results for path are valid, stale, running, or missing."""
+    def call():
+        with WORKSPACE.lock():
+            return WORKSPACE.status(path, language)
+    return _run(call)
+
+
+@mcp.tool(annotations=_READ_ONLY)
 def current_run() -> dict:
     """say which analyzed path the tools are reading now, and list every saved run (switch with use_run)."""
     def call():
@@ -60,18 +107,16 @@ def current_run() -> dict:
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_CACHE_WRITE)
 def use_run(path: str, language: str = "python") -> dict:
     """switch the tools back to an earlier run. path: the analyzed file or folder (full path or its name)."""
     def call():
         with WORKSPACE.lock():
-            result = WORKSPACE.use_run(path, language)
-        SERVICE.set_run(None)
-        return result
+            return WORKSPACE.use_run(path, language)
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def list_methods(file: str = "", name_contains: str = "", offset: int = 0, limit: int = 100) -> dict:
     """list the functions lian analyzed, sorted by file and line, as one compact list.
     file: only functions in this file (a name like "taint.py" or a path). name_contains: only names containing this text.
@@ -82,7 +127,7 @@ def list_methods(file: str = "", name_contains: str = "", offset: int = 0, limit
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def find_method(name: str) -> dict:
     """find functions by exact name. several files can use the same name."""
     def call():
@@ -91,7 +136,7 @@ def find_method(name: str) -> dict:
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def get_method_source(function: str, file: str = "") -> dict:
     """return the source code of one function. function: its name (or a method_id).
     file: needed only when several files have a function with that name."""
@@ -101,7 +146,7 @@ def get_method_source(function: str, file: str = "") -> dict:
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def find_callers(method_name: str) -> dict:
     """list the names of functions that call the given function"""
     def call():
@@ -110,7 +155,16 @@ def find_callers(method_name: str) -> dict:
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
+def find_callees(method_name: str, file: str = "") -> dict:
+    """list the functions called by the given function, with call-site file and line."""
+    def call():
+        with WORKSPACE.lock():
+            return QueryService(WORKSPACE).find_callees(method_name, file)
+    return _run(call)
+
+
+@mcp.tool(annotations=_READ_ONLY)
 def call_path(from_function: str, to_function: str, from_file: str = "", to_file: str = "") -> dict:
     """show how one function reaches another through calls. each path is a list of calls: caller, callee,
     and the file and line of the call. functions are given by name (or method_id); add from_file / to_file
@@ -121,13 +175,14 @@ def call_path(from_function: str, to_function: str, from_file: str = "", to_file
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def trace_value(path: str, source_file: str, source_line: int, source_symbol: str,
                 use_file: str, use_line: int, use_symbol: str) -> dict:
     """Trace a named Python value from a definition to a use in a saved analysis.
 
     `path` is the full file or project path passed to run_lian. The endpoint files
     are absolute or relative to that project, and line numbers are one-based.
+    `use_line` may be a read/call line or a function parameter declaration (`def ...`) line.
     A path is evidence of possible propagation. No observed path is inconclusive.
     """
     def call():
@@ -137,7 +192,7 @@ def trace_value(path: str, source_file: str, source_line: int, source_symbol: st
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def flows_from(path: str, source_file: str, source_line: int, source_symbol: str) -> dict:
     """List every read site reachable from a named Python value definition in a saved analysis.
 
@@ -151,12 +206,13 @@ def flows_from(path: str, source_file: str, source_line: int, source_symbol: str
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def flows_to(path: str, use_file: str, use_line: int, use_symbol: str) -> dict:
     """List definition sites that can reach a named Python value use in a saved analysis.
 
     `path` is the full file or project path passed to run_lian; files are absolute or
-    relative to that project and line numbers are one-based. Results are candidate
+    relative to that project and line numbers are one-based. `use_line` may be a read/call
+    line or a function parameter declaration (`def ...`) line. Results are candidate
     sources with example paths; no path is inconclusive, not proof of absence.
     """
     def call():
@@ -165,7 +221,7 @@ def flows_to(path: str, use_file: str, use_line: int, use_symbol: str) -> dict:
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def list_taint_flows(file: str = "") -> dict:
     """list the taint flows lian found, each with its flow number (pass it to annotate_flows), where the
     source and sink are, their code, and the lines of the steps in between.
@@ -176,7 +232,7 @@ def list_taint_flows(file: str = "") -> dict:
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def annotate_flows(flow: int = 0, file: str = "", context: int = 1) -> str:
     """show lian's taint flows on the original source code, with SOURCE, step and SINK marked.
     flow: one flow number from list_taint_flows, or 0 for all. file: only flows that pass through this file.
@@ -187,7 +243,7 @@ def annotate_flows(flow: int = 0, file: str = "", context: int = 1) -> str:
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def annotate_calls(method_name: str, file: str = "", context: int = 1) -> str:
     """show a function's call relationships on the source code: where it is defined, every line
     that calls it (with the caller's name), and every call it makes (with where that function is defined).
@@ -199,7 +255,7 @@ def annotate_calls(method_name: str, file: str = "", context: int = 1) -> str:
     return _run(call)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def annotate_all(file: str = "") -> str:
     """show one whole source file with everything lian knows marked on it: each function's definition
     and who calls it, every call, and the SOURCE, steps and SINK of each taint flow.

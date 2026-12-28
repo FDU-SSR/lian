@@ -1,7 +1,7 @@
 """Single source of truth for platform keys, parser files, wheel tags and launchers.
 
-This small standard-library-only module is shipped inside the ``lian`` package from the
-build-time ``agent-runtime/`` source so the engine and CLI agree on platform selection.
+This small standard-library-only module is shipped inside ``lian_skill_runtime`` so
+the runtime, CLI and installer agree on platform selection.
 """
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ PLATFORMS = {
         "wheel_tag": "linux_x86_64",
         "launcher_kind": "bash",
         "launcher_name": "start-mcp.sh",
-        "legacy_launcher_name": "start-lian-mcp.sh",
         "venv_bin": "bin",
         "venv_python": "bin/python",
         "cli_relative": "bin/lian",
@@ -31,7 +30,6 @@ PLATFORMS = {
         "wheel_tag": "win_amd64",
         "launcher_kind": "cmd",
         "launcher_name": "start-mcp.cmd",
-        "legacy_launcher_name": "start-lian-mcp.sh",
         "venv_bin": "Scripts",
         "venv_python": "Scripts/python.exe",
         "cli_relative": "Scripts/lian.exe",
@@ -40,7 +38,7 @@ PLATFORMS = {
     },
 }
 
-SUPPORTED_PLATFORMS = tuple(PLATFORMS)
+SUPPORTED_PLATFORMS = ("linux_x86_64",)
 FALLBACK_PLATFORM = "generic"
 
 
@@ -59,7 +57,7 @@ def platform_info(key: str | None = None) -> dict:
 
 
 def is_supported(key: str | None = None) -> bool:
-    return (key or platform_key()) in PLATFORMS
+    return (key or platform_key()) in SUPPORTED_PLATFORMS
 
 
 def parser_suffix(key: str | None = None) -> str:
@@ -90,10 +88,6 @@ def wheel_tag(key: str | None = None) -> str:
 
 def launcher_name(key: str | None = None) -> str:
     return platform_info(key).get("launcher_name", "start-mcp.sh")
-
-
-def legacy_launcher_name(key: str | None = None) -> str:
-    return platform_info(key).get("legacy_launcher_name", "start-lian-mcp.sh")
 
 
 def venv_bin(venv_dir, key: str | None = None) -> Path:
@@ -193,13 +187,11 @@ def preflight_wheel(path, expected_sha256=None, platform=None, package="lian-ana
         result["reasons"].append("platform_mismatch")
     if not internal_tags or expected_full_tag not in internal_tags or (filename_tag and not any(tag.endswith('-' + filename_tag) for tag in internal_tags)):
         result["reasons"].append("tag_mismatch")
-    legacy_parser = f"lian/lib/{key}/python{parser_suffix(key)}"
-    if not {required_parser, legacy_parser}.intersection(names):
+    if required_parser not in names:
         result["reasons"].append("parser_missing")
     current_files = {required_parser, "lian_skill_runtime/entry.py",
                      "lian_skill_runtime/capabilities.json", "lian_skill_runtime/engine/src/lian/main.py"}
-    legacy_files = {legacy_parser, "lian/entry.py", "lian/capabilities.json"}
-    if not (current_files <= names or legacy_files <= names):
+    if not (current_files <= names):
         result["reasons"].append("wheel_structure_invalid")
     if result["reasons"]:
         result["detail"] = (

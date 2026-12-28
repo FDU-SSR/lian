@@ -1,7 +1,6 @@
 """Machine-readable description of what this Lian installation can actually do.
 
-``capabilities.json`` is produced by ``scripts/probe_capabilities.py`` and records two
-dimensions per platform:
+``capabilities.json`` records two dimensions per platform:
 
 * ``parse``: languages whose parser binary loaded and parsed a minimal sample (``verified``/``version``)
 * ``query``: semantic queries verified by a real sample for a language (``verified``/``version``)
