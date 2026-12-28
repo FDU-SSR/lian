@@ -75,18 +75,6 @@ class SymbolDefNode:
             "stmt_id": int(self.stmt_id)
         }
 
-@dataclasses.dataclass
-class LastSymbolDefNode:
-    index: int = -1
-    symbol_id: int = -1
-    last_stmt_id: int= -1
-
-    def __hash__(self) -> int:
-        return hash((self.index, self.symbol_id, self.last_stmt_id))
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, LastSymbolDefNode) and self.index == other.index and self.symbol_id == other.symbol_id and self.last_stmt_id == other.last_stmt_id
-
 @dataclasses.dataclass(slots=True)
 class StmtStatus:
     stmt_id: int = -1
@@ -137,7 +125,6 @@ class StmtStatus:
 
 class BitVectorManager:
     def __init__(self):
-        self.bit_vector_id = 0
         self.counter = 1
         self.id_to_bit_pos = {}
         self.bit_pos_to_id = {}
@@ -168,9 +155,6 @@ class BitVectorManager:
         self.bit_pos_to_id[self.counter] = bit_id
         self.counter += 1
 
-    def find_bit_pos_by_id(self, bit_id):
-        return self.id_to_bit_pos.get(bit_id, -1)
-
     # find all 1s -> bit_id
     def explain(self, bit_vector):
         return bit_vector
@@ -200,20 +184,8 @@ class BitVectorManager:
             bit_vector.add(bit_id)
         return bit_vector
 
-    def is_bit_id_available(self, bit_vector, bit_id):
-        if isinstance(bit_vector, set):
-            return bit_id in bit_vector
-        bit_pos = self.id_to_bit_pos.get(bit_id)
-        if bit_pos is not None:
-            if (bit_vector & (1 << bit_pos)) != 0:
-                return True
-        return False
-
-
-
     def copy(self):
         bit_vector_manager = BitVectorManager()
-        bit_vector_manager.bit_vector_id = self.bit_vector_id
         bit_vector_manager.counter = self.counter
         bit_vector_manager.id_to_bit_pos = self.id_to_bit_pos.copy()
         bit_vector_manager.bit_pos_to_id = self.bit_pos_to_id.copy()
@@ -230,6 +202,3 @@ class SymbolGraph(BasicGraphWithSelfCircle):
             return
         
         self._add_one_edge(src_node, dst_node, weight)
-
-class StateGraph(SymbolGraph):
-    pass

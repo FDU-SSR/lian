@@ -9,6 +9,8 @@ from lian.common_structs.graph import BasicGraph
 from lian.common_structs.state_space import AccessPoint
 
 class MethodCall:
+    __slots__ = ("unit_id", "stmt_id", "name", "method_state")
+
     def __init__(self, unit_id, stmt_id, name, method_state = None):
         self.unit_id = unit_id
         self.stmt_id = stmt_id
@@ -36,32 +38,6 @@ class CallGraph(BasicGraph):
             return any(attr.get("weight") == call_stmt_id for attr in edge_data.values())
         return False
 
-    def find_paths(self, start_node):
-        all_paths = []
-
-        def dfs(current_node, current_path: list, visited: set):
-            current_path.append(current_node)
-            visited.add(current_node)
-
-            for succ in self.graph.successors(current_node):
-                if succ not in visited:
-                    edge_data = self.graph.get_edge_data(current_node, succ) or {}
-                    for attr in edge_data.values():
-                        dfs(succ, current_path + [attr.get("weight")], visited)
-
-            if not list(self.graph.successors(current_node)):
-                all_paths.append(tuple(current_path.copy()))
-
-            elif len(current_path) > 1:
-                all_paths.append(tuple(current_path.copy()))
-
-            current_path.pop()
-            visited.remove(current_node)
-
-        dfs(start_node, [], set())
-
-        return all_paths
-
     def _add_one_edge(self, src_stmt_id, dst_stmt_id, weight):
         def _norm_id(x):
             if isinstance(x, (int, numpy.int64)):
@@ -88,14 +64,6 @@ class CallGraph(BasicGraph):
         if src_id < 0:
             return
         self.graph.add_edge(src_id, dst_id, weight = weight)
-
-    def export(self):
-        pass
-
-@dataclasses.dataclass
-class CGNode:
-    def __init__(self, method_id):
-        self.method_id = method_id
 
 @dataclasses.dataclass
 class MethodCallArguments:
@@ -232,6 +200,8 @@ class CallPath:
         return cycle_count
 
 class TrieNode:
+    __slots__ = ("children", "is_terminal")
+
     def __init__(self):
         self.children = {}
         self.is_terminal = False

@@ -103,9 +103,6 @@ class ComputeFrame(MetaComputeFrame):
         self.method_summary_template: MethodSummaryTemplate = MethodSummaryTemplate(self.method_id)
         self.method_summary_instance: MethodSummaryInstance = MethodSummaryInstance(self.call_site)
 
-        self.positional_args = None
-        self.named_args = None
-        self.callee_list = []
         self.basic_callees = set()
         self.content_already_analyzed = {}
         self.key_dynamic_content = {}
@@ -121,7 +118,6 @@ class ComputeFrame(MetaComputeFrame):
 
         self.args_list = None
         self.params_list = params_list
-        self.callee_param = None
         self.classes_of_method = classes_of_method
         self.callee_classes_of_method = []
         self.this_class_ids = this_class_ids

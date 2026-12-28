@@ -30,7 +30,6 @@ from lian import (
     args_parser
 )
 
-from lian.config import constants, config
 from lian.events.event_manager import EventManager
 from lian.config import config, constants, lang_config
 from lian.util import util
@@ -193,11 +192,6 @@ class Lian:
         if not self.options.basic_semantics:
             self.taint_analysis()
         return self
-
-    # def run_all(self):
-    #     self.semantic_analysis()
-    #     self.taint_analysis()
-    #     return self
 
     def run(self):
         self.parse_cmds().init_submodules()

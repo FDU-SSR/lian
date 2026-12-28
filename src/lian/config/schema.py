@@ -1,45 +1,14 @@
 #!/usr/bin/env python3
 
-import os,sys
-import numpy as np
-
-scope_space_schema = [
-    "unit_id",
-    "stmt_id",
-    "parent_stmt_id",
-    "scope_kind",
-    "package_stmt",
-    "import_stmt",
-    "variable_decl",
-    "method_decl",
-    "class_decl",
-    "calls"
-]
-
 stmt_id_to_scope_id_schema = [
     "stmt_id",
     "scope_id"
-]
-
-class_id_to_name_schema = [
-    "class_id",
-    "name"
-]
-
-method_id_to_unit_id_schema = [
-    "method_id",
-    "unit_id"
 ]
 
 unit_id_to_stmt_id_schema = [
     "unit_id",
     "min_stmt_id",
     "max_stmt_id"
-]
-
-one_to_many_schema = [
-    "one",
-    "many"
 ]
 
 unit_id_to_method_id_schema = [
@@ -116,14 +85,6 @@ control_flow_graph_schema = {
     "control_flow_type"             : 0
 }
 
-
-
-basic_call_graph_schema = [
-    "method_id",
-    "callee",
-    "call_type"
-]
-
 symbol_graph_schema_p2 = [
     "method_id",
 	"used_symbol_stmt_id",
@@ -142,45 +103,6 @@ state_flow_graph_schema_p2 = [
     "edge",
     "dest_node"
 ]
-
-
-
-call_graph_schema = {
-    "src_method_id"                 : 0,
-    "src_stmt_id"                   : 0,
-    "dst_method_id"                 : 0,
-    "call_type"                     : 0
-}
-
-call_path_schema = [
-    "index",
-    "call_path"
-]
-
-method_summary_schema = [
-    'method_id',
-    'parameter_symbols',
-    'defined_external_symbols',
-    'used_external_symbols',
-    'return_symbols'
-]
-
-abstract_method_graph_schema = [
-    "unit_id",
-    "method_id",
-    "is_init",
-    "operation",
-    "in1",
-    "id1",
-    "state1",
-    "in2",
-    "id2",
-    "state2",
-    "out",
-    "out_id",
-    "out_state"
-]
-
 
 stmt_status_schema = [
     "method_id",
@@ -212,12 +134,6 @@ symbol_state_space_schema = [
     "array_tangping_flag",
     "fields",
     "value" # 少这一行，dataframe中打印不出value
-]
-
-call_graph_schema = [
-    "caller",
-    "callee",
-    "call_site" # at which stmt_id caller calls callee
 ]
 
 loader_indexing_schema = [

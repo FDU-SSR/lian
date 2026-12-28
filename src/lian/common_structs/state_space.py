@@ -388,10 +388,6 @@ class State(BasicElement):
     def __hash__(self):
         return hash((self.stmt_id, self.state_id))
 
-    def recover_access_path_str(self) -> str:
-        """Convert the state access_path back to a.b.c format"""
-        return ".".join(str(access_point.key) for access_point in self.access_path)
-
 @dataclasses.dataclass(slots=True)
 class Symbol(BasicElement):
     """
@@ -508,9 +504,11 @@ class ShiftIndexResult:
 
 class SymbolStateSpace(BasicSpace, ShiftIndexResult):
     def __init__(self):
+        self.space = []
         self.state_index_to_id = {}
-        BasicSpace.__init__(self)
-        ShiftIndexResult.__init__(self)
+        self.new_indexes = None
+        self.old_index_to_new_index = {}
+        self.new_index_to_old_index = {}
 
     def rescan(self):
         self.state_index_to_id = {}

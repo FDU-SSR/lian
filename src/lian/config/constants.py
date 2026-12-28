@@ -51,11 +51,6 @@ PARAMETER_DECL_OPERATION = {
     "parameter_decl"
 }
 
-BLOCK_OPERATION = {
-    "for_stmt",
-    "forin_stmt",
-}
-
 CALL_OPERATION = {
     "call_stmt"
 }
@@ -87,28 +82,6 @@ CONFIG_ITEM_Kind = util.SimpleEnum({
     "THIS"                          : 2,
 })
 
-LANG_KIND = util.SimpleEnum({
-    "C"                             : 0,
-    "CPP"                           : 1,
-    "CSHARP"                        : 2,
-    "RUST"                          : 3,
-    "GO"                            : 4,
-    "JAVA"                          : 5,
-    "JAVASCRIPT"                    : 6,
-    "TYPESCRIPT"                    : 7,
-    "KOTLIN"                        : 8,
-    "SCALA"                         : 9,
-    "LLVM"                          : 10,
-    "PYTHON"                        : 11,
-    "RUBY"                          : 12,
-    "SMALI"                         : 13,
-    "SWIFT"                         : 14,
-    "PHP"                           : 15,
-    "CODEQL"                        : 16,
-    "QL"                            : 17,
-    "ABC"                           : 18,
-})
-
 LIAN_SYMBOL_KIND = util.SimpleEnum({
     'MODULE_SYMBOL'                 : 0,
     'UNIT_SYMBOL'                   : 1,
@@ -135,17 +108,6 @@ IMPORT_GRAPH_EDGE_KIND = util.SimpleEnum({
     "EXTERNAL_SYMBOL"               : 1,
     "UNSOLVED_SYMBOL"               : 2,
 })
-
-
-METHOD_SUMMARY_SYMBOL_KIND = util.SimpleEnum({
-    'PARARMETER_SYMBOL'             : 1,
-    'DEFINED_EXTERNAL_SYMBOL'       : 2,
-    'USED_EXTERNAL_SYMBOL'          : 3,
-    'RETRUN_SYMBOL'                 : 4,
-    'DYNAMIC_CALL'                  : 5,
-    'DIRECT_CALL'                   : 6
-})
-
 
 CONTROL_FLOW_KIND = util.SimpleEnum({
     "EMPTY"                         : 0,
@@ -196,19 +158,6 @@ BUILTIN_OR_CUSTOM_DATA_TYPE = util.SimpleEnum({
     "CUSTOM"                        : 1,
 })
 
-# ANALYSIS_PHASE_NAME = util.SimpleEnum({
-#     "ScopeHierarchy"            : "scope_hierarchy",
-#     "TypeHierarchy"             : "type_hierarchy",
-#     "ControlFlowGraph"          : "control_flow",
-#     "SymbolFlowGraph"           : "symbol_flow",
-#     "StateFlowGraph"            : "state_flow",
-#     "MethodSummary"             : "method_summary",
-#     "AbstractCompute"           : "abstract_compute",
-#     "CallGraph"                 : "call_graph",
-#     "PrelimSemantics"           : "prelim_semantics",
-#     "GlobalSemantics"          : "global_semantics",
-# })
-
 ANALYSIS_PHASE_ID = util.SimpleEnum({
     "NO_PHASE"                      : 1,
     "PRELIM_SEMANTICS"              : 2,
@@ -218,12 +167,6 @@ ANALYSIS_PHASE_ID = util.SimpleEnum({
 BASIC_CALL_GRAPH_NODE_KIND = util.SimpleEnum({
     "DYNAMIC_METHOD"                : -1,
     "ERROR_METHOD"                  : -2,
-})
-
-
-DATA_TYPE_CORRELATION_KIND = util.SimpleEnum({
-    "alias"                         : 0,
-    "inherit"                       : 1,
 })
 
 SYMBOL_OR_STATE = util.SimpleEnum({
@@ -285,16 +228,6 @@ CONDITION_FLAG = util.SimpleEnum({
     "TRUE_PATH"                     : 1,  # 01
     "FALSE_PATH"                    : 2,  # 10
     "ANY_PATH"                      : 3,  # 11
-})
-
-LOADER_QUERY_ENTRY = util.SimpleEnum({
-    'control_flow_graph'            : 1,
-    'symbol_dependency_graph'       : 2,
-    'stmt_status'                   : 3,
-    'symbols_states_space'          : 4,
-    'method_summary'                : 5,
-    'gir'                           : 6,
-    'scope_space'                   : 7,
 })
 
 CALLEE_TYPE = util.SimpleEnum({

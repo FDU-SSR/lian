@@ -5,7 +5,6 @@ EMPTY                                                        = 0
 START_INDEX                                                  = 100
 DEBUG_FLAG                                                   = False
 STRING_MAX_LEN                                               = 2000000
-MAX_PRIORITY                                                 = 100
 MIN_ID_INTERVAL                                              = 10
 BUILTIN_OBJECT_SYMBOL_ID                                     = -101
 BUILTIN_SYMBOL_START_ID                                      = -120        
@@ -34,7 +33,6 @@ SECOND_ROUND                                                 = 1
 ANY_LANG                                                     = "%"
 
 DEFAULT_WORKSPACE                                            = "lian_workspace"
-MODULE_SYMBOLS_FILE                                          = "module_symbols"
 SOURCE_CODE_DIR                                              = "src"
 EXTERNS_DIR                                                  = "externs"
 BACKUP_DIR                                                   = "bak"
@@ -51,11 +49,10 @@ LANG_SO_DIR                                                  = os.path.join(ROOT
 SRC_LIAN_DIR                                                 = os.path.join(ROOT_DIR, "src/lian")
 EXTERNS_MOCK_CODE_DIR                                        = os.path.join(SRC_LIAN_DIR, "externs/mock")
 EXTERN_RULES_DIR                                             = os.path.join(SRC_LIAN_DIR, "externs/rules")
-EXTERN_MODEL_CODE_DIR                                        = os.path.join(SRC_LIAN_DIR, "externs/modeling")
 MOCK_METHOD_NAME_SEPARATOR                                   = "_1_"
 
 DEFAULT_SETTINGS                                             = os.path.join(ROOT_DIR, "default_settings")
-DEFAULT_SETTINGS_PATH                                        = os.path.join(ROOT_DIR, DEFAULT_SETTINGS)
+DEFAULT_SETTINGS_PATH                                        = DEFAULT_SETTINGS
 
 BUNDLE_CACHE_CAPACITY                                        = 256
 P1_BUNDLE_CACHE_CAPACITY                                     = 32
@@ -69,25 +66,19 @@ DEAD_TEMP_PRUNING_MIN_STMTS                                  = 48
 SFG_MAX_ROWS                                                 = 200000
 LRU_CACHE_CAPACITY                                           = 128
 MIN_CACHE_CAPACITY                                           = 1
-MEDIUM_CACHE_CAPACITY                                        = 8
 P1_SYMBOL_STATE_SPACE_DECODED_CACHE_CAPACITY                 = 128
 P2_DECODED_CACHE_CAPACITY                                    = 4096
 P2_DECODED_STMT_STATUS_MAX_STMTS                             = 2000
 P2_DECODED_SPACE_MAX_ITEMS                                   = 10000
 
 IMPLICIT_ROOT_SCOPES_CACHE_CAPACITY                          = 10
-IMPORT_GRAPH_NODE_CACHE_CAPACITY                             = 10
 
 GIR_CACHE_CAPACITY                                           = 4096
 METHOD_HEADER_CACHE_CAPACITY                                 = 32768
 METHOD_BODY_CACHE_CAPACITY                                   = 4096
 STMT_SCOPE_CACHE_CAPACITY                                    = 32768
-METHOD_HEADER_CACHE_CAPABILITY                               = METHOD_HEADER_CACHE_CAPACITY
-METHOD_BODY_CACHE_CAPABILITY                                 = METHOD_BODY_CACHE_CAPACITY
-STMT_SCOPE_CACHE_CAPABILITY                                  = STMT_SCOPE_CACHE_CAPACITY
 MAX_STMT_CACHE_CAPACITY                                      = 16384
 
-UNSOLVED_SYMBOL_NAME                                         = "%%%%unsolved_symbols"
 POSITIVE_GIR_INTERVAL                                        = 10000
 DEFAULT_MAX_GIR_ID                                           = 100000000
 
@@ -109,14 +100,9 @@ TAINT_SOURCE_FROM_CODE                                       = os.path.join(DEFA
 TAINT_SINK_FROM_CODE                                         = os.path.join(DEFAULT_SETTINGS, "sink_from_code.yaml")
 
 NO_TAINT                                                     = 0
-ANY_LANG                                                     = "%"
 
 
 ENTRY_POINTS_FILE                                            = "entry.yaml"
-PROPAGATION_FILE                                             = "propagation.yaml"
-SOURCE_FILE                                                  = "source.yaml"
-SINK_FILE                                                    = "sink.yaml"
-INDIRECT_CALL_FILE                                           = "icall.yaml"
 
 MODULE_SYMBOLS_PATH                                          = "module_symbols"
 LOADER_INDEXING_PATH                                         = "indexing"
@@ -161,7 +147,6 @@ ENTRY_POINTS_PATH                                            = "entry_points"
 SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P1                     = "symbol_bit_vector_p1"
 SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P2                     = "symbol_bit_vector_p2"
 SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P3                     = "symbol_bit_vector_p3"
-STATE_BIT_VECTOR_MANAGER_BUNDLE_PATH_P1                      = "state_bit_vector_p1"
 STATE_BIT_VECTOR_MANAGER_BUNDLE_PATH_P2                      = "state_bit_vector_p2"
 STATE_BIT_VECTOR_MANAGER_BUNDLE_PATH_P3                      = "state_bit_vector_p3"
 STMT_STATUS_BUNDLE_PATH_P1                                   = "stmt_status_p1"
@@ -198,5 +183,3 @@ CALLEE_PARAMETER_MAPPING_BUNDLE_PATH_P3                      = "callee_parameter
 METHOD_DEF_USE_SUMMARY_PATH                                  = "method_def_use_summary"
 METHOD_SUMMARY_TEMPLATE_PATH                                 = "method_summary_template"
 METHOD_SUMMARY_INSTANCE_PATH                                 = "method_summary_instance"
-
-TAINT_FILE_NAME                                              = "taint_path.yaml"

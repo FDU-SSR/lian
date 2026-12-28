@@ -51,7 +51,7 @@ class SimplyGroupedMethodTypes:
             *self.containing_error_callees
         ]
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class MethodDefUseSummary:
     method_id: int = -1
     parameter_symbol_ids: set[tuple] = dataclasses.field(default_factory=set)
@@ -227,9 +227,6 @@ class DeferredIndexUpdate:
     def __hash__(self):
         return hash((self.state_index, self.state_symbol_id, self.stmt_id))
 
-
-DeferedIndexUpdate = DeferredIndexUpdate
-
 @dataclasses.dataclass
 class MethodSummaryInstance(MethodSummaryTemplate):
     def __post_init__(self):
@@ -278,7 +275,7 @@ class MethodSummaryInstance(MethodSummaryTemplate):
             "external_symbol_to_state":self.convert_dict_to_list(self.external_symbol_to_state)
         }
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class MethodInternalCallee:
     method_id: int = -1
     callee_type: int = CALLEE_TYPE.DIRECT_CALLEE
@@ -307,7 +304,7 @@ class MethodInternalCallee:
             and (self.callee_symbol_id == other.callee_symbol_id) \
             and (self.callee_symbol_index == other.callee_symbol_index)
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class SummaryData:
     summary: object = None
     s2space: object = None

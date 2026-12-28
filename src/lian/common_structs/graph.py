@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 
-import dataclasses
 import heapq
 from collections import deque
 import networkx as nx
@@ -16,16 +15,6 @@ class BasicElement:
 
     def change_id(self, new_id=None):
         pass
-
-class ToDict:
-    def to_dict(self):
-        """
-        Converts the dataclass to a dict
-        """
-        result = {}
-        for field in dataclasses.fields(self):
-            result[field.name] = getattr(self, field.name)
-        return result
 
 class BasicSpace:
     def __init__(self):
@@ -64,14 +53,6 @@ class BasicSpace:
             indexes = self.id_to_indexes[_id]
             for each_index in indexes:
                 result.append(self.space[each_index])
-        return result
-
-    def find_all_stmt_ids_by_id(self, _id):
-        result = []
-        all_elements = self.find_all_by_id(_id)
-        if all_elements:
-            for elem in all_elements:
-                result.append(elem.stmt_id)
         return result
 
     def __getitem__(self, index):
@@ -121,27 +102,6 @@ class BasicGraph:
 
     def retrieve_graph(self):
         return self.graph
-
-    def show(self):
-        import matplotlib.pyplot as plt
-        self.draw_graph()
-        plt.show()
-
-    def draw_graph(self):
-        import matplotlib.pyplot as plt
-        plt.clf()
-        pos = nx.circular_layout(self.graph)
-        nx.draw(
-            self.graph, pos, with_labels=True, node_color='skyblue', node_size=700,
-            edge_color='k', linewidths=1, font_size=15, arrows=True
-        )
-        edge_labels = dict([((u, v,), d['weight']) for u, v, d in self.graph.edges(data=True)])
-        nx.draw_networkx_edge_labels(self.graph, pos, edge_labels=edge_labels)
-
-    def save_png(self, path):
-        import matplotlib.pyplot as plt
-        self.draw_graph()
-        plt.savefig(path)
 
     def _add_one_edge(self, src_stmt_id, dst_stmt_id, weight):
         if src_stmt_id == dst_stmt_id:
@@ -286,9 +246,6 @@ class BasicGraphWithSelfCircle(BasicGraph):
         if isinstance(src_id, (int, numpy.integer)) and src_id < 0:
             return
         self.graph.add_edge(src_id, dst_id, weight = weight)
-
-class MultipleDirectedGraph(BasicGraph):
-    pass
 
 class SimpleWorkList:
     def __init__(self, init_data=None, graph=None, entry_node=None):
@@ -437,6 +394,8 @@ class SimpleSet:
         return index in self.all_data
 
 class CFGNode:
+    __slots__ = ("stmt", "edge")
+
     def __init__(self, stmt, edge = None):
         self.stmt = stmt
         self.edge = edge
@@ -451,35 +410,3 @@ class ControlFlowGraph(BasicGraph):
             self.add_edge(src_stmt.stmt, dst_stmt, src_stmt.edge)
         else:
             super().add_edge(src_stmt, dst_stmt, control_flow_type)
-
-class UnionFind:
-    def __init__(self):
-        self.parent = {}
-
-    def find(self, x):
-        if x not in self.parent:
-            self.parent[x] = x
-            return x
-        while self.parent[x] != x:
-            self.parent[x] = self.parent[self.parent[x]]
-            x = self.parent[x]
-        return x
-
-    def union(self, x, y):
-        x_root = self.find(x)
-        y_root = self.find(y)
-
-        if x_root != y_root:
-            self.parent[y_root] = x_root
-
-    def get_sets(self):
-        sets = {}
-        for element in self.parent:
-            root = self.find(element)
-            if root in sets:
-                sets[root].add(element)
-
-            else:
-                sets[root] = {element}
-
-        return sets.values()
