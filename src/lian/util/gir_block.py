@@ -287,6 +287,12 @@ class GIRBlockViewer:
             return None
         return self._stmt_collection[index]
 
+    def get_pos_by_stmt_id(self, stmt_id):
+        idx = self._stmt_id_to_index.get(stmt_id)
+        if idx is None or not self._range.contains_index(idx):
+            return -1
+        return idx
+
     def query_operation(self, operation):
         """
         基于预建索引的 operation 查询。

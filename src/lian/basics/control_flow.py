@@ -111,8 +111,11 @@ class ControlFlowAnalysis:
             res = self.parameter_decls.read_block(block_id)
         return res
 
-    def boundary_of_multi_blocks(self, block: GIRBlockViewer, block_ids):
-        return block.boundary_of_multi_blocks(block_ids)
+    def boundary_of_multi_blocks(self, block: GIRBlockViewer, block_ids, fallback_stmt=None):
+        boundary = block.boundary_of_multi_blocks(block_ids)
+        if boundary < 0 and fallback_stmt is not None:
+            return block.get_pos_by_stmt_id(fallback_stmt.stmt_id)
+        return boundary
 
     def analyze_if_stmt(self, current_block, current_stmt, parent_stmts, global_special_stmts):
         self.link_parent_stmts_to_current_stmt(parent_stmts, current_stmt)
@@ -130,7 +133,7 @@ class ControlFlowAnalysis:
             if else_body and len(else_body) != 0:
                 last_stmts_of_else_body = self.analyze_block(else_body, last_stmts_of_else_body, global_special_stmts)
 
-        boundary = self.boundary_of_multi_blocks(current_block, [then_body_id, else_body_id])
+        boundary = self.boundary_of_multi_blocks(current_block, [then_body_id, else_body_id], current_stmt)
         return (last_stmts_of_then_body + last_stmts_of_else_body, boundary)
 
     def deal_with_last_stmts_of_loop_body(
@@ -185,12 +188,12 @@ class ControlFlowAnalysis:
         )
 
         if util.isna(current_stmt.else_body):
-            boundary = self.boundary_of_multi_blocks(current_block, [body_id])
+            boundary = self.boundary_of_multi_blocks(current_block, [body_id], current_stmt)
             return (last_stmts, boundary)
 
         else_body_id = current_stmt.else_body
         else_body = self.read_block(else_body_id)
-        boundary = self.boundary_of_multi_blocks(current_block, [body_id, else_body_id])
+        boundary = self.boundary_of_multi_blocks(current_block, [body_id, else_body_id], current_stmt)
         last_stmts_of_else_body = self.analyze_block(
             else_body,
             [CFGNode(current_stmt, CONTROL_FLOW_KIND.LOOP_FALSE)],
@@ -204,7 +207,7 @@ class ControlFlowAnalysis:
         # self.link_parent_stmts_to_current_stmt(parent_stmts, current_stmt)
         body_id = current_stmt.body
         body = self.read_block(body_id)
-        boundary = self.boundary_of_multi_blocks(current_block, [body_id])
+        boundary = self.boundary_of_multi_blocks(current_block, [body_id], current_stmt)
 
         condition_prebody_id = current_stmt.condition_prebody
         condition_prebody = self.read_block(condition_prebody_id)
@@ -249,7 +252,7 @@ class ControlFlowAnalysis:
         #util.debug("for_body "*5)
         body_id = current_stmt.body
         body = self.read_block(body_id)
-        boundary = self.boundary_of_multi_blocks(current_block, [body_id])
+        boundary = self.boundary_of_multi_blocks(current_block, [body_id], current_stmt)
 
         new_special_stmts = []
         last_stmts = self.analyze_block(
@@ -284,7 +287,7 @@ class ControlFlowAnalysis:
         body_id = current_stmt.body
         # util.debug(f"body_id=current_stmt.body: {body_id}")
         body = self.read_block(body_id)
-        boundary = self.boundary_of_multi_blocks(current_block, [body_id])
+        boundary = self.boundary_of_multi_blocks(current_block, [body_id], current_stmt)
 
         case_stmt_set = []
         if body:
@@ -361,7 +364,7 @@ class ControlFlowAnalysis:
         else:
             exit_stmts = last_stmts_of_catch_body + last_stmts_of_else
 
-        boundary = self.boundary_of_multi_blocks(current_block, [current_stmt.body, catch_body_id, else_body_id, final_body_id])
+        boundary = self.boundary_of_multi_blocks(current_block, [current_stmt.body, catch_body_id, else_body_id, final_body_id], current_stmt)
         return (exit_stmts, boundary)
 
     def analyze_method_decl_stmt(self, current_block, current_stmt, parent_stmts, global_special_stmts):
@@ -372,7 +375,8 @@ class ControlFlowAnalysis:
                 current_stmt.parameters,
                 current_stmt.init,
                 current_stmt.body,
-            ]
+            ],
+            current_stmt,
         )
         return ([current_stmt], boundary)
 
@@ -396,7 +400,8 @@ class ControlFlowAnalysis:
                 current_stmt.fields,
                 current_stmt.methods,
                 current_stmt.nested
-            ]
+            ],
+            current_stmt,
         )
         last_stmts = [current_stmt]
         static_init_id = current_stmt.static_init
@@ -446,7 +451,7 @@ class ControlFlowAnalysis:
     def analyze_yield_stmt(self, current_block, current_stmt, parent_stmts, global_special_stmts):
         self.link_parent_stmts_to_current_stmt(parent_stmts, current_stmt)
         self.link_parent_stmts_to_current_stmt([current_stmt], -1)
-        boundary = current_stmt._index
+        boundary = current_block.get_pos_by_stmt_id(current_stmt.stmt_id)
         return ([current_stmt], boundary)
 
     def link_parent_stmts_to_current_stmt(self, parent_stmts: list, current_stmt):

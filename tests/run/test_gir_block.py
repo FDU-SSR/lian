@@ -194,6 +194,86 @@ class TestGIRBlock(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.GIRBlock(ir)
 
+    def test_cfg_yield_uses_block_local_index_even_after_prior_functions(self):
+        import pandas as pd
+        from lian.main import Lian
+        from lian.basics.control_flow import ControlFlowAnalysis
+
+        code = (
+            "def helper(x):\n"
+            "    y = x + 1\n"
+            "    z = y * 2\n"
+            "    return z\n"
+            "\n"
+            "def gen(a, b, c):\n"
+            "    yield 1, 4\n"
+            "    yield a, helper(c)\n"
+            "    yield a + b\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            src_path = os.path.join(td, "sample.py")
+            with open(src_path, "w", encoding="utf-8") as f:
+                f.write(code)
+            argv = ["", "semantic", "-f", "-q", "-l", "python", "--nomock", "-w", td, src_path]
+            with patch("sys.argv", argv):
+                Lian().run()
+            ws = os.path.join(td, "lian_workspace")
+            gir_df = pd.read_feather(os.path.join(ws, "frontend", "gir.bundle0"))
+            cfg_df = pd.read_feather(os.path.join(ws, "semantic_p1", "cfg.bundle0"))
+
+            gen_row = gir_df[(gir_df["operation"] == "method_decl") & (gir_df["name"] == "gen")].iloc[0]
+            gen_cfg = cfg_df[cfg_df["method_id"] == int(gen_row["stmt_id"])]
+            edges = set(zip(gen_cfg["src_stmt_id"].tolist(), gen_cfg["dst_stmt_id"].tolist(), gen_cfg["control_flow_type"].tolist()))
+            nodes = {u for u, _, _ in edges} | {v for _, v, _ in edges}
+
+            body_id = int(gen_row["body"])
+            body_stmts = gir_df[gir_df["parent_stmt_id"] == body_id]
+            yield_ids = body_stmts[body_stmts["operation"] == "yield_stmt"]["stmt_id"].astype(int).tolist()
+            call_ids = body_stmts[body_stmts["operation"] == "call_stmt"]["stmt_id"].astype(int).tolist()
+            add_ids = body_stmts[body_stmts["operation"] == "assign_stmt"]["stmt_id"].astype(int).tolist()
+
+            self.assertEqual(len(yield_ids), 3)
+            self.assertEqual(len(call_ids), 1)
+            self.assertEqual(len(add_ids), 1)
+            for sid in yield_ids + call_ids + add_ids:
+                self.assertIn(sid, nodes, f"stmt {sid} dropped from generator CFG: {edges}")
+            for yid in yield_ids:
+                self.assertIn((yid, -1, 0), edges, f"yield {yid} missing exit edge")
+
+    def test_cfg_empty_compound_decl_does_not_truncate_enclosing_block(self):
+        from lian.basics.control_flow import ControlFlowAnalysis
+
+        @dataclass
+        class DeclStmt:
+            stmt_id: int
+            operation: str
+            parameters: object = None
+            init: object = None
+            body: object = None
+            static_init: object = None
+            fields: object = None
+            methods: object = None
+            nested: object = None
+
+        class StubLoader:
+            def __init__(self):
+                self.saved = None
+
+            def get_method_cfg(self, method_id):
+                return None
+
+            def save_method_cfg(self, method_id, graph):
+                self.saved = graph
+
+        body = self.GIRBlock([
+            DeclStmt(10, "method_decl"),
+            DeclStmt(11, "assign_stmt"),
+        ])
+        loader = StubLoader()
+        cfg = ControlFlowAnalysis(loader, 1, self.GIRBlock([]), body).analyze()
+        self.assertTrue(cfg.has_edge(10, 11), f"expected edge 10->11, got {list(cfg.edges())}")
+        self.assertTrue(cfg.has_edge(11, -1), f"expected edge 11->-1, got {list(cfg.edges())}")
+
 
 if __name__ == "__main__":
     unittest.main()
