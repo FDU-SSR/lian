@@ -34,7 +34,7 @@ def build(args, target: str, outdir: Path) -> None:
         for name in ("lib", "default_settings"):
             (checkout / name).rename(checkout / "src" / "lian" / name)
         shutil.copytree(RUNTIME / "overlay", checkout, dirs_exist_ok=True)
-        shutil.copyfile(INTEGRATION / "README.md", checkout / "README.md")
+        shutil.copyfile(ROOT / "skill安装指南.md", checkout / "README.md")
         if target == "windows_x86_64":
             command = [sys.executable, "scripts/build_parsers.py", "--platform", target]
             if args.grammar_cache:

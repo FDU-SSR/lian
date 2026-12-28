@@ -1,6 +1,6 @@
 # 莲花 Lian Skill
 
-[Lian Skill](../../skills/lian/SKILL.md) 让你用自然语言分析 Python 代码。Agent 调用莲花检查数据流和调用关系，并在回答中引用源码文件和行号。
+[Lian Skill](skills/lian/SKILL.md) 让你用自然语言分析 Python 代码。Agent 调用莲花检查数据流和调用关系，并在回答中引用源码文件和行号。
 
 ## 用途
 
@@ -61,4 +61,4 @@ bash /实际路径/lian-skill-install.sh
 
 当终端显示 `[ok] mcp_registration` 和 `Lian installer: ok`，继续按第 3、4 步提问和验收。从仓库自行构建该安装包时，在第 2 步构建 wheel 之后执行 `python3 scripts/build-installer.py "$wheel"`，产物位于 `dist/lian-skill-install.sh`。
 
-分开安装引擎和注册 Skill、Windows 原生安装以及排障命令见 [安装参考](../../skills/lian/references/installation.md)。
+分开安装引擎和注册 Skill、Windows 原生安装以及排障命令见 [安装参考](skills/lian/references/installation.md)。
