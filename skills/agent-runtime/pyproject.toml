@@ -1,0 +1,67 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lian-analyzer"
+dynamic = ["version"]
+description = "Lian: multi-language program analysis engine for humans and AI agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE.txt"]
+authors = [{ name = "Guangliang Yang", email = "yanggl@fudan.edu.cn" }]
+keywords = ["program analysis", "static analysis", "taint analysis", "call graph", "security"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = [
+    "tree-sitter==0.25.2",
+    "pandas",
+    "pyarrow",
+    "networkx",
+    "numpy",
+    "PyYAML",
+]
+
+[project.optional-dependencies]
+ui = ["streamlit", "matplotlib"]
+mcp = ["mcp>=2"]
+dev = ["line_profiler"]
+
+[project.scripts]
+lian = "lian_skill_runtime.entry:main"
+
+[project.urls]
+Repository = "https://gitee.com/fdu-ssr/lian"
+Documentation = "https://yian-lang.net/lian/en"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
+include = ["lian_skill_runtime", "lian_skill_runtime.*"]
+
+[tool.setuptools.package-data]
+lian_skill_runtime = [
+    "capabilities.json",
+    "schemas/*.json",
+    "engine/**/*",
+]
+
+[tool.setuptools.dynamic]
+version = { attr = "lian_skill_runtime.__version__" }

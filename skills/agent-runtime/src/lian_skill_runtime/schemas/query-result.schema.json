@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lian.local/schemas/query-result.schema.json",
+  "title": "lian query --json and lian status --json",
+  "description": "Query payloads extend this envelope. trace-value sets top-level status to observed, no_path_observed or insufficient_evidence and also carries source, use, paths, paths_omitted and reaching_definitions. status sets top-level status to valid, stale, running, not_analyzed or incompatible and carries source_snapshot_valid, last_success, options and engine_version.",
+  "type": "object",
+  "required": ["schema_version", "command", "status", "version"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command": {"type": "string"},
+    "status": {"type": "string"},
+    "version": {"type": "string"},
+    "run_id": {"type": "string"},
+    "project": {"type": "string"},
+    "language": {"type": "string"},
+    "source_snapshot_valid": {"type": "boolean"},
+    "source": {"type": "object"},
+    "use": {"type": "object"},
+    "paths": {"type": "array"},
+    "paths_omitted": {"type": "integer"},
+    "reaching_definitions": {"type": "array"}
+  }
+}

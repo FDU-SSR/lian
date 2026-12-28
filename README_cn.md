@@ -109,6 +109,14 @@ $ ./scripts/lian.sh --enable-context-budget -l <language> <path_to_code>
 
 该预算**默认关闭**。当大型代码库的分析过慢或内存占用过高时再开启 `--enable-context-budget`，并通过调整 `src/lian/config/config.py` 中的阈值来权衡精度与性能。
 
+## 安装 Lian Agent Skill
+
+在 WSL 2 Ubuntu x86_64 或 Linux x86_64 中进入仓库根目录，然后运行以下命令。
+
+```bash
+bash scripts/install-skill.sh
+```
+
 ## 文档与支持
 
 更多技术细节，请参考[中文文档](https://yian-lang.net/lian/cn/)。我们也提供了[程序分析讲义](https://yian-lang.net/lian/cn/02.background/2-1.basics/)（共四章，包括基础、数据流、指针分析、污点分析），供参考。

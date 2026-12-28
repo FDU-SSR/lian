@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lian.local/schemas/analyze.schema.json",
+  "title": "lian analyze --json",
+  "type": "object",
+  "required": ["schema_version", "command", "status", "version"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command": {"const": "analyze"},
+    "status": {"enum": ["analyzed", "reused", "running", "ambiguous_languages", "no_source_files", "error"]},
+    "version": {"type": "string"},
+    "analyzed": {"type": "string"},
+    "language": {"type": "string"},
+    "run_id": {"type": "string"},
+    "files": {"type": "integer"},
+    "taint_flows": {"type": "integer"},
+    "seconds": {"type": "number"},
+    "saved_runs": {"type": "integer"},
+    "pid": {"type": "integer"},
+    "log": {"type": "string"},
+    "candidates": {"type": "object", "additionalProperties": {"type": "integer"}},
+    "workspace": {"type": "string"}
+  }
+}

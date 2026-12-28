@@ -1,0 +1,209 @@
+"""Public Python API for the agent-facing Lian commands.
+
+Each function returns the same ``dict`` that the corresponding CLI command prints
+with ``--json`` (same keys, same ``status`` values, same error envelope). Errors are
+returned as an error envelope with ``status``/``error``/``exit_code``/``fix`` rather
+than raised, mirroring a failed CLI call.
+
+Example::
+
+    from lian_skill_runtime.api import analyze, status, query
+
+    result = analyze("project/", force=True)
+    print(result["run_id"], result["status"])
+    print(status("project/")["status"])
+    methods = query("methods", project="project/", file="app.py")
+    trace = query(
+        "trace-value",
+        path=result["analyzed"],
+        source_file="app.py", source_line=10, source_symbol="user_input",
+        use_file="db.py", use_line=4, use_symbol="value",
+    )
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from lian_skill_runtime import __version__
+from lian_skill_runtime import capabilities as _capabilities
+from lian_skill_runtime.agent import cli as _cli
+from lian_skill_runtime.agent.errors import EXIT_USAGE, LianError
+from lian_skill_runtime.agent.queries import QueryService
+from lian_skill_runtime.agent.workspace import Workspace, normalize_options
+
+__all__ = ["analyze", "status", "query", "capabilities", "__version__"]
+
+
+def _error(command: str, error: LianError) -> dict:
+    payload = {**error.details, "status": error.status, "error": error.message,
+               "message": error.message, "exit_code": error.code}
+    if error.fix:
+        payload["fix"] = error.fix
+    return _cli.envelope(command, payload)
+
+
+def capabilities() -> dict:
+    """Return the same payload as ``lian capabilities --json``."""
+    return _cli.envelope("capabilities", {"capabilities": _capabilities.current_capabilities()})
+
+
+def analyze(path: str, language: str | None = None, *, workspace: str | os.PathLike | None = None,
+            force: bool = False, timeout: int = 600, async_mode: bool = False,
+            include: list[str] | None = None, respect_gitignore: bool = True,
+            additional_settings: str = "", default_settings: str = "",
+            enable_p2: bool = False, enable_context_budget: bool = False,
+            cores: int = 1) -> dict[str, Any]:
+    """Analyze a file or project. Mirrors ``lian analyze <path> --json``."""
+    command = "analyze"
+    try:
+        ws = Workspace(workspace)
+        include = list(include or [])
+        full = os.path.abspath(os.path.expanduser(str(path)))
+        if not os.path.exists(full):
+            raise LianError(f"{full} does not exist", code=EXIT_USAGE)
+        chosen = _cli.choose_language(full, language, include, respect_gitignore)
+        if not _cli.parser_for(chosen).is_file():
+            raise LianError(f"Lian has no compiled {chosen} parser on this computer.",
+                            code=3,
+                            fix="Install a wheel/checkout that ships the parser for this platform and language.")
+        settings: dict[str, str] = {}
+        for name, value in (("additional_settings", additional_settings),
+                            ("default_settings", default_settings)):
+            if value:
+                resolved = Path(value).expanduser().resolve()
+                if not resolved.is_dir():
+                    raise LianError(f"{name} directory does not exist: {value}", code=EXIT_USAGE)
+                settings[name] = str(resolved)
+            else:
+                settings[name] = ""
+        options = normalize_options({
+            **settings, "enable_p2": enable_p2,
+            "enable_context_budget": enable_context_budget, "cores": cores,
+        })
+        with ws.lock():
+            if async_mode:
+                result = ws.analyze_async(full, chosen, options, timeout=timeout,
+                                          include=include, respect_gitignore=respect_gitignore)
+            else:
+                result = ws.analyze(full, chosen, options, force=force, timeout=timeout,
+                                    include=include, respect_gitignore=respect_gitignore)
+        return _cli.envelope("analyze", {**result, "workspace": str(ws.dir)})
+    except LianError as error:
+        return _error(command, error)
+
+
+def status(project: str, language: str | None = None, *, workspace: str | os.PathLike | None = None,
+           wait: bool = False, timeout: int = 600) -> dict[str, Any]:
+    """Check whether a project's saved analysis is reusable. Mirrors ``lian status --json``."""
+    command = "status"
+    try:
+        ws = Workspace(workspace)
+        if wait:
+            result = ws.status(project, language, wait=True, timeout=timeout)
+        else:
+            with ws.lock():
+                result = ws.status(project, language, wait=False, timeout=timeout)
+        return _cli.envelope("status", {**result, "workspace": str(ws.dir)})
+    except LianError as error:
+        return _error(command, error)
+
+
+def _require(kwargs: dict, name: str):
+    if name not in kwargs or kwargs[name] is None:
+        raise LianError(f"missing required argument '{name}'", code=EXIT_USAGE)
+    return kwargs[name]
+
+
+def query(what: str, *, workspace: str | os.PathLike | None = None,
+          run_id: str | None = None, project: str | None = None,
+          language: str | None = None, **params) -> dict[str, Any]:
+    """Run a semantic query. Mirrors ``lian query <what> ... --json``.
+
+    ``what`` is one of: methods, find-method, method-source, callers, callees,
+    call-path, trace-value, flows-from, flows-to, taint-flows, annotate.
+    Pass ``project`` or ``run_id`` to select a saved run; otherwise the current run is used.
+    """
+    kind = str(what).replace("_", "-")
+    command = f"query {kind}"
+    try:
+        ws = Workspace(workspace)
+        run = ws.select_run(run_id, project, language) if (run_id or project) else None
+        service = QueryService(ws, run)
+        with ws.lock():
+            if kind == "methods":
+                result = service.list_methods(params.get("file", ""), params.get("name_contains", ""),
+                                              int(params.get("offset", 0)), int(params.get("limit", 100)))
+                meta = service.active_run()
+                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                               "language": meta.get("language"), **result})
+            if kind == "find-method":
+                result = service.find_method(str(_require(params, "name")))
+                meta = service.active_run()
+                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                               "language": meta.get("language"), **result})
+            if kind == "method-source":
+                result = service.get_method_source(str(_require(params, "function")), params.get("file", ""))
+                meta = service.active_run()
+                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                               "language": meta.get("language"), **result})
+            if kind == "callers":
+                result = service.find_callers(str(_require(params, "method_name")))
+                meta = service.active_run()
+                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                               "language": meta.get("language"), **result})
+            if kind == "callees":
+                result = service.find_callees(str(_require(params, "method_name")), params.get("file", ""))
+                meta = service.active_run()
+                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                               "language": meta.get("language"), **result})
+            if kind == "call-path":
+                result = service.call_path(str(_require(params, "from_function")),
+                                           str(_require(params, "to_function")),
+                                           params.get("from_file", ""), params.get("to_file", ""))
+                meta = service.active_run()
+                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                               "language": meta.get("language"), **result})
+            if kind == "trace-value":
+                result = service.trace_value(
+                    str(_require(params, "path")), str(_require(params, "source_file")),
+                    int(_require(params, "source_line")), str(_require(params, "source_symbol")),
+                    str(_require(params, "use_file")), int(_require(params, "use_line")),
+                    str(_require(params, "use_symbol")))
+                return _cli.envelope(command, result)
+            if kind == "flows-from":
+                result = service.flows_from(
+                    str(_require(params, "path")), str(_require(params, "source_file")),
+                    int(_require(params, "source_line")), str(_require(params, "source_symbol")))
+                return _cli.envelope(command, result)
+            if kind == "flows-to":
+                result = service.flows_to(
+                    str(_require(params, "path")), str(_require(params, "use_file")),
+                    int(_require(params, "use_line")), str(_require(params, "use_symbol")))
+                return _cli.envelope(command, result)
+            if kind == "taint-flows":
+                result = service.list_taint_flows(params.get("file", ""))
+                meta = service.active_run()
+                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                               "language": meta.get("language"), **result})
+            if kind == "annotate":
+                meta = service.active_run()
+                annotate_kind = params.get("kind", "flows")
+                if annotate_kind == "flows":
+                    text = service.annotate_flows(int(params.get("flow", 0)), params.get("file", ""),
+                                                  int(params.get("context", 1)))
+                elif annotate_kind == "calls":
+                    method_name = _require(params, "method_name")
+                    text = service.annotate_calls(str(method_name), params.get("file", ""),
+                                                  int(params.get("context", 1)))
+                elif annotate_kind == "all":
+                    text = service.annotate_all(params.get("file", ""))
+                else:
+                    raise LianError(f"unknown annotate kind: {annotate_kind}", code=EXIT_USAGE)
+                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                               "language": meta.get("language"), "kind": annotate_kind,
+                                               "text": text})
+            raise LianError(f"unknown query command: {kind}", code=EXIT_USAGE)
+    except LianError as error:
+        return _error(command, error)

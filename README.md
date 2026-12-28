@@ -116,6 +116,14 @@ Budget-blocked call sites are not expanded inline; instead, the analysis falls b
 
 The context budget is **off by default**. Enable `--enable-context-budget` when analyzing large code bases becomes too slow or consumes too much memory, and tune the constants in `src/lian/config/config.py` to balance precision and performance.
 
+## Install Lian Agent Skill
+
+Run the installation command from the repository root in WSL 2 Ubuntu x86_64 or Linux x86_64.
+
+```bash
+bash scripts/install-skill.sh
+```
+
 ## Documentation and Support
 
 For more technical details, please refer to [Documentation](https://yian-lang.net/lian/en). Also, we provide [Lecture Notes on Program Analysis](https://yian-lang.net/lian/en/02.background/2-1.basics/) (covering fundamentals, dataflow analysis, pointer analysis, and taint analysis), as a reference.

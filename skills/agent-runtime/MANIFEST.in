@@ -1,0 +1,4 @@
+include LICENSE.txt README.md
+recursive-include src/lian_skill_runtime/engine *
+recursive-include src/lian_skill_runtime/schemas *.json
+global-exclude __pycache__ *.py[cod]
