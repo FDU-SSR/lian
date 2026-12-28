@@ -14,6 +14,8 @@ _HEX_STRING_RE = re.compile(r'^(\\x([0-9a-fA-F]{2}))+$')
 class Parser:
     COMMENT_NODE_TYPES = frozenset({"comment", "line_comment", "block_comment"})
     IDENTIFIER_NODE_TYPES = frozenset({"identifier"})
+    UPDATE_FIELD_NODE_TYPES = frozenset()
+    UPDATE_ARRAY_NODE_TYPES = frozenset()
     PURE_LITERAL_INITIALIZER_NODE_TYPES = frozenset({
         "number_literal",
         "char_literal",
@@ -692,3 +694,92 @@ class Parser:
                 continue
             return False
         return True
+
+    def string_literal(self, node: Node, statements: list, replacement):
+        replacement = []
+        for child in node.named_children:
+            self.parse(child, statements, replacement)
+
+        ret = self.read_node_text(node)
+        if replacement:
+            for expr, value in replacement:
+                if not expr:
+                    continue
+                expr_text = expr if isinstance(expr, str) else self.read_node_text(expr)
+                ret = ret.replace(expr_text, "" if value is None else str(value))
+
+        ret = self.handle_hex_string(ret)
+        return self.escape_string(ret)
+
+    def field_read_expression(self, node: Node, statements: list):
+        tmp_var = self.tmp_variable()
+        shadow_object, shadow_field = self.parse_field(node, statements)
+        self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": shadow_field}})
+        return tmp_var
+
+    def array_read_expression(self, node: Node, statements: list):
+        tmp_var = self.tmp_variable()
+        shadow_array, shadow_index = self.parse_array(node, statements)
+        self.append_stmts(statements, node, {"array_read": {"target": tmp_var, "array": shadow_array, "index": shadow_index}})
+        return tmp_var
+
+    def _parse_update_field(self, node: Node, statements: list):
+        return self.parse_field(node, statements)
+
+    def _parse_update_array(self, node: Node, statements: list):
+        return self.parse_array(node, statements)
+
+    def update_expression(self, node: Node, statements: list):
+        shadow_node = self.read_node_text(node)
+        if not shadow_node:
+            return ""
+
+        operator = "+" if ("+" == shadow_node[0] or "+" == shadow_node[-1]) else "-"
+        is_after = shadow_node[-1] == operator
+
+        expression = self.find_child_by_field(node, "argument") or self.first_named_child(node)
+        if expression is None:
+            return ""
+
+        tmp_var = self.tmp_variable()
+        if expression.type in self.UPDATE_FIELD_NODE_TYPES:
+            shadow_object, field = self._parse_update_field(expression, statements)
+            self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": field}})
+            tmp_var2 = self.tmp_variable()
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operator": operator, "operand": tmp_var, "operand2": "1"}})
+            self.append_stmts(statements, node, {"field_write": {"receiver_object": shadow_object, "field": field, "source": tmp_var2}})
+            return tmp_var if is_after else tmp_var2
+
+        if expression.type in self.UPDATE_ARRAY_NODE_TYPES:
+            shadow_array, shadow_index = self._parse_update_array(expression, statements)
+            self.append_stmts(statements, node, {"array_read": {"target": tmp_var, "array": shadow_array, "index": shadow_index}})
+            tmp_var2 = self.tmp_variable()
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operator": operator, "operand": tmp_var, "operand2": "1"}})
+            self.append_stmts(statements, node, {"array_write": {"array": shadow_array, "index": shadow_index, "source": tmp_var2}})
+            return tmp_var if is_after else tmp_var2
+
+        shadow_expression = self.parse(expression, statements)
+        if is_after:
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_expression}})
+            self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_expression, "operator": operator, "operand": shadow_expression, "operand2": "1"}})
+            return tmp_var
+
+        self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_expression, "operator": operator, "operand": shadow_expression, "operand2": "1"}})
+        self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_expression}})
+        return tmp_var
+
+    def goto_statement(self, node: Node, statements: list):
+        label = self.find_child_by_field(node, "label") or self.first_named_child(node)
+        if label is not None:
+            self.append_stmts(statements, node, {"goto_stmt": {"name": self.read_node_text(label)}})
+
+    def yield_statement(self, node: Node, statements: list):
+        expr = next(
+            (c for c in node.named_children if not self.is_comment(c) and c.type != "yield"),
+            None,
+        )
+        shadow_expr = self.parse(expr, statements) if expr is not None else ""
+        self.append_stmts(statements, node, {"yield_stmt": {"name": shadow_expr}})
+        return shadow_expr
+
+    yield_expression = yield_statement

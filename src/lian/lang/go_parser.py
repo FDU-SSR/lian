@@ -27,7 +27,7 @@ class Parser(common_parser.Parser):
             "imaginary_literal"                 : self.regular_number_literal,
             "rune_literal"                      : self.regular_literal,
             "raw_string_literal"                : self.raw_string_literal,
-            "interpreted_string_literal"        : self.interpreted_string_literal,
+            "interpreted_string_literal"        : self.string_literal,
 
             "func_literal"                      : self.func_literal,
         }
@@ -109,21 +109,6 @@ class Parser(common_parser.Parser):
         if not handler:
             return self.read_node_text(node)
         return handler(node, statements)
-
-    def interpreted_string_literal(self, node, statements, replacement):
-        replacement = []
-        for child in node.named_children:
-            self.parse(child, statements, replacement)
-
-        ret = self.read_node_text(node)
-        if replacement:
-            for r in replacement:
-                (expr, value) = r
-                ret = ret.replace(self.read_node_text(expr), value)
-
-        ret = self.handle_hex_string(ret)
-
-        return self.escape_string(ret)
 
     def raw_string_literal(self, node, statements, replacement):
         return self.read_node_text(node)
@@ -1191,11 +1176,6 @@ class Parser(common_parser.Parser):
         initializer = self.find_child_by_field(node, "initializer")
         self.parse(initializer, statements)
         super().if_statement(node, statements)
-
-    def goto_statement(self, node, statements):
-        name = next((c for c in node.named_children if not self.is_comment(c)), None)
-        if name is not None:
-            self.append_stmts(statements, node, {"goto_stmt": {"name": self.read_node_text(name)}})
 
     def async_call_statement(self, node, statements, attr):
         func = next((c for c in node.named_children if not self.is_comment(c)), None)

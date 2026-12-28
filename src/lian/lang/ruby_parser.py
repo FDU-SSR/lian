@@ -679,15 +679,6 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {"return_stmt": {"name": shadow_name}})
         return shadow_name
 
-    def yield_statement(self, node, statements):
-        shadow_name = ""
-        name = next((c for c in node.named_children if not self.is_comment(c)), None)
-        if name is not None:
-            shadow_name = self.parse(name, statements)
-
-        self.append_stmts(statements, node, {"yield_stmt": {"name": shadow_name}})
-        return shadow_name
-
     def undef_statement(self, node, statements):
         for child in node.named_children:
             if not self.is_comment(child):

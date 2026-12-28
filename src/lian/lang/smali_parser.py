@@ -6,6 +6,8 @@ import re
 _TYPE_LIST = ['variable', 'parameter', 'number', 'string', 'float', 'character', 'identifier', 'list', 'body', 'class_identifier']
 
 class Parser(common_parser.Parser):
+    IDENTIFIER_NODE_TYPES = frozenset({"identifier", "variable", "parameter"})
+
     def init(self):
         self._reset_method_state()
 
@@ -20,10 +22,6 @@ class Parser(common_parser.Parser):
         self.tmp_return = None
         #pass
 
-    def is_identifier(self, node):
-        return node.type == "identifier" or node.type == "variable" or node.type == "parameter"
-        # pass
-
     def obtain_literal_handler(self, node):
         LITERAL_MAP = {
             "number":self.regular_number_literal,
@@ -36,21 +34,6 @@ class Parser(common_parser.Parser):
             "null":self.regular_literal
         }
         return LITERAL_MAP.get(node.type, None)
-
-    def string_literal(self, node, statements, replacement):
-        replacement = []
-        for child in node.named_children:
-            self.parse(child, statements, replacement)
-
-        ret = self.read_node_text(node)
-        if replacement:
-            for r in replacement:
-                (expr, value) = r
-                ret = ret.replace(self.read_node_text(expr), value)
-
-        ret = self.handle_hex_string(ret)
-
-        return self.escape_string(ret)
 
     def character_literal(self, node, statements, replacement):
         value = self.read_node_text(node)

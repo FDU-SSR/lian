@@ -77,7 +77,7 @@ class Parser(common_parser.Parser):
             "ref_expression"            : self.ref_expression,
             "conditional_expression"    : self.ternary_expression,
             "range_expression"          : self.range_expression,
-            "element_access_expression" : self.element_access_expression,
+            "element_access_expression" : self.array_read_expression,
             "is_pattern_expression"     : self.is_pattern_expression,
             "array_creation_expression" : self.new_array,
             "initializer_expression"    : self.initializer_expression,
@@ -570,11 +570,6 @@ class Parser(common_parser.Parser):
         for stmt in named[1:]:
             self.parse(stmt, statements)
 
-        if node.named_child_count > 1:
-            # 递归处理后续的statement部分
-            stmt = node.named_children[1]
-            self.parse(stmt, statements)
-
     def while_statement(self, node, statements):
         condition = self.find_child_by_field(node, "condition")
         body = self.find_child_by_field(node, "body")
@@ -664,14 +659,6 @@ class Parser(common_parser.Parser):
                 shadow_name += str(shadow_ret)
 
         self.append_stmts(statements, node, {"goto_stmt": {"name": shadow_name}})
-
-    def yield_statement(self, node, statements):
-        shadow_expr = ""
-        expr = next((c for c in node.named_children if not self.is_comment(c)), None)
-        if expr is not None:
-            shadow_expr = self.parse(expr, statements)
-
-        self.append_stmts(statements, node, {"yield_stmt": {"name": shadow_expr}})
 
     def using_statement(self, node, statements):
         using_body = self.find_child_by_field(node, "body")
@@ -830,20 +817,6 @@ class Parser(common_parser.Parser):
     def base_literal(self, node, statements, replacement):
         return "@base"
 
-    def string_literal(self, node, statements, replacement):
-        replacement = []
-        for child in node.named_children:
-            self.parse(child, statements, replacement)
-
-        ret = self.read_node_text(node)
-        if replacement:
-            for expr, value in replacement:
-                if expr:
-                    ret = ret.replace(expr, "" if value is None else str(value))
-
-        ret = self.handle_hex_string(ret)
-        return self.escape_string(ret)
-
     def interpolation(self, node, statements, replacement):
         expr = next((c for c in node.named_children if c.type != "interpolation_brace" and not self.is_comment(c)), None)
         if expr is None:
@@ -969,12 +942,6 @@ class Parser(common_parser.Parser):
         tmp_var = self.tmp_variable()
         self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "as", "operand": shadow_left, "operand2": shadow_right}})
 
-        return tmp_var
-
-    def element_access_expression(self, node, statements):
-        tmp_var = self.tmp_variable()
-        shadow_array, shadow_index = self.parse_array(node, statements)
-        self.append_stmts(statements, node, {"array_read": {"target": tmp_var, "array": shadow_array, "index": shadow_index}})
         return tmp_var
 
     def parse_array(self, node, statements):

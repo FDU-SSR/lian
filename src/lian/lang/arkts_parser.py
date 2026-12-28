@@ -1,94 +1,14 @@
 #!/usr/bin/env python3
 
 from tree_sitter import Node
-from lian.lang import common_parser
+from lian.lang import common_parser, typescript_parser
 
-class Parser(common_parser.Parser):
+class Parser(typescript_parser.Parser):
+    IDENTIFIER_NODE_TYPES = common_parser.Parser.IDENTIFIER_NODE_TYPES
+
     def init(self):
-        self._literal_map = {
-            "null": self.regular_literal,
-            "true": self.regular_literal,
-            "false": self.regular_literal,
-            "identifier": self.regular_literal,
-            "number": self.regular_number_literal,
-            "string": self.string_literal,
-            "template_string": self.string_literal,
-            "template_substitution": self.string_substitution,
-            "this": self.this_literal,
-            "super": self.super_literal,
-            "private_property_identifier": self.regular_literal,
-            "property_identifier": self.regular_literal
-        }
-        self._declaration_map = {
-            "function_declaration": self.method_declaration,
-            "class_declaration": self.class_declaration,
-            "interface_declaration": self.interface_declaration,
-            "enum_declaration": self.enum_declaration,
-            "type_alias_declaration": self.type_alias_declaration,
-            "method_declaration": self.method_declaration,
-            "abstract_class_declaration": self.class_declaration,
-            "generator_function_declaration": self.method_declaration,
-            "module": self.module_declaration,
-            "import_alias": self.import_declaration,
-            "method_definition": self.method_declaration,
-            "abstract_method_signature": self.method_declaration,
-            "method_signature": self.method_declaration,
-            "public_field_definition": self.public_field_definition,
-            "function_signature": self.method_declaration,
-            "variable_declaration":self.variable_declaration,
-            "lexical_declaration":self.variable_declaration,
-        }
-        self._expression_map = {
-            "assignment_expression": self.assignment_expression,
-            "assignment_pattern": self.assignment_expression,
-            "pattern": self.pattern,
-            "rest_pattern": self.pattern,
-            "binary_expression": self.binary_expression,
-            "subscript_expression": self.parse_subscript,
-            "call_expression": self.call_expression,
-            "unary_expression": self.unary_expression,
-            "member_expression": self.member_expression,
-            "ternary_expression": self.ternary_expression,
-            "new_expression": self.new_expression,
-            "yield_expression": self.yield_expression,
-            "augmented_assignment_expression": self.augmented_assignment_expression,
-            "non_null_expression": self.non_null_expression,
-            "array": self.array,
-            "parenthesized_expression": self.parenthesized_expression,
-            "await_expression": self.await_expression,
-            "as_expression": self.as_expression,
-            "satisfies_expression": self.satisfies_expression,
-            "type_assertion": self.type_assertion,
-            "update_expression": self.update_expression,
-            "object_assignment_pattern": self.assignment_expression,
-            "pair_pattern": self.parse_pair_pattern,
-            "object_pattern": self.parse_object,
-            "object": self.parse_object,
-            "pair": self.parse_pair_pattern,
-            "spread_element": self.pattern,
-            "arrow_function": self.arrow_function,
-            "function_expression": self.method_declaration,
-        }
-        self._statement_map = {
-            "statement_block": self.statement_block,
-            "for_statement": self.for_statement,
-            "for_in_statement": self.for_in_statement,
-            "if_statement": self.if_statement,
-            "while_statement": self.while_statement,
-            "do_statement": self.do_statement,
-            "switch_statement": self.switch_statement,
-            "break_statement": self.break_statement,
-            "continue_statement": self.continue_statement,
-            "return_statement": self.return_statement,
-            "throw_statement": self.throw_statement,
-            "try_statement": self.try_statement,
-            "export_statement": self.export_statement,
-            "import_statement": self.import_statement,
-            "labeled_statement": self.labeled_statement,
-            "expression_statement": self.expression_statement,
-            "with_statement": self.with_statement,
-            "empty_statement": self.empty_statement,
-        }
+        super().init()
+        self._literal_map.pop("shorthand_property_identifier", None)
 
     def string_literal(self, node: Node, statements: list, replacement: list):
         replacement = []
@@ -111,20 +31,6 @@ class Parser(common_parser.Parser):
         shadow_expr = self.parse(expr, statements)
         replacement.append((node, shadow_expr))
         return shadow_expr
-
-    def parse_subscript(self,node,statements,flag = 0):
-        if flag == 1: # for write
-            obj = self.parse(self.find_child_by_field(node, "object"), statements)
-            optional_chain = self.find_child_by_field(node, "optional_chain")
-            index = self.parse(self.find_child_by_field(node, "index"), statements)
-            return obj,index
-        else:
-            obj = self.parse(self.find_child_by_field(node, "object"), statements)
-            optional_chain = self.find_child_by_field(node, "optional_chain")
-            index = self.parse(self.find_child_by_field(node, "index"), statements)
-            tmp_var = self.tmp_variable()
-            self.append_stmts(statements, node, {"array_read": {"target": tmp_var, "array": obj, "index": index}})
-            return tmp_var
 
     def non_null_expression(self, node: Node, statements: list):
         return self.parse(node.named_children[0], statements) if node.named_children else ""
@@ -228,71 +134,6 @@ class Parser(common_parser.Parser):
     def pattern(self, node: Node, statements: list):
         return self.parse(node.named_children[0], statements) if node.named_children else ""
 
-    def binary_expression(self, node: Node, statements: list):
-        operator = self.find_child_by_field(node, "operator")
-        shadow_operator = self.read_node_text(operator)
-        right = self.find_child_by_field(node, "right")
-        shadow_right = self.parse(right, statements)
-        left = self.find_child_by_field(node, "left")
-
-        if shadow_operator == "in" and left.type == "private_property_identifier":
-            shadow_left = self.parse_private_property_identifier(left, statements)
-        else:
-            shadow_left = self.parse(left, statements)
-
-        tmp_var = self.tmp_variable()
-        self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": shadow_operator, "operand": shadow_left,
-                                        "operand2": shadow_right}})
-        return tmp_var
-
-    def parse_private_property_identifier(self, node: Node, statements: list):
-            return self.read_node_text(node)
-
-    def call_expression(self, node: Node, statements: list):
-        name = self.find_child_by_field(node, "function")
-        is_object_call = name is not None and name.type == "member_expression"
-        if is_object_call:
-            shadow_object, shadow_field = self.member_expression(name, statements, flag=1)
-        else:
-            shadow_name = self.parse(name, statements)
-
-        type_arguments = self.find_child_by_field(node, "type_arguments")
-        type_text = self.read_node_text(type_arguments)[1:-1] if type_arguments else ""
-
-        args = self.find_child_by_field(node, "arguments")
-        args_list = []
-
-        if args is not None and args.named_child_count > 0:
-            for child in args.named_children:
-                if self.is_comment(child):
-                    continue
-
-                shadow_variable = self.parse(child, statements)
-                if shadow_variable:
-                    args_list.append(shadow_variable)
-
-        tmp_return = self.tmp_variable()
-        if is_object_call:
-            self.append_stmts(statements, node, {"object_call_stmt": {"target": tmp_return, "receiver": shadow_object, "name": shadow_field, "positional_args": args_list, "data_type": type_text}})
-        else:
-            self.append_stmts(statements, node, {"call_stmt": {"target": tmp_return, "name": shadow_name, "positional_args": args_list, "data_type": type_text}})
-
-        return tmp_return
-
-    def member_expression(self, node: Node, statements: list,flag = 0):
-        if flag == 1: # for write
-            obj = self.parse(self.find_child_by_field(node, "object"), statements)
-            optional_chain = self.find_child_by_field(node, "optional_chain")
-            property_ = self.parse(self.find_child_by_field(node, "property"), statements)
-            return obj,property_
-        else:
-            obj = self.parse(self.find_child_by_field(node, "object"), statements)
-            optional_chain = self.find_child_by_field(node, "optional_chain")
-            property_ = self.parse(self.find_child_by_field(node, "property"), statements)
-            tmp_var = self.tmp_variable()
-            self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": obj, "field": property_}})
-            return tmp_var
-
     def new_expression(self, node: Node, statements: list):
         gir_node = {}
         constructor = self.find_child_by_field(node, "constructor")
@@ -321,15 +162,6 @@ class Parser(common_parser.Parser):
             gir_node["target"] = tmp_var
             self.append_stmts(statements, node, {"new_object": gir_node})
             return tmp_var
-
-    def yield_expression(self, node: Node, statements: list):
-        shadow_expr = ""
-        if node.named_child_count > 0:
-            expr = node.named_children[0]
-            shadow_expr = self.parse(expr, statements)
-
-        self.append_stmts(statements, node, {"yield_stmt": {"name": shadow_expr}})
-        return shadow_expr
 
     def augmented_assignment_expression(self, node: Node, statements: list):
         left = self.find_child_by_field(node, "left")
@@ -432,13 +264,6 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {"type_assertion": {"data_type": [shadow_type], "target": shadow_expr}})
         return shadow_expr
 
-    def parse_type_arg(self, node):
-        # ???????
-        ret = []
-        for child in node.named_children:
-            ret.append(self.read_node_text(child))
-        return ret
-
     def type_assertion(self, node: Node, statements: list):
         typ_arg = node.named_children[0]
         shadow_typ_arg = self.parse_type_arg(typ_arg)
@@ -446,55 +271,6 @@ class Parser(common_parser.Parser):
         shadow_expr = self.parse(expr, statements)
         self.append_stmts(statements, node, {"type_assertion": {"data_type": shadow_typ_arg, "target": shadow_expr}})
         return shadow_expr
-
-    def update_expression(self, node: Node, statements: list):
-        shadow_node = self.read_node_text(node)
-
-        operator = "-"
-        if "+" == shadow_node[0] or "+" == shadow_node[-1]:
-            operator = "+"
-
-        is_after = False
-        if shadow_node[-1] == operator:
-            is_after = True
-
-        tmp_var = self.tmp_variable()
-
-        expression = node.named_children[0]
-        if expression.type == "member_expression":
-            shadow_object, field = self.member_expression(expression, statements, 1)
-
-            self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": field}})
-            tmp_var2 = self.tmp_variable()
-            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operator": operator, "operand": tmp_var, "operand2": "1"}})
-            self.append_stmts(statements, node, {"field_write": {"receiver_object": shadow_object, "field": field, "source": tmp_var2}})
-
-            if is_after:
-                return tmp_var
-            return tmp_var2
-
-        if expression.type == "subscript_expression":
-            shadow_array, shadow_index = self.parse_subscript(expression, statements, 1)
-
-            self.append_stmts(statements, node, {"array_read": {"target": tmp_var, "array": shadow_array, "index": shadow_index}})
-            tmp_var2 = self.tmp_variable()
-            self.append_stmts(statements, node,
-                {"assign_stmt": {"target": tmp_var2, "operator": operator, "operand": tmp_var, "operand2": "1"}})
-            self.append_stmts(statements, node, {"array_write": {"array": shadow_array, "index": shadow_index, "source": tmp_var2}})
-
-            if is_after:
-                return tmp_var
-            return tmp_var2
-
-        shadow_expression = self.parse(expression, statements)
-
-        self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_expression}})
-        self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_expression, "operator": operator,
-                                           "operand": shadow_expression, "operand2": "1"}})
-
-        if is_after:
-            return tmp_var
-        return shadow_expression
 
     def parse_pair_pattern(self, node: Node, statements: list):
         key = self.parse(node.named_children[0], statements)
@@ -577,9 +353,6 @@ class Parser(common_parser.Parser):
                 self.parse(stmt, new_body)
 
         self.append_stmts(statements, node, {"module_decl": {"name": name, "body": new_body}})
-
-    def import_declaration(self,node,statements):
-        pass
 
     def variable_declaration(self, node: Node, statements: list):
         attrs = []
@@ -777,45 +550,6 @@ class Parser(common_parser.Parser):
                     else:
                         gir_node["nested"].append(stmt)
 
-    def public_field_definition(self, node: Node, statements: list):
-
-        child = self.find_child_by_type(node,"accessibility_modifier")
-        attrs=[]
-        if child:
-            attrs.append(self.read_node_text(child))
-        child = self.find_child_by_type(node,"override_modifier")
-        if child:
-            attrs.append(self.read_node_text(child))
-
-        if 'static' in self.read_node_text(node).split():
-            attrs.append("static")
-
-        has_init = False
-
-        data_type = self.find_child_by_field(node, "type")
-        shadow_type=""
-        if data_type:
-            named_cld = data_type.named_children
-            if named_cld:
-                shadow_type = self.read_node_text(named_cld[0])
-
-        name = self.find_child_by_field(node, "name")
-        name = self.read_node_text(name)
-        value = self.find_child_by_field(node, "value")
-        if value:
-            has_init = True
-
-        if value and value.type == "subscript_expression":
-            tmp_var = self.parse_subscript(value,statements)
-
-            shadow_value = tmp_var
-        else:
-            shadow_value = self.parse(value, statements)
-
-        self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "data_type": shadow_type, "name": name}})
-        if has_init:
-            self.append_stmts(statements, node, {"assign_stmt": {"target": name, "operand": shadow_value}})
-
     def interface_declaration(self, node: Node, statements: list):
         gir_node = {}
 
@@ -850,53 +584,6 @@ class Parser(common_parser.Parser):
 
         self.append_stmts(statements, node, {f"{self.CLASS_TYPE_MAP[node.type]}_decl": gir_node})
         return gir_node.get("name", "")
-
-    def object_type(self, node, gir_node):
-        subtypes = ["method_signature", "construct_signature"]
-        for st in subtypes:
-            children = self.find_children_by_type(node, st)
-            if not children:
-                continue
-
-            for child in children:
-                self.method_declaration(child, gir_node["methods"])
-
-        children = self.find_children_by_type(node, "call_signature")
-        if children:
-            for child in children:
-                self.arrow_function(child, gir_node["methods"])
-
-        children = self.find_children_by_type(node, "property_signature")
-        if children:
-            for child in children:
-                self.public_field_definition(child, gir_node["fields"])
-
-        # children = self.find_children_by_type(node, "index_signature")
-
-        children = self.find_children_by_type(node, "export_statement")
-        if children:
-            for child in children:
-                self.export_statement(child, gir_node["nested"])
-
-    def enum_declaration(self, node: Node, statements: list):
-        gir_node = {}
-        gir_node["attrs"] = []
-        gir_node["init"] = []
-        gir_node["static_init"] = []
-        gir_node["fields"] = []
-        gir_node["methods"] = []
-        gir_node["enum_constants"] = []
-        gir_node["nested"] = []
-
-        child = self.find_child_by_field(node, "name")
-        gir_node["name"] = self.read_node_text(child)
-
-        gir_node["supers"] = []
-
-        child = self.find_child_by_field(node, "body")
-        self.enum_body(child, gir_node)
-
-        self.append_stmts(statements, node, {"enum_decl": gir_node})
 
     def enum_body(self, node, gir_node):
         children = node.named_children if node else []
@@ -934,9 +621,6 @@ class Parser(common_parser.Parser):
         shadow_type = self.read_node_text(typ)
 
         self.append_stmts(statements, node, {"type_alias_decl": {"name": name, "type_parameters": type_parameters, "data_type": shadow_type}})
-
-    def function_expression(self, node: Node, statements: list):
-        return self.method_declaration(node, statements)
 
     def arrow_function(self, node: Node, statements: list):
         tmp_func = self.tmp_method()
@@ -983,77 +667,7 @@ class Parser(common_parser.Parser):
 
         return tmp_func
 
-    def statement_block(self, node: Node, statements: list):
-        children = node.named_children
-        for child in children:
-            if self.is_comment(child):
-                continue
-            self.parse(child, statements)
-
-    def formal_parameter(self, node: Node, statements: list, init=None):
-        if init is None:
-            init = []
-        modifiers = []
-        child = self.find_child_by_type(node, "accessibility_modifier")
-        if child:
-            modifiers.append(self.read_node_text(child))
-
-        child = self.find_child_by_type(node, "override_modifier")
-        if child:
-            modifiers.append(self.read_node_text(child))
-
-        # child = self. find readonly
-
-        child = self.find_child_by_field(node, "pattern")
-        name = self.parse(child, statements)
-
-        child = self.find_child_by_field(node, "value")
-        if child:
-            value = self.parse(child, statements)
-            init.append({"assign_stmt": {"target": name, "operand": value}})
-
-        child = self.find_child_by_field(node, "type")
-        data_type = ""
-        if child:
-            named_cld = child.named_children
-            if named_cld:
-                data_type = self.read_node_text(named_cld[0])
-
-        self.append_stmts(statements, node, {"parameter_decl": {"attrs": modifiers, "data_type": data_type, "name": name}})
-
      # /* TODO prerequisites: lexical_declaration, variable_declaration not implemented
-    def for_statement(self, node: Node, statements: list):
-        init_children = self.find_children_by_field(node, "initializer")
-        step_children = self.find_children_by_field(node, "increment")
-
-        condition = self.find_child_by_field(node, "condition")
-
-        init_body = []
-        condition_init = []
-        step_body = []
-
-        shadow_condition = self.parse(condition, condition_init)
-        for child in init_children:
-            self.parse(child, init_body)
-
-        # Change from Java: may contain no step expressions. Leave step_body blank.
-        # if step_children and step_children.named_child_count > 0:
-        if step_children:
-            for child in step_children:
-                self.parse(child, step_body)
-
-        for_body = []
-
-        block = self.find_child_by_field(node, "body")
-        self.parse(block, for_body)
-
-        self.append_stmts(statements, node, {"for_stmt":
-                               {"init_body": init_body,
-                                "condition": shadow_condition,
-                                "condition_prebody": condition_init,
-                                "update_body": step_body,
-                                "body": for_body}})
-
     def for_in_statement(self, node: Node, statements: list):
         child = self.find_child_by_field(node, "kind")
         modifiers = self.read_node_text(child).split()
@@ -1095,22 +709,6 @@ class Parser(common_parser.Parser):
         for_body.append({"assign_stmt": {"target": condition, "operand": target, "operand2": length, "operator": '<'}})
 
         self.append_stmts(statements, node, {"while_stmt": {"attrs": modifiers, "condition": condition, "body": for_body}})
-
-    def do_statement(self, node: Node, statements: list):
-        condition = self.find_child_by_field(node, "condition")
-        body = self.find_child_by_field(node, "body")
-
-        new_condition_init = []
-
-        shadow_condition = self.parse(condition, new_condition_init)
-
-        new_while_body = []
-        self.parse(body, new_while_body)
-        # Difference: condition not judged at the beginning
-        # statements.extend(new_condition_init)
-        new_while_body.extend(new_condition_init)
-
-        self.append_stmts(statements, node, {"dowhile_stmt": {"condition": shadow_condition, "body": new_while_body}})
 
     def switch_statement(self, node: Node, statements: list):
         switch_block = self.find_child_by_field(node, "body")
@@ -1229,39 +827,6 @@ class Parser(common_parser.Parser):
 
         self.append_stmts(statements, node, {"export_stmt": export_stmt})
 
-    def export_clause(self, node: Node, statements: list, export_stmt):
-        export_stmt["name"] = []
-        export_stmt["alias"] = []
-
-        children = self.find_children_by_type(node, "export_specifier")
-        for child in children:
-            name = self.read_node_text(self.find_child_by_field(child, "name"))
-            export_stmt["name"].append(name)
-
-            als = self.find_child_by_field(child, "alias")
-            if als:
-                alias = self.read_node_text(als)
-                export_stmt["alias"].append(alias)
-
-    def import_statement(self, node: Node, statements: list):
-        child = self.find_child_by_type(node,"import_clause")
-        if child:
-            source = self.read_node_text(self.find_child_by_field(node, "source"))
-            self.import_clause(child, statements, source)
-            return
-
-        child = self.find_child_by_type(node,"import_require_clause")
-        if child:
-            require_clause = self.require_clause(child, statements)
-            self.append_stmts(statements, node, {"import_stmt": {"name": require_clause}})
-            return require_clause
-
-        child = self.find_child_by_field(node,"source")
-        if child:
-            source = self.read_node_text(child)
-            self.append_stmts(statements, node, {"import_stmt": {"name": source}})
-            return source
-
     def import_clause(self, node: Node, statements: list, source):
         for child in node.named_children:
             if self.is_comment(child):
@@ -1291,31 +856,6 @@ class Parser(common_parser.Parser):
                 import_specifiers.append(name)
 
         return import_specifiers
-
-    def require_clause(self, node: Node, statements: list):
-        child = self.find_child_by_type(node, "identifier")
-        name = self.read_node_text(child)
-
-        child = self.find_child_by_field(node, "source")
-        source = self.read_node_text(child)
-
-        self.append_stmts(statements, node, {"require_stmt": {"name": name, "source": source}})
-
-        return name
-
-    def with_statement(self, node: Node, statements: list):
-        gir_node = {}
-        gir_node["attrs"] = []
-        gir_node["with_init"] = []
-        gir_node["body"] = []
-
-        child = self.find_child_by_field(node, "object")
-        shadow_object = self.parse(child, gir_node["with_init"])
-
-        child = self.find_child_by_field(node, "body")
-        self.parse(child, gir_node["body"])
-
-        self.append_stmts(statements, node, {"with_stmt": gir_node})
 
     def labeled_statement(self, node: Node, statements: list):
         name = node.named_children[0]

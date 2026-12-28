@@ -4,6 +4,10 @@ from tree_sitter import Node
 from lian.lang import common_parser
 from lian.config import config
 class Parser(common_parser.Parser):
+    IDENTIFIER_NODE_TYPES = frozenset({"identifier", "statement_identifier"})
+    UPDATE_FIELD_NODE_TYPES = frozenset({"member_expression"})
+    UPDATE_ARRAY_NODE_TYPES = frozenset({"subscript_expression"})
+
     def init(self):
         self._literal_map = {
             "null": self.regular_literal,
@@ -90,9 +94,6 @@ class Parser(common_parser.Parser):
             "with_statement": self.with_statement,
             "empty_statement": self.empty_statement,
         }
-
-    def is_identifier(self, node):
-        return node.type in ("identifier", "statement_identifier")
 
     def string_literal(self, node: Node, statements: list, replacement: list):
         replacement = []
@@ -354,15 +355,6 @@ class Parser(common_parser.Parser):
             self.append_stmts(statements, node, {"new_object": gir_node})
             return tmp_var
 
-    def yield_expression(self, node: Node, statements: list):
-        shadow_expr = ""
-        expr = next((c for c in node.named_children if not self.is_comment(c)), None)
-        if expr is not None:
-            shadow_expr = self.parse(expr, statements)
-
-        self.append_stmts(statements, node, {"yield_stmt": {"name": shadow_expr}})
-        return shadow_expr
-
     def augmented_assignment_expression(self, node: Node, statements: list):
         left = self.find_child_by_field(node, "left")
         right = self.find_child_by_field(node, "right")
@@ -481,56 +473,11 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {"type_assertion": {"data_type": shadow_typ_arg, "target": shadow_expr}})
         return shadow_expr
 
-    def update_expression(self, node: Node, statements: list):
-        shadow_node = self.read_node_text(node)
+    def _parse_update_field(self, node: Node, statements: list):
+        return self.member_expression(node, statements, 1)
 
-        operator = "-"
-        if "+" == shadow_node[0] or "+" == shadow_node[-1]:
-            operator = "+"
-
-        is_after = False
-        if shadow_node[-1] == operator:
-            is_after = True
-
-        tmp_var = self.tmp_variable()
-
-        expression = self.find_child_by_field(node, "argument") or next((c for c in node.named_children if not self.is_comment(c)), None)
-        if expression is None:
-            return ""
-        if expression.type == "member_expression":
-            shadow_object, field = self.member_expression(expression, statements, 1)
-
-            self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": field}})
-            tmp_var2 = self.tmp_variable()
-            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operator": operator, "operand": tmp_var, "operand2": "1"}})
-            self.append_stmts(statements, node, {"field_write": {"receiver_object": shadow_object, "field": field, "source": tmp_var2}})
-
-            if is_after:
-                return tmp_var
-            return tmp_var2
-
-        if expression.type == "subscript_expression":
-            shadow_array, shadow_index = self.parse_subscript(expression, statements, 1)
-
-            self.append_stmts(statements, node, {"array_read": {"target": tmp_var, "array": shadow_array, "index": shadow_index}})
-            tmp_var2 = self.tmp_variable()
-            self.append_stmts(statements, node,
-                {"assign_stmt": {"target": tmp_var2, "operator": operator, "operand": tmp_var, "operand2": "1"}})
-            self.append_stmts(statements, node, {"array_write": {"array": shadow_array, "index": shadow_index, "source": tmp_var2}})
-
-            if is_after:
-                return tmp_var
-            return tmp_var2
-
-        shadow_expression = self.parse(expression, statements)
-
-        self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_expression}})
-        self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_expression, "operator": operator,
-                                           "operand": shadow_expression, "operand2": "1"}})
-
-        if is_after:
-            return tmp_var
-        return shadow_expression
+    def _parse_update_array(self, node: Node, statements: list):
+        return self.parse_subscript(node, statements, 1)
 
     def parse_pair_pattern(self, node: Node, statements: list):
         key_node = self.find_child_by_field(node, "key") or (node.named_children[0] if node.named_child_count > 0 else None)

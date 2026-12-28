@@ -25,6 +25,18 @@ class _InitListCall:
         self.array_list = array_list
 
 class Parser(common_parser.Parser):
+    IDENTIFIER_NODE_TYPES = frozenset({
+        "identifier",
+        "type_identifier",
+        "primitive_type",
+        "storage_class_specifier",
+        "ms_call_modifier",
+        "ms_pointer_modifier",
+        "type_qualifier",
+        "field_identifier",
+        "statement_identifier",
+    })
+
     def init(self):
         self.struct_fields_by_type = {}
 
@@ -697,19 +709,6 @@ class Parser(common_parser.Parser):
         return ""
 
     # 标识符
-    def is_identifier(self, node):
-        return node.type in [
-            "identifier",
-            "type_identifier",
-            "primitive_type",
-            "storage_class_specifier",
-            "ms_call_modifier",
-            "ms_pointer_modifier",
-            "type_qualifier",
-            "field_identifier",
-            "statement_identifier",
-        ]
-
     # 常量
     # 数字常量
     def concatenated_string(self, node, statements, replacement):
@@ -1494,11 +1493,6 @@ class Parser(common_parser.Parser):
 
     def continue_statement(self, node, statements):
         self.append_stmts(statements,  node, {"continue_stmt": {}})
-
-    def goto_statement(self, node, statements):
-        label = self.find_child_by_field(node, "label")
-        label_text = self.read_node_text(label)
-        self.append_stmts(statements,  node, {"goto_stmt": {"name": label_text}})
 
     def label_statement(self, node, statements):
         label = self.find_child_by_field(node, "label")

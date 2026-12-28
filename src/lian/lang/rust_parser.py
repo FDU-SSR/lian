@@ -57,6 +57,8 @@ _PAT_UNWRAP_TYPES = frozenset({
 })
 
 class Parser(common_parser.Parser):
+    IDENTIFIER_NODE_TYPES = _IDENTIFIER_TYPES
+
     def init(self):
         self._loop_break_targets = []
         self._literal_map = {
@@ -139,11 +141,6 @@ class Parser(common_parser.Parser):
             "generic_type_with_turbofish": self.generic_type,
             "self": self.self_expression,
         }
-
-    # --- Predicate overrides ---
-
-    def is_identifier(self, node):
-        return node is not None and node.type in _IDENTIFIER_TYPES
 
     # --- Helpers ---
 
@@ -838,12 +835,6 @@ class Parser(common_parser.Parser):
         children = [c for c in node.named_children if not self.is_comment(c)]
         val = self.parse(children[0], statements) if children else ""
         self.append_stmts(statements, node, {"return_stmt": {"name": val}})
-        return val
-
-    def yield_expression(self, node: Node, statements: list):
-        children = [c for c in node.named_children if not self.is_comment(c)]
-        val = self.parse(children[0], statements) if children else ""
-        self.append_stmts(statements, node, {"yield_stmt": {"name": val}})
         return val
 
     def break_expression(self, node: Node, statements: list):
