@@ -148,6 +148,8 @@ class GeneralLoader:
         self._bundle_id_step = 1
         self._shard_written_bundles = None
         self._indexing_dirty = True
+        self._index_lazy = False
+        self._index_miss_cache = set()
 
     def estimate_flattened_bytes(self, flattened_item) -> int:
         return 0
@@ -186,6 +188,7 @@ class GeneralLoader:
         return result
 
     def begin_worker_shard(self, worker_idx, num_workers):
+        self._ensure_index_restored()
         self.active_bundle = {}
         self.active_bundle_length = 0
         self.active_bundle_bytes = 0
@@ -215,14 +218,50 @@ class GeneralLoader:
                 self.bundle_count = next_bundle_id
             self._indexing_dirty = True
     
+    def mark_lazy_restore_indexing(self):
+        self._index_lazy = True
+        self._indexing_dirty = False
+        self._index_miss_cache.clear()
+
+    def _lookup_bundle_id(self, _id):
+        bundle_id = self.item_id_to_bundle_id.get(_id, None)
+        if bundle_id is not None:
+            return bundle_id
+        if not self._index_lazy or self.metadata_store is None or _id in self._index_miss_cache:
+            return None
+        conn = self.metadata_store.query_conn()
+        if conn is None:
+            return None
+        key_kind, item_key = _encode_index_key(_id, coerce_callsite=self._coerce_callsite_keys)
+        row = conn.execute(
+            "SELECT bundle_id FROM loader_bundle_index WHERE loader_name = ? AND key_kind = ? AND item_key = ?",
+            (self.loader_name, key_kind, item_key),
+        ).fetchone()
+        if row is not None:
+            bid = int(row[0])
+            self.item_id_to_bundle_id[_id] = bid
+            self.bundle_count = max(self.bundle_count, bid + 1)
+            return bid
+        if len(self._index_miss_cache) > 8192:
+            self._index_miss_cache.clear()
+        self._index_miss_cache.add(_id)
+        return None
+
+    def _ensure_index_restored(self):
+        if self._index_lazy:
+            if self.metadata_store is not None and self.metadata_store.exists():
+                self._restore_indexing_sqlite()
+            self._index_lazy = False
+            self._index_miss_cache.clear()
+
     def contain(self, _id):
-        return _id in self.item_id_to_bundle_id
+        return self._lookup_bundle_id(_id) is not None
 
     def get_raw_item_by_id(self, _id):
         if self.item_cache.contain(_id):
             return self.item_cache.get(_id)
 
-        bundle_id = self.item_id_to_bundle_id.get(_id, None)
+        bundle_id = self._lookup_bundle_id(_id)
         if bundle_id is None:
             return None
 
@@ -269,7 +308,7 @@ class GeneralLoader:
         if (
             self.supports_active_unflatten
             and not self.item_cache.contain(_id)
-            and self.item_id_to_bundle_id.get(_id) == -1
+            and self._lookup_bundle_id(_id) == -1
         ):
             active = self.active_bundle.get(_id)
             if active is not None and active.data_model is None:
@@ -297,12 +336,14 @@ class GeneralLoader:
         return self._copy_decoded_item(result) if (should_copy and result is not None) else result
 
     def get_all(self):
+        self._ensure_index_restored()
         all_results = {}
         for item_id in self.item_id_to_bundle_id:
             all_results[item_id] = self.get_raw_item_by_id(item_id)
         return all_results
 
     def remove_unit_id(self, _id):
+        self._ensure_index_restored()
         self.item_cache.remove(_id)
         if self.decoded_cache is not None:
             self.decoded_cache.remove(_id)
@@ -325,6 +366,7 @@ class GeneralLoader:
                 bundle_data.save(bundle_path)
 
     def save(self, _id, item_content):
+        self._ensure_index_restored()
         flattened_item = self.flatten_item_when_saving(_id, item_content)
         self.item_cache.remove(_id)
         if self.decoded_cache is not None:
@@ -432,6 +474,8 @@ class GeneralLoader:
             self.item_id_to_bundle_id[decoded_key] = bid
             self.bundle_count = max(self.bundle_count, bid + 1)
         self._indexing_dirty = False
+        self._index_lazy = False
+        self._index_miss_cache.clear()
         return True
 
     def export_indexing(self):
@@ -491,6 +535,8 @@ class UnitLevelLoader(GeneralLoader):
 
 
 class OneToManyMapLoader:
+    _missing_many_default = -1
+
     def __init__(self, path, schema, metadata_store=None, map_name=None, key_is_str=False):
         self.path = path
         self.schema = schema
@@ -500,8 +546,24 @@ class OneToManyMapLoader:
         self.one_to_many = {}
         self.many_to_one = {}
         self._dirty = False
+        self._lazy_db = False
+        self._fully_restored = False
+        self._missing_ones = set()
+        self._missing_manys = set()
+
+    def mark_lazy_restore(self):
+        self._lazy_db = True
+        self._fully_restored = False
+        self._dirty = False
+        self._missing_ones.clear()
+        self._missing_manys.clear()
+
+    def _ensure_restored(self):
+        if self._lazy_db and not self._fully_restored:
+            self.restore()
 
     def save(self, one, many):
+        self._ensure_restored()
         if many is None:
             return
         if isinstance(many, (int, float, numpy.integer, numpy.floating)):
@@ -525,12 +587,69 @@ class OneToManyMapLoader:
         self._dirty = True
 
     def convert_one_to_many(self, one):
-        return self.one_to_many.get(one, [])
+        if one in self.one_to_many:
+            return self.one_to_many[one]
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if one in self._missing_ones:
+                return []
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return []
+            if self.key_is_str:
+                rows = conn.execute(
+                    "SELECT item_id FROM name_to_id_map WHERE map_name = ? AND name = ? ORDER BY rowid",
+                    (self.map_name, str(one)),
+                ).fetchall()
+            else:
+                if isinstance(one, bool) or not isinstance(one, (int, numpy.integer)):
+                    return []
+                rows = conn.execute(
+                    "SELECT many_id FROM one_to_many_int WHERE map_name = ? AND one_id = ? ORDER BY rowid",
+                    (self.map_name, int(one)),
+                ).fetchall()
+            if rows:
+                vals = [r[0] for r in rows]
+                self.one_to_many[one] = vals
+                for v in vals:
+                    self.many_to_one[v] = one
+                return vals
+            if len(self._missing_ones) > 8192:
+                self._missing_ones.clear()
+            self._missing_ones.add(one)
+        return []
 
     def convert_many_to_one(self, item_in_many):
-        return self.many_to_one.get(item_in_many, -1)
+        if item_in_many in self.many_to_one:
+            return self.many_to_one[item_in_many]
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if item_in_many in self._missing_manys:
+                return self._missing_many_default
+            if isinstance(item_in_many, bool) or not isinstance(item_in_many, (int, numpy.integer)):
+                return self._missing_many_default
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return self._missing_many_default
+            if self.key_is_str:
+                row = conn.execute(
+                    "SELECT name FROM name_to_id_map WHERE map_name = ? AND item_id = ? LIMIT 1",
+                    (self.map_name, int(item_in_many)),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT one_id FROM one_to_many_int WHERE map_name = ? AND many_id = ? LIMIT 1",
+                    (self.map_name, int(item_in_many)),
+                ).fetchone()
+            if row is not None:
+                val = row[0]
+                self.many_to_one[item_in_many] = val
+                return val
+            if len(self._missing_manys) > 8192:
+                self._missing_manys.clear()
+            self._missing_manys.add(item_in_many)
+        return self._missing_many_default
 
     def get_all_items_in_many(self):
+        self._ensure_restored()
         return self.many_to_one.keys()
 
     def export(self):
@@ -591,6 +710,10 @@ class OneToManyMapLoader:
                         self.one_to_many.setdefault(one, []).append(item_in_many)
                         self.many_to_one[item_in_many] = one
                     self._dirty = False
+                    self._lazy_db = False
+                    self._fully_restored = True
+                    self._missing_ones.clear()
+                    self._missing_manys.clear()
                     return
         df = DataModel().load(self.path)
         for row in df:
@@ -603,6 +726,8 @@ class OneToManyMapLoader:
             for item_in_many in many:
                 self.many_to_one[item_in_many] = one
         self._dirty = False
+        self._lazy_db = False
+        self._fully_restored = True
 
 
 class MethodLevelAnalysisResultLoader(GeneralLoader):

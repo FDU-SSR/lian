@@ -559,7 +559,17 @@ class Loader(LoaderQueryMixin):
                 if hasattr(loader, 'export_indexing'):
                     loader.export_indexing()
 
-    def restore(self):
+    def close(self):
+        self._metadata_store.close()
+
+    def restore(self, lazy=True):
+        if lazy and self._metadata_store.exists():
+            for loader in self._all_loaders:
+                if hasattr(loader, 'mark_lazy_restore_indexing'):
+                    loader.mark_lazy_restore_indexing()
+                if hasattr(loader, 'mark_lazy_restore'):
+                    loader.mark_lazy_restore()
+            return
         with self._metadata_store.read_session():
             for loader in self._all_loaders:
                 if hasattr(loader, 'restore_indexing'):

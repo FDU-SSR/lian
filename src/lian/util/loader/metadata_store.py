@@ -239,22 +239,43 @@ class MetadataStore:
         self._active_readonly = False
         self._session_depth = 0
         self._schema_ready = False
+        self._lazy_read_conn = None
+        self._lazy_read_pid = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def close(self):
+        conn = self._lazy_read_conn
+        pid = self._lazy_read_pid
+        self._lazy_read_conn = None
+        self._lazy_read_pid = None
+        if conn is not None and pid == os.getpid():
+            conn.close()
 
     def exists(self) -> bool:
         return os.path.isfile(self.db_path)
 
     def _reset_if_forked(self):
-        if self._active_pid is not None and self._active_pid != os.getpid():
+        cur_pid = os.getpid()
+        if self._active_pid is not None and self._active_pid != cur_pid:
             self._active_conn = None
             self._active_pid = None
             self._active_readonly = False
             self._session_depth = 0
+        if self._lazy_read_pid is not None and self._lazy_read_pid != cur_pid:
+            self._lazy_read_conn = None
+            self._lazy_read_pid = None
 
     def _ensure_schema(self, conn: sqlite3.Connection):
         conn.executescript(_SCHEMA_SQL)
         self._schema_ready = True
 
     def _open_write_conn(self) -> sqlite3.Connection:
+        self.close()
         parent = os.path.dirname(self.db_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -352,13 +373,23 @@ class MetadataStore:
             self._session_depth = 0
             conn.close()
 
-    def get_read_conn(self):
+    def query_conn(self):
+        """Return a fork-safe cached read-only SQLite connection for lazy point queries."""
         self._reset_if_forked()
         if self._active_conn is not None:
             return self._active_conn
+        if self._lazy_read_conn is not None:
+            return self._lazy_read_conn
         if not self.exists():
             return None
-        return sqlite3.connect(self.db_path, timeout=30.0)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
+        conn.execute("PRAGMA query_only=ON")
+        self._lazy_read_conn = conn
+        self._lazy_read_pid = os.getpid()
+        return conn
+
+    def get_read_conn(self):
+        return self.query_conn()
 
     def get_kv(self, key: str):
         with self.read_session() as conn:

@@ -12,8 +12,7 @@ from lian.common_structs import SFGEdge, State, Symbol, SymbolDefNode, TypeNode
 
 class LoaderQueryMixin:
     def get_caller_ids_by_id_in_p2(self, method_id):
-        call_graph = self.get_call_graph_p2().graph
-        return set(util.graph_predecessors(call_graph, method_id))
+        return self._prelim_call_graph_loader.get_caller_ids(method_id)
 
     def get_caller_names_by_name_in_p2(self, method_name):
         method_ids = self.convert_method_name_to_method_ids(method_name)
@@ -26,8 +25,7 @@ class LoaderQueryMixin:
         return caller_names
 
     def get_callee_ids_by_id_in_p2(self, method_id):
-        call_graph = self.get_call_graph_p2().graph
-        return set(util.graph_successors(call_graph, method_id))
+        return self._prelim_call_graph_loader.get_callee_ids(method_id)
 
     def get_callee_names_by_name_in_p2(self, method_name):
         method_ids = self.convert_method_name_to_method_ids(method_name)
@@ -79,6 +77,12 @@ class LoaderQueryMixin:
 
     def get_call_path_by_entry_point(self, entry_point):
         return self._global_call_path_loader.get_call_path_by_entry_point(entry_point)
+
+    def get_call_sites_by_caller_in_p3(self, method_id):
+        return self._global_call_path_loader.get_call_sites_by_caller(method_id)
+
+    def get_call_sites_by_callee_in_p3(self, method_id):
+        return self._global_call_path_loader.get_call_sites_by_callee(method_id)
 
     def get_call_path_in_name_by_entry_point(self, entry_point):
         call_path = self._global_call_path_loader.get_call_path_by_entry_point(entry_point)

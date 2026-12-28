@@ -753,6 +753,46 @@ class MethodDefUseSummaryLoader:
         )
         self.path = path
         self.metadata_store = metadata_store
+        self._lazy_db = False
+        self._fully_restored = False
+        self._missing_ids = set()
+
+    def mark_lazy_restore(self):
+        self._lazy_db = True
+        self._fully_restored = False
+        self._missing_ids.clear()
+
+    def _ensure_restored(self):
+        if self._lazy_db and not self._fully_restored:
+            self.restore()
+
+    def _lookup_one_sqlite(self, method_id):
+        if method_id in self._missing_ids or isinstance(method_id, bool) or not isinstance(method_id, (int, numpy.integer)):
+            return None
+        conn = self.metadata_store.query_conn()
+        if conn is None:
+            return None
+        row = conn.execute(
+            "SELECT method_id, parameter_symbol_ids, local_symbol_ids, "
+            "defined_external_symbol_ids, used_external_symbol_ids, "
+            "return_symbol_ids, this_symbol_id FROM method_def_use_summary WHERE method_id = ?",
+            (int(method_id),),
+        ).fetchone()
+        if row is None:
+            self._missing_ids.add(method_id)
+            return None
+        mid, param_s, local_s, def_ext_s, used_ext_s, ret_s, this_id = row
+        summary = MethodDefUseSummary(
+            mid,
+            {tuple(p) for p in json.loads(param_s)},
+            {int(x) for x in json.loads(local_s)},
+            {int(x) for x in json.loads(def_ext_s)},
+            {int(x) for x in json.loads(used_ext_s)},
+            {int(x) for x in json.loads(ret_s)},
+            int(this_id),
+        )
+        self.method_summary_records[mid] = summary
+        return summary
 
     @staticmethod
     def _as_collection(value):
@@ -815,7 +855,7 @@ class MethodDefUseSummaryLoader:
     def get_copy(self, method_id):
         summary = self._normalized_summary_cache.get(method_id)
         if summary is None:
-            raw_summary = self.method_summary_records.get(method_id)
+            raw_summary = self.get(method_id)
             if raw_summary is None:
                 return MethodDefUseSummary()
             summary = self._normalize_summary(raw_summary)
@@ -823,11 +863,18 @@ class MethodDefUseSummaryLoader:
         return summary.copy()
     
     def get(self, method_id):
-        return self.method_summary_records.get(method_id)
+        raw = self.method_summary_records.get(method_id)
+        if raw is not None:
+            return raw
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            return self._lookup_one_sqlite(method_id)
+        return None
 
     def save(self, method_id, basic_method_summary: MethodDefUseSummary):
+        self._ensure_restored()
         self.method_summary_records[method_id] = basic_method_summary
         self._normalized_summary_cache.remove(method_id)
+        self._missing_ids.discard(method_id)
 
     def restore(self):
         if self.metadata_store is not None and self.metadata_store.exists():
@@ -858,6 +905,9 @@ class MethodDefUseSummaryLoader:
                             {int(x) for x in json.loads(ret_s)},
                             int(this_id),
                         )
+                    self._lazy_db = False
+                    self._fully_restored = True
+                    self._missing_ids.clear()
                     return
         # read file and convert to self.all_method_def_use
         df = DataModel().load(self.path)
@@ -873,6 +923,9 @@ class MethodDefUseSummaryLoader:
                 row.return_symbol_ids,
                 row.this_symbol_id
             )
+        self._lazy_db = False
+        self._fully_restored = True
+        self._missing_ids.clear()
 
     def export(self):
         if len(self.method_summary_records) == 0:
@@ -916,12 +969,66 @@ class MethodSummaryLoader:
         self.path = path
         self.metadata_store = metadata_store
         self.kind = kind or os.path.basename(path)
+        self._lazy_db = False
+        self._fully_restored = False
+        self._missing_ids = set()
+
+    def mark_lazy_restore(self):
+        self._lazy_db = True
+        self._fully_restored = False
+        self._missing_ids.clear()
+
+    def _ensure_restored(self):
+        if self._lazy_db and not self._fully_restored:
+            self.restore()
+
+    def _decode_payload(self, payload: str):
+        data = json.loads(payload)
+        used_ext = data.get("used_external_symbols")
+        if used_ext is None:
+            used_ext = data.get("used_external_symbol_ids")
+        self._build_summary_from_fields(
+            data.get("caller_id"),
+            data.get("call_stmt_id"),
+            data["method_id"],
+            data.get("parameter_symbols"),
+            data.get("defined_external_symbols"),
+            used_ext,
+            data.get("return_symbols"),
+            data.get("key_dynamic_content"),
+            data.get("dynamic_call_stmts"),
+            data.get("this_symbols"),
+            data.get("external_symbol_to_state"),
+        )
 
     def get(self, _id):
-        return self.method_summary_records.get(_id)
+        hit = self.method_summary_records.get(_id)
+        if hit is not None:
+            return hit
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if self.kind == config.METHOD_SUMMARY_TEMPLATE_PATH:
+                if _id in self._missing_ids:
+                    return None
+                conn = self.metadata_store.query_conn()
+                if conn is None:
+                    return None
+                row = conn.execute(
+                    "SELECT payload FROM method_summaries WHERE kind = ? AND record_key = ?",
+                    (self.kind, str(_id)),
+                ).fetchone()
+                if row is None:
+                    self._missing_ids.add(_id)
+                    return None
+                self._decode_payload(row[0])
+                return self.method_summary_records.get(_id)
+            self._ensure_restored()
+            return self.method_summary_records.get(_id)
+        return None
 
     def save(self, _id, method_summary):
+        self._ensure_restored()
         self.method_summary_records[_id] = method_summary
+        self._missing_ids.discard(_id)
 
     def convert_list_to_dict(self, l, method_summary=None):
         if l is None:
@@ -1007,26 +1114,13 @@ class MethodSummaryLoader:
                         "SELECT payload FROM method_summaries WHERE kind = ?",
                         (self.kind,),
                     ).fetchall()
+                    self._lazy_db = False
+                    self._fully_restored = True
+                    self._missing_ids.clear()
                     if not rows:
                         return
                     for (payload,) in rows:
-                        data = json.loads(payload)
-                        used_ext = data.get("used_external_symbols")
-                        if used_ext is None:
-                            used_ext = data.get("used_external_symbol_ids")
-                        self._build_summary_from_fields(
-                            data.get("caller_id"),
-                            data.get("call_stmt_id"),
-                            data["method_id"],
-                            data.get("parameter_symbols"),
-                            data.get("defined_external_symbols"),
-                            used_ext,
-                            data.get("return_symbols"),
-                            data.get("key_dynamic_content"),
-                            data.get("dynamic_call_stmts"),
-                            data.get("this_symbols"),
-                            data.get("external_symbol_to_state"),
-                        )
+                        self._decode_payload(payload)
                     return
         # read file and convert to self.all_method_def_use
         df = DataModel().load(self.path)
@@ -1047,6 +1141,9 @@ class MethodSummaryLoader:
                 row.this_symbols,
                 getattr(row, "external_symbol_to_state", None),
             )
+        self._lazy_db = False
+        self._fully_restored = True
+        self._missing_ids.clear()
 
     def export(self):
         if len(self.method_summary_records) == 0:
@@ -1078,12 +1175,49 @@ class MethodInternalCalleesLoader:
         self.path = path
         self.metadata_store = metadata_store
         self.method_internal_callees_records = {}
+        self._lazy_db = False
+        self._fully_restored = False
+        self._missing_ids = set()
+
+    def mark_lazy_restore(self):
+        self._lazy_db = True
+        self._fully_restored = False
+        self._missing_ids.clear()
+
+    def _ensure_restored(self):
+        if self._lazy_db and not self._fully_restored:
+            self.restore()
 
     def get(self, method_id):
-        return self.method_internal_callees_records.get(method_id)
+        hit = self.method_internal_callees_records.get(method_id)
+        if hit is not None:
+            return hit
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if method_id in self._missing_ids or isinstance(method_id, bool) or not isinstance(method_id, (int, numpy.integer)):
+                return None
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return None
+            rows = conn.execute(
+                "SELECT method_id, callee_type, stmt_id, callee_symbol_id, callee_symbol_index "
+                "FROM method_internal_callees WHERE method_id = ?",
+                (int(method_id),),
+            ).fetchall()
+            if not rows:
+                self._missing_ids.add(method_id)
+                return None
+            callees = {
+                MethodInternalCallee(mid, ct, sid, csid, csidx)
+                for mid, ct, sid, csid, csidx in rows
+            }
+            self.method_internal_callees_records[method_id] = callees
+            return callees
+        return None
 
     def save(self, method_id, method_internal_callees):
+        self._ensure_restored()
         self.method_internal_callees_records[method_id] = method_internal_callees
+        self._missing_ids.discard(method_id)
 
     def restore(self):
         if self.metadata_store is not None and self.metadata_store.exists():
@@ -1098,6 +1232,9 @@ class MethodInternalCalleesLoader:
                             method_id, callee_type, stmt_id, callee_symbol_id, callee_symbol_index
                         )
                         self.method_internal_callees_records.setdefault(callee.method_id, set()).add(callee)
+                    self._lazy_db = False
+                    self._fully_restored = True
+                    self._missing_ids.clear()
                     return
         # read file and convert to self.all_method_def_use
         df = DataModel().load(self.path)
@@ -1112,6 +1249,9 @@ class MethodInternalCalleesLoader:
             if callee.method_id not in self.method_internal_callees_records:
                 self.method_internal_callees_records[callee.method_id] = set()
             self.method_internal_callees_records[callee.method_id].add(callee)
+        self._lazy_db = False
+        self._fully_restored = True
+        self._missing_ids.clear()
 
     def export(self):
         if len(self.method_internal_callees_records) == 0:
