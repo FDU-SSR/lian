@@ -65,7 +65,7 @@ except ImportError:  # pragma: no cover - non-POSIX hosts are rejected by main()
 # Constants and inline Linux x86_64 platform rules
 # ---------------------------------------------------------------------------
 
-SKILL_DIR = Path(__file__).resolve().parent.parent
+SKILL_DIR = Path(__file__).resolve().parent
 SKILL_NAME = "lian"
 SERVER_NAME = "lian-skill"
 SCHEMA_VERSION = 1
@@ -973,16 +973,16 @@ def validate_skill_dir(skill_dir: Path):
     skill_md = skill_dir / "SKILL.md"
     if not skill_md.is_file():
         raise SetupError(f"SKILL.md not found in {skill_dir}",
-                         "Point --skill-source at the skills/lian directory of the Lian checkout.")
+                         "Use the repository's skills/lian directory.")
     text = skill_md.read_text(encoding="utf-8")
     match = re.match(r"^---\s*\n(.*?)\n---\s*\n", text, re.S)
     if not match:
         raise SetupError(f"{skill_md} has no YAML frontmatter",
                          "Add name and description between --- markers.")
     front = match.group(1)
-    if not re.search(r"^name:\s*['\"]?lian['\"]?\s*$", front, re.M):
-        raise SetupError(f"{skill_md} frontmatter name must be 'lian'",
-                         "Set the name field to lian.")
+    if not re.search(rf"^name:\s*['\"]?{re.escape(SKILL_NAME)}['\"]?\s*$", front, re.M):
+        raise SetupError(f"{skill_md} frontmatter name must be '{SKILL_NAME}'",
+                         f"Set the name field to {SKILL_NAME}.")
     if not _frontmatter_description_complete(front):
         raise SetupError(f"{skill_md} frontmatter has no description",
                          "Add a description that says when the Skill should be used.")

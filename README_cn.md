@@ -179,13 +179,13 @@ npx -y skills@1.12.2 add "$PWD" --skill lian -g -a claude-code --copy -y
 也可以直接把 `skills/lian` 复制到宿主的 Skill 目录（Claude Code 用户作用域为 `~/.claude/skills/lian`，项目作用域为 `<项目>/.claude/skills/lian`；Codex 用户作用域为 `~/.agents/skills/lian`，项目作用域为 `<项目>/.agents/skills/lian`）。仅安装 Skill 时，Agent 会先执行只读检测：
 
 ```bash
-python3 <Skill目录>/scripts/setup.py --detect --json
+python3 <Skill目录>/setup.py --detect --json
 ```
 
 随后展示版本、平台、来源、安装目录与作用域，并在取得用户明确同意后才运行不带 `--detect` 的安装命令：
 
 ```bash
-python3 <Skill目录>/scripts/setup.py
+python3 <Skill目录>/setup.py
 ```
 
 可用选项包括 `--wheel <path>`、`--wheel-sha256 <sha>`、`--version <version>`、`--host claude-code|codex`、`--scope user|project`、`--install-dir <dir>`、`--dry-run`、`--json`、`--uninstall`、`--prune-runtimes`。已有兼容运行时会复用；否则会把 wheel 安装到隔离的 venv。如果还没有匹配的 wheel，可在本仓库执行 `python3 scripts/build-skill.py wheel` 构建 `dist/lian_analyzer-0.1.0-py3-none-linux_x86_64.whl`，并把它的绝对路径与 SHA-256 提供给 Agent。
@@ -215,7 +215,7 @@ Agent 工作流详见 [SKILL.md](skills/lian/SKILL.md)；安装、更新与排�
 bash scripts/install-skill.sh --uninstall
 
 # 仅安装 Skill
-python3 <Skill目录>/scripts/setup.py --uninstall
+python3 <Skill目录>/setup.py --uninstall
 ```
 
 卸载会清理安装器管理的 MCP 注册、未改动的 Skill 副本与运行时；需要清理当前与上一个之外的旧受管运行时，可使用 `--prune-runtimes`。

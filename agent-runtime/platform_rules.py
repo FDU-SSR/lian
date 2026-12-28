@@ -1,8 +1,7 @@
 """Single source of truth for platform keys, parser files, wheel tags and launchers.
 
-This small standard-library-only module is shipped both inside the ``lian`` package and
-inside ``lian-mcp/skills/lian/scripts/`` so the engine, CLI, installer and standalone Skill
-bootstrap agree on platform selection. Keep the two copies identical.
+This small standard-library-only module is shipped inside the ``lian`` package from the
+build-time ``agent-runtime/`` source so the engine and CLI agree on platform selection.
 """
 from __future__ import annotations
 

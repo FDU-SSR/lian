@@ -25,10 +25,10 @@
 Lian 提供两种安装方式，以及一种面向分发的单文件安装包：
 
 1. **仓库完整安装（推荐）**：在 Lian 仓库根目录运行 `bash scripts/install-skill.sh`。它先只读检测；已有兼容运行时直接复用、不构建；运行时缺失或不兼容且未给 `--wheel` 时，从当前检出构建 Linux wheel 到临时目录，再安装运行时、复制 Skill、写 `start-mcp.sh`、执行 MCP 探针并注册 `lian-skill`。
-2. **独立 Skill 自举**：Skill 已由通用 Skills 分发工具（如 `npx skills add`；首轮候选阶段可用本地目录或已获授权的候选仓库）复制到宿主目录、现场没有 Lian 源码时，运行 `python3 "<Skill目录>/scripts/setup.py"`（在仓库中也可运行 `python3 skills/lian/scripts/setup.py`）。它先只读检测；兼容则复用，仅缺注册时只补注册；需要首次安装或更换时按 `--wheel` 或 `--version`（发布后从包索引）安装运行时，再复制该 Skill、写 `start-mcp.sh`、探针通过后注册 MCP。
+2. **独立 Skill 自举**：Skill 已由通用 Skills 分发工具（如 `npx skills add`；首轮候选阶段可用本地目录或已获授权的候选仓库）复制到宿主目录、现场没有 Lian 源码时，运行 `python3 "<Skill目录>/setup.py"`（在仓库中也可运行 `python3 skills/lian/setup.py`）。它先只读检测；兼容则复用，仅缺注册时只补注册；需要首次安装或更换时按 `--wheel` 或 `--version`（发布后从包索引）安装运行时，再复制该 Skill、写 `start-mcp.sh`、探针通过后注册 MCP。
 3. **单文件安装包**：`python3 scripts/build-skill.py installer` 生成 `dist/lian-skill-install.sh`（内嵌 Linux wheel 与 Skill）。复制到目标机器后执行 `bash /路径/lian-skill-install.sh`，可追加与 `setup.py` 相同的参数；它把内嵌 wheel 解压到临时目录，以 `--wheel` 与 `--wheel-sha256` 调用 Skill 的 `setup.py` 完成安装。
 
-`bash scripts/install-skill.sh` 接受与 Skill 的 `scripts/setup.py` 同一套参数并原样透传：`--detect`、`--uninstall`、`--prune-runtimes`、`--version`、`--package`、`--scope`、`--host`、`--project-dir`、`--config-dir`、`--install-dir`、`--cli`、`--wheel`、`--wheel-sha256`、`--dry-run`、`--json`。带 `--detect`、`--uninstall`、`--prune-runtimes` 或显式 `--wheel` 时直接交给 `setup.py`，不触发构建。
+`bash scripts/install-skill.sh` 接受与 Skill 的 `setup.py` 同一套参数并原样透传：`--detect`、`--uninstall`、`--prune-runtimes`、`--version`、`--package`、`--scope`、`--host`、`--project-dir`、`--config-dir`、`--install-dir`、`--cli`、`--wheel`、`--wheel-sha256`、`--dry-run`、`--json`。带 `--detect`、`--uninstall`、`--prune-runtimes` 或显式 `--wheel` 时直接交给 `setup.py`，不触发构建。
 
 成功判据：退出码为 0；非 JSON 输出包含 `[ok] mcp_registration`，并以 `Lian installer: ok` 收尾；`--json` 时顶层 `"status": "ok"`。用户要求 Agent 帮忙安装时，先展示宿主、来源、版本和作用域，取得明确确认后执行。
 
@@ -38,15 +38,15 @@ Lian 提供两种安装方式，以及一种面向分发的单文件安装包：
 | --- | --- |
 | 检测、复用或按需构建并完整安装 | `bash scripts/install-skill.sh` |
 | 用候选 wheel 安装并校验 SHA-256 | `bash scripts/install-skill.sh --wheel /abs/path/lian_analyzer-0.1.0-py3-none-linux_x86_64.whl --wheel-sha256 <64位十六进制哈希> --json` |
-| 只读检测（不写配置、不创建 venv） | `bash scripts/install-skill.sh --detect --json`；或 `python3 skills/lian/scripts/setup.py --detect --json` |
-| 独立 Skill 自举（现场无仓库） | `python3 "<Skill目录>/scripts/setup.py" --json`；候选阶段加 `--wheel <whl> --wheel-sha256 <sha>` |
-| 发布后按固定版本从包索引安装 | `python3 "<Skill目录>/scripts/setup.py" --version 0.1.0 --json` |
+| 只读检测（不写配置、不创建 venv） | `bash scripts/install-skill.sh --detect --json`；或 `python3 skills/lian/setup.py --detect --json` |
+| 独立 Skill 自举（现场无仓库） | `python3 "<Skill目录>/setup.py" --json`；候选阶段加 `--wheel <whl> --wheel-sha256 <sha>` |
+| 发布后按固定版本从包索引安装 | `python3 "<Skill目录>/setup.py" --version 0.1.0 --json` |
 | 安装到当前项目而不是用户目录 | `bash scripts/install-skill.sh --scope project --project-dir .` |
 | 注册到 Codex（用户 / 项目作用域） | `bash scripts/install-skill.sh --host codex [--scope project --project-dir .]` |
 | 只预览、不写入安装目标与宿主配置 | 在任意命令后加 `--dry-run` |
 | 给 Agent 解析的机器可读输出 | 在任意命令后加 `--json` |
 | 清理旧受管运行时（保留 current/previous；加 `--dry-run` 只报告） | `bash scripts/install-skill.sh --prune-runtimes` |
-| 卸载（MCP 注册 + 未改动 Skill 副本 + 受管运行时） | `bash scripts/install-skill.sh --uninstall`；独立 Skill 用 `python3 "<Skill目录>/scripts/setup.py" --uninstall` |
+| 卸载（MCP 注册 + 未改动 Skill 副本 + 受管运行时） | `bash scripts/install-skill.sh --uninstall`；独立 Skill 用 `python3 "<Skill目录>/setup.py" --uninstall` |
 | 构建 Linux wheel | `python3 scripts/build-skill.py wheel`（默认输出 `dist/`） |
 | 构建单文件安装包 | `python3 scripts/build-skill.py installer`（`--wheel` 可嵌入已有 wheel；默认先构建 wheel） |
 | 同时构建 wheel 与单文件安装包 | `python3 scripts/build-skill.py all` |
@@ -56,7 +56,7 @@ Lian 提供两种安装方式，以及一种面向分发的单文件安装包：
 
 默认安装目录为 `${XDG_DATA_HOME:-~/.local/share}/lian-to-skill`，可用 `--install-dir` 或环境变量 `LIAN_INSTALL_DIR` 覆盖。受管运行时位于 `runtimes/<版本>-<唯一标识>/venv`（旧 `venv/` 布局继续被识别）；稳定启动器为 `start-mcp.sh`，读取 `current-runtime` 指针；清单 `manifest.json` 记录受管运行时、Skill 副本、MCP 注册与检查结果，不记录任何令牌或模型配置。启动器默认使用安装目录下的 `workspace/` 作为 `LIAN_WORKSPACE`。
 
-构建细节：`python3 scripts/build-skill.py wheel` 先在临时引擎副本上应用 `agent-runtime/engine.patch`，再拷贝 `agent-runtime/` 下的运行时文件（`src/`、`pyproject.toml`、`MANIFEST.in`、`licenses/`、`THIRD_PARTY_NOTICES.md`）后构建，输出 `dist/lian_analyzer-<版本>-py3-none-linux_x86_64.whl`。`wheel`/`installer`/`all` 支持 `--outdir`（默认 `dist/`）与 `--python <解释器>`；缺少 Python `build` 包时脚本会尝试在临时 venv 中安装（需要网络），也可以先用 `--python` 指定已装好构建依赖的解释器。`scripts/install-skill.sh` 的按需构建输出到临时目录，不会改写 `dist/`。
+构建细节：`python3 scripts/build-skill.py wheel` 先在临时引擎副本上应用 `agent-runtime/engine.patch`，再把 `agent-runtime/` 的运行时文件（`agent/`、`api.py`、`capabilities.*`、`entry.py`、`platform_rules.py`、`schemas/`、`util/`）映射到包的 `src/lian/`，并把 `MANIFEST.in`、`pyproject.toml`、`THIRD_PARTY_NOTICES.md`、`licenses/` 放到包根目录后构建，输出 `dist/lian_analyzer-<版本>-py3-none-linux_x86_64.whl`。`wheel`/`installer`/`all` 支持 `--outdir`（默认 `dist/`）与 `--python <解释器>`；缺少 Python `build` 包时脚本会尝试在临时 venv 中安装（需要网络），也可以先用 `--python` 指定已装好构建依赖的解释器。`scripts/install-skill.sh` 的按需构建输出到临时目录，不会改写 `dist/`。
 
 ## 制品预检、升级与注册状态
 
@@ -70,11 +70,11 @@ Lian 提供两种安装方式，以及一种面向分发的单文件安装包：
 
 ```bash
 # 仓库根目录
-python3 skills/lian/scripts/setup.py --detect --json
+python3 skills/lian/setup.py --detect --json
 # 或统一入口
 bash scripts/install-skill.sh --detect --json
 # 已安装的独立 Skill
-python3 "<Skill目录>/scripts/setup.py" --detect --json
+python3 "<Skill目录>/setup.py" --detect --json
 ```
 
 检测按顺序查看：显式 `--cli PATH` → 已确认的宿主 `lian-skill` 注册 → 安装目录的受管运行时（`manifest.json` 的 `runtime` + `current-runtime` 指针指向 `runtimes/<版本>-<唯一标识>/venv`；旧 `venv/` 仅作兼容回退） → `PATH` 上的 `lian`。每个候选以隔离临时工作区运行 `lian doctor --json` 和 `lian capabilities --json`，核对版本、平台、`python` 解析器与 `call_graph`/`value_trace`/`flows_from`/`flows_to`/`taint_flows`；已注册 launcher 还会做 MCP 健康探针。检测本身只读：不安装、不创建 venv、不修改宿主配置或安装清单，也不会写入被分析项目。
@@ -89,8 +89,8 @@ python3 "<Skill目录>/scripts/setup.py" --detect --json
 2. **分支二：引擎兼容但缺 MCP 注册。** `compatible` 且 `needs_registration` 为 `true` → 只向用户展示将复用的版本、路径、宿主配置位置、作用域并请求确认；同意后运行不带 `--detect` 的 `setup.py`（复用已有引擎，不下载/重装，只复制/升级 Skill、生成/修复启动器并注册；在仓库根目录也可运行 `bash scripts/install-skill.sh`，检测到兼容运行时会直接复用）。用户拒绝时不改配置。
 3. **分支三：缺失或不兼容。** 展示候选版本（默认版本或 `--version`）、平台、来源、目标安装目录、作用域，并**取得明确确认**后才安装：
    - 默认仓库入口：`bash scripts/install-skill.sh --json`；没有兼容运行时且未给 `--wheel` 时，它从当前检出构建 Linux wheel 到临时目录再安装。
-   - 本地候选验收：测试环境提供已知路径与 SHA-256 的 wheel（如果当前上下文没有提供路径/校验值，先向用户询问，不要使用来源不明的包），在仓库根目录执行 `bash scripts/install-skill.sh --wheel <whl> --wheel-sha256 <sha> --json`；独立 Skill 执行 `python3 "<Skill目录>/scripts/setup.py" --wheel <whl> --wheel-sha256 <sha> --json`。
-   - 公开发行后：按 `release.json`/发行记录中的官方来源与版本安装（独立 Skill 用 `python3 "<Skill目录>/scripts/setup.py" --version <版本>`；在仓库中也可对 `python3 skills/lian/scripts/setup.py` 使用同样的 `--version`）。
+   - 本地候选验收：测试环境提供已知路径与 SHA-256 的 wheel（如果当前上下文没有提供路径/校验值，先向用户询问，不要使用来源不明的包），在仓库根目录执行 `bash scripts/install-skill.sh --wheel <whl> --wheel-sha256 <sha> --json`；独立 Skill 执行 `python3 "<Skill目录>/setup.py" --wheel <whl> --wheel-sha256 <sha> --json`。
+   - 公开发行后：按 `release.json`/发行记录中的官方来源与版本安装（独立 Skill 用 `python3 "<Skill目录>/setup.py" --version <版本>`；在仓库中也可对 `python3 skills/lian/setup.py` 使用同样的 `--version`）。
    - 缺少兼容制品、SHA-256 不符、平台标签不匹配或平台不支持：返回具体失败环节与 `fix` 并结束，不静默重试或换源。
 4. 安装结果 JSON 包含 `version`、`cli_path`、`launcher`、`host`、`scope`、`mcp_registered`、`requires_new_session`、`steps`（失败含 `fix`），新建运行时还带 `runtime_dir`；`--json` 时顶层 `status` 为 `ok`/`dry_run`/`incomplete`/`failed`。安装顺序：预检 wheel → 只读校验 Skill 与目标冲突 → 隔离 venv → pip 安装 → `doctor`/能力与版本验证 → 新运行时 MCP 探针与 CLI `--version` 检查 → 复制/升级 Skill → 切换启动器与指针 → 通过稳定启动器做 MCP 探针 → 最后写宿主配置。切换、探针、注册或复核失败时，安装器会移除本次新建的注册、恢复旧启动器/`current-runtime`/清单，并恢复被替换的旧 Skill 副本或删除本次新建的 Skill 副本；旧运行时始终保留，修正后可重跑同一命令。
 5. **注册后接续。** 请求安装前保留原问题、解析后的项目绝对路径、宿主、作用域与安装状态（不写入被分析仓库）。注册后先查当前会话工具清单：可见则直接调用 `run_lian` 与 `trace_value`；需要新会话时保留原问题+路径+安装状态并提示新开会话，在新会话用真实 MCP 查询验证连接（探针不算查询证据）。宿主无法刷新且任务允许时可使用结果中的绝对 `cli_path` 继续并注明入口；完整验收仍以真实 MCP 查询为准。
@@ -107,7 +107,7 @@ python3 "<Skill目录>/scripts/setup.py" --detect --json
 5. 仓库入口在需要时从当前检出构建 Linux wheel 到临时目录；独立 Skill 按 `--wheel` 或 `--version` 获取制品（PyPI 发布后）。
 6. 在安装目录创建隔离虚拟环境（`runtimes/<版本>-<唯一标识>/venv`；创建失败时在 `venv` 步骤报错并给出 fix），安装引擎与 MCP 的 Python 依赖。
 7. 用 `lian doctor --json` 与 `lian capabilities --json` 核对解析器可用/已验证与查询能力，安装后检查 CLI `--version`，并对新运行时做真实 MCP 探针（`list_tools` + `current_run`）；版本、平台、查询能力不满足要求时不会宣告安装完成。
-8. 复制或升级整个 `skills/lian/` 目录（含 `references/` 与唯一的 `scripts/setup.py`）到宿主 Skill 目录；目标位置已有同名 Skill 时，按安装记录与内容核对：内容一致则复用，由本安装器管理且未被改动的副本可升级；不是本安装器管理或已被改动的副本会在任何写入前报错，不静默覆盖。复制通过临时目录加重命名完成，并保留旧副本以便回滚。
+8. 复制或升级整个 `skills/lian/` 目录（含 `references/` 与唯一的 `setup.py`）到宿主 Skill 目录；目标位置已有同名 Skill 时，按安装记录与内容核对：内容一致则复用，由本安装器管理且未被改动的副本可升级；不是本安装器管理或已被改动的副本会在任何写入前报错，不静默覆盖。复制通过临时目录加重命名完成，并保留旧副本以便回滚。
 9. 切换稳定启动器 `start-mcp.sh`、`current-runtime` 指针与受管运行时记录；启动器默认把 `LIAN_WORKSPACE` 指向安装目录下的 `workspace/`。
 10. 通过稳定启动器完成 MCP 就绪探针：启动启动器，列出工具并调用 `current_run`，确认通过后才写宿主配置。
 11. 注册名为 `lian-skill` 的 stdio MCP 服务，核对指定作用域中的配置；注册后再次探针并回读清单复核。
@@ -117,7 +117,7 @@ python3 "<Skill目录>/scripts/setup.py" --detect --json
 
 ## 卸载
 
-`bash scripts/install-skill.sh --uninstall`（或独立的 `python3 "<Skill目录>/scripts/setup.py" --uninstall`）一条命令清理本安装器管理的内容：
+`bash scripts/install-skill.sh --uninstall`（或独立的 `python3 "<Skill目录>/setup.py" --uninstall`）一条命令清理本安装器管理的内容：
 
 - 从宿主配置中移除由安装器创建的 `lian-skill` MCP 注册；
 - 删除由安装器复制且安装后未被改动的 Skill 副本；
@@ -174,7 +174,7 @@ python3 "<Skill目录>/scripts/setup.py" --detect --json
 | `Skill validation failed`、`frontmatter name must be 'lian'` 或链接校验报错 | Skill 文件缺少 frontmatter、链接失效或引用缺失 | 修复 Skill 源文件或重新获取完整 Skill 后重跑 |
 | `installed Lian ... failed verification` 或 `doctor`/`capabilities` 校验失败 | 引擎或解析器损坏、依赖缺失，或安装后的能力不满足 Skill 要求 | 查看最后几步的 `fix` 与 `candidates[].reasons`；修复依赖或重新构建匹配的 Linux wheel 后重跑 |
 | 注册成功但会话里看不到工具 | 当前会话未刷新 | 新开会话或重新加载；原问题和项目路径可直接继续 |
-| Skill 可见但所有分析工具都不可用 | 只安装了 Skill，引擎尚未安装 | 运行 `bash scripts/install-skill.sh` 或 `python3 "<Skill目录>/scripts/setup.py"` |
+| Skill 可见但所有分析工具都不可用 | 只安装了 Skill，引擎尚未安装 | 运行 `bash scripts/install-skill.sh` 或 `python3 "<Skill目录>/setup.py"` |
 | 安装器提示 `incomplete` | 例如引擎/MCP 未就绪，或注册条目被禁用/冲突 | 按 `fix` 补装引擎、修复注册后重跑同一条命令 |
 | 卸载时提示 Skill 副本已改动或 `mcp_remove` 失败 | 安装后改过 Skill 文件，或 `lian-skill` 条目被改成了其他配置 | 先按输出查看并手动处理该路径/配置；卸载只删除可核实的受管内容 |
 | 卸载提示 `no installer-managed installation found` / `no matching Skill installation record` | 指定的 `--install-dir` 没有安装记录，或 `--host`/`--scope`/`--project-dir`/`--config-dir` 与安装时不一致 | 核对安装时的目录、宿主与作用域参数后重跑；manifest 只有一条 Skill 记录时会自动选中 |

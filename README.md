@@ -186,13 +186,13 @@ For Claude Code user scope, the Skill should then be present at `~/.claude/skill
 You can also copy `skills/lian` directly into the host's Skill directory (for Claude Code: `~/.claude/skills/lian` for user scope, or `<project>/.claude/skills/lian` for project scope; for Codex: `~/.agents/skills/lian` or `<project>/.agents/skills/lian`). When only the Skill is present, the Agent first runs a read-only detection:
 
 ```bash
-python3 <Skill directory>/scripts/setup.py --detect --json
+python3 <Skill directory>/setup.py --detect --json
 ```
 
 It then shows the version, platform, source, install directory, and scope, and runs the installer without `--detect` only after obtaining explicit consent:
 
 ```bash
-python3 <Skill directory>/scripts/setup.py
+python3 <Skill directory>/setup.py
 ```
 
 Available options include `--wheel <path>` and `--wheel-sha256 <sha>`, `--version <version>`, `--host claude-code|codex`, `--scope user|project`, `--install-dir <dir>`, `--dry-run`, `--json`, `--uninstall`, and `--prune-runtimes`. A compatible existing runtime is reused; otherwise the wheel is installed into an isolated venv. If no matching wheel is available, build one from this repository with `python3 scripts/build-skill.py wheel` (output: `dist/lian_analyzer-0.1.0-py3-none-linux_x86_64.whl`) and supply its absolute path and SHA-256.
@@ -222,7 +222,7 @@ Uninstall:
 bash scripts/install-skill.sh --uninstall
 
 # Skill-only installation
-python3 <Skill directory>/scripts/setup.py --uninstall
+python3 <Skill directory>/setup.py --uninstall
 ```
 
 Uninstall removes the MCP registration, unmodified Skill copies, and runtimes managed by the installer. To clean up old managed runtimes other than the current and previous ones, use `--prune-runtimes`.
