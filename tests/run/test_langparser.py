@@ -14,7 +14,7 @@ from lian.config import lang_config
 from lian.config.constants import EVENT_KIND
 from lian.events.default_event_handlers.add_var_decl import adjust_variable_decls
 from lian.events.handler_template import EventData
-from lian.lang import arkts_parser, common_parser
+from lian.lang import arkts_parser, common_parser, typescript_parser
 from lian.lang.lang_analysis import GIRParser, GIRProcessing
 from lian.util.readable_gir import ReadableGir
 
@@ -340,6 +340,146 @@ class Demo {
         ):
             self.assertIn(expected, present_ops)
 
+    def test_multilanguage_core_constructs(self):
+        cases = [
+            (
+                "javascript",
+                """
+class Box {
+    run(x) {
+        let a = x + 1;
+        this.v = arr[0];
+        let b = this.v;
+        if (b > 0) {
+            return this.helper(a);
+        }
+        return b;
+    }
+}
+""",
+                ("class_decl", "method_decl", "field_write", "field_read", "array_read", "if_stmt", "object_call_stmt", "return_stmt"),
+            ),
+            (
+                "typescript",
+                """
+class Box {
+    run(x: number): number {
+        let a = x + 1;
+        this.v = arr[0];
+        let b = this.v;
+        while (b < 3) {
+            b = b + 1;
+        }
+        return this.helper(a);
+    }
+}
+""",
+                ("class_decl", "method_decl", "field_write", "field_read", "array_read", "while_stmt", "object_call_stmt", "return_stmt"),
+            ),
+            (
+                "c",
+                """
+int run(int x, int *arr) {
+    int a = x + 1;
+    int b = arr[0];
+    if (b > 0) {
+        return o.m(a);
+    }
+    for (int i = 0; i < 3; i++) {
+        a = a + i;
+    }
+    return a;
+}
+""",
+                ("method_decl", "array_read", "if_stmt", "for_stmt", "object_call_stmt", "return_stmt"),
+            ),
+            (
+                "go",
+                """
+package p
+func run(x int, arr []int) int {
+    a := x + 1
+    b := arr[0]
+    if b > 0 {
+        return o.m(a)
+    }
+    return b
+}
+""",
+                ("method_decl", "array_read", "if_stmt", "object_call_stmt", "return_stmt"),
+            ),
+            (
+                "php",
+                """<?php
+class Box {
+    function run($x, $arr) {
+        $a = $x + 1;
+        $this->v = $arr[0];
+        $b = $this->v;
+        if ($b > 0) {
+            return $this->helper($a);
+        }
+        return $b;
+    }
+}
+""",
+                ("class_decl", "method_decl", "field_write", "field_read", "array_read", "if_stmt", "object_call_stmt", "return_stmt"),
+            ),
+            (
+                "rust",
+                """
+fn run(x: i32, arr: &[i32]) -> i32 {
+    let a = x + 1;
+    let b = arr[0];
+    if b > 0 {
+        return o.m(a);
+    }
+    return b;
+}
+""",
+                ("method_decl", "array_read", "if_stmt", "object_call_stmt", "return_stmt"),
+            ),
+            (
+                "csharp",
+                """
+class Box {
+    int Run(int x, int[] arr) {
+        var a = x + 1;
+        var b = arr[0];
+        if (b > 0) {
+            return o.M(a);
+        }
+        return b;
+    }
+}
+""",
+                ("class_decl", "method_decl", "array_read", "if_stmt", "object_call_stmt", "return_stmt"),
+            ),
+            (
+                "ruby",
+                """
+class Box
+  def run(x, arr)
+    a = x + 1
+    b = arr[0]
+    if b > 0
+      return o.m(a)
+    end
+    return b
+  end
+end
+""",
+                ("class_decl", "method_decl", "array_read", "if_stmt", "object_call_stmt", "return_stmt"),
+            ),
+        ]
+        for lang, code, expected_ops in cases:
+            with self.subTest(lang=lang):
+                rows = parse_stage1(lang, code)
+                assert_valid_gir_invariants(self, rows, f"{lang}-core")
+                present_ops = {r["operation"] for r in rows}
+                for expected in expected_ops:
+                    self.assertIn(expected, present_ops, f"{lang}: missing {expected} in {sorted(present_ops)}")
+
 
 class TestCommonParserSharedHandlers(unittest.TestCase):
     def test_common_parser_exports_shared_handlers(self):
@@ -355,6 +495,8 @@ class TestCommonParserSharedHandlers(unittest.TestCase):
             "return_statement", "break_statement", "continue_statement",
             "throw_statement", "await_expression",
             "if_statement", "while_statement", "dowhile_statement",
+            "string_literal", "field_read_expression", "array_read_expression",
+            "update_expression", "goto_statement", "yield_statement", "yield_expression",
         ):
             self.assertTrue(hasattr(common_parser.Parser, attr), f"missing common_parser.Parser.{attr}")
 
@@ -403,6 +545,80 @@ class TestCommonParserSharedHandlers(unittest.TestCase):
         js_rows = parse_stage1("javascript", "do { x = 1; } while (c);")
         assert_valid_gir_invariants(self, js_rows, "js-dowhile")
         self.assertTrue(_ops(js_rows, "dowhile_stmt"))
+
+    def test_shared_yield_across_languages(self):
+        cases = [
+            ("python", "def g(x):\n    yield x\n", None),
+            ("javascript", "function* g(x) { yield x; }", None),
+            ("typescript", "function* g(x: number) { yield x; }", None),
+            ("arkts", "function* g(x: number) { yield x; }", arkts_parser.Parser),
+            ("php", "<?php function g($x) { yield $x; }", None),
+            ("csharp", "class C { System.Collections.IEnumerable G(int x) { yield return x; } }", None),
+            ("ruby", "def g(x)\n  yield x\nend\n", None),
+        ]
+        for lang, code, override in cases:
+            with self.subTest(lang=lang):
+                rows = parse_stage1(lang, code, parser_override=override)
+                assert_valid_gir_invariants(self, rows, f"{lang}-yield")
+                yields = _ops(rows, "yield_stmt")
+                self.assertEqual(len(yields), 1, f"{lang}: expected 1 yield_stmt, got {rows}")
+                self.assertTrue(yields[0].get("name"), f"{lang}: empty yield name in {yields[0]}")
+
+    def test_shared_goto_across_languages(self):
+        cases = [
+            ("c", "void f() { goto end; end: return; }", "end"),
+            ("go", "package p\nfunc f() { goto end\nend:\n return }", "end"),
+            ("php", "<?php function f() { goto end; end: return; }", "end"),
+            ("csharp", "class C { void F(int x) { switch (x) { case 1: goto case 2; case 2: break; } } }", "case 2"),
+        ]
+        for lang, code, expected_name in cases:
+            with self.subTest(lang=lang):
+                rows = parse_stage1(lang, code)
+                assert_valid_gir_invariants(self, rows, f"{lang}-goto")
+                gotos = _ops(rows, "goto_stmt")
+                self.assertEqual(len(gotos), 1, f"{lang}: expected 1 goto_stmt, got {rows}")
+                self.assertEqual(gotos[0].get("name"), expected_name)
+
+    def test_shared_update_expression_across_languages(self):
+        cases = [
+            ("java", "class C { void f() { int x = 0; int a = ++x; int b = x++; o.f++; arr[0]++; } }", None),
+            ("javascript", "function f() { let x = 0; let a = ++x; let b = x++; o.f++; arr[0]++; }", None),
+            ("typescript", "function f() { let x = 0; let a = ++x; let b = x++; o.f++; arr[0]++; }", None),
+            ("arkts", "function f() { let x = 0; let a = ++x; let b = x++; o.f++; arr[0]++; }", arkts_parser.Parser),
+            ("php", "<?php function f() { $x = 0; $a = ++$x; $b = $x++; $o->f++; $arr[0]++; }", None),
+        ]
+        for lang, code, override in cases:
+            with self.subTest(lang=lang):
+                rows = parse_stage1(lang, code, parser_override=override)
+                assert_valid_gir_invariants(self, rows, f"{lang}-update")
+                self.assertTrue(_ops(rows, "field_read"), f"{lang}: missing field_read")
+                self.assertTrue(_ops(rows, "field_write"), f"{lang}: missing field_write")
+                self.assertTrue(_ops(rows, "array_read"), f"{lang}: missing array_read")
+                self.assertTrue(_ops(rows, "array_write"), f"{lang}: missing array_write")
+                plus_assigns = [r for r in _ops(rows, "assign_stmt") if r.get("operator") == "+" and r.get("operand2") == "1"]
+                self.assertEqual(len(plus_assigns), 4, f"{lang}: expected 4 increment ops, got {plus_assigns}")
+
+    def test_csharp_label_statement_parses_body_once(self):
+        rows = parse_stage1("csharp", "class C { void F() { done: x = 1; } }")
+        assert_valid_gir_invariants(self, rows, "csharp-label")
+        self.assertEqual(len(_ops(rows, "label_stmt")), 1)
+        writes = [r for r in _ops(rows, "assign_stmt") if r.get("target") == "x" and r.get("operand") == "1"]
+        self.assertEqual(len(writes), 1, f"labeled statement body duplicated: {writes}")
+
+    def test_arkts_inherits_typescript_parser_and_core_constructs(self):
+        self.assertTrue(issubclass(arkts_parser.Parser, typescript_parser.Parser))
+        self.assertEqual(arkts_parser.Parser.IDENTIFIER_NODE_TYPES, common_parser.Parser.IDENTIFIER_NODE_TYPES)
+        p = arkts_parser.Parser(_OPTIONS, types.SimpleNamespace(original_path="test.ets"))
+        self.assertNotIn("shorthand_property_identifier", p._literal_map)
+        rows = parse_stage1(
+            "arkts",
+            "class Demo { run(x: number): number { let y = x + 1; this.v = arr[0]; return this.h(y); } }",
+            parser_override=arkts_parser.Parser,
+        )
+        assert_valid_gir_invariants(self, rows, "arkts-core")
+        ops = {r["operation"] for r in rows}
+        for op in ("class_decl", "method_decl", "field_write", "array_read", "object_call_stmt", "return_stmt"):
+            self.assertIn(op, ops)
 
 
 class TestLangParserCorpus(unittest.TestCase):
