@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Copy the Lian Skill into a coding agent and register the Lian MCP server.
-# The engine must already be installed (see install.sh), otherwise the Skill is copied
-# and the missing runtime is reported for a later retry.
+# Complete Lian Skill installer for Linux x86_64 / WSL 2 Ubuntu x86_64.
+# Builds the engine wheel when needed, then installs the runtime, copies the
+# Skill and registers the lian-skill MCP server through skills/lian/scripts/setup.py.
 set -euo pipefail
 directory=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-exec python3 "$directory/install.py" skill "$@"
+exec python3 "$directory/build-skill.py" install "$@"

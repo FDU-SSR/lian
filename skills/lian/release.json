@@ -8,13 +8,10 @@
     "linux_x86_64": {
       "wheel": "lian_analyzer-0.1.0-py3-none-linux_x86_64.whl",
       "source": "build-from-checkout"
-    },
-    "windows_x86_64": {
-      "wheel": "lian_analyzer-0.1.0-py3-none-win_amd64.whl",
-      "source": "build-from-checkout"
     }
   },
   "notes": [
-    "Compute the checksum of the locally built candidate wheel. Release artifact URLs and checksums are recorded at publication."
+    "Build the Linux x86_64 candidate wheel from the repository checkout with `python3 scripts/build-skill.py wheel`; compute its SHA-256 for local acceptance with --wheel-sha256.",
+    "Release artifact URLs and checksums are recorded at publication; only Linux x86_64 (including WSL 2 Ubuntu x86_64) is supported."
   ]
 }

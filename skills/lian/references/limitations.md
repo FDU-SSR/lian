@@ -18,15 +18,15 @@
 | 非 Python 的语义查询 | 未验证 | `capabilities` 只把 Python 的语义查询标为 verified；其他 13 种语言仅通过解析冒烟（`parse.verified`），不要宣称支持数据流查询 |
 | 多语言混合项目自动选择 | 未提供 | `analyze` 返回 `ambiguous_languages`，需显式 `--language` |
 | 默认污点规则覆盖所有安全场景 | 仅默认规则 | 用 `--additional-settings` 自定义 source/sink（[taint.md](taint.md)） |
-| 其他宿主（Codex/A3）自动安装 | 候选阶段仅 Claude Code 脚本；Codex 为配置级适配 | 见 [installation.md](installation.md) |
-| Windows 原生宿主直接驱动 WSL 引擎 | 不支持 | 使用 Windows 原生 x86_64 引擎（`py3-none-win_amd64` wheel）或在 WSL 2 x86_64 Ubuntu 内运行宿主与引擎；macOS/ARM 不支持 |
+| Claude Code / Codex 之外的宿主 | 未支持 | 仅在 Linux/WSL 内支持 Claude Code 与 Codex；其他宿主不自动复制 Skill 或注册 MCP（见 [installation.md](installation.md)） |
+| 在 WSL 内混用 Windows 侧宿主或引擎 | 不支持 | 宿主与引擎都在 WSL 2 Ubuntu x86_64 内运行；安装器会拒绝指向 Windows 可执行文件的 `claude` |
 
 ## 平台与资源
 
-- 0.1.0 随匹配 wheel 提供 `linux_x86_64`（`.so`，含未验证的 `abc`）与 `windows_x86_64`（`.dll`，不含 `abc`）解析器；`lian capabilities` 的 `parsers` 只列磁盘实际存在的文件，缺失项在 `missing_parsers`，`parse`/`query` 按平台分别报告。macOS/ARM 不在支持范围。
+- 0.1.0 仅随 Linux x86_64 wheel 提供 Linux 解析器（`.so`，含未验证的 `abc`）；Windows 原生安装与 macOS/ARM 均不支持，WSL 2 Ubuntu x86_64 使用同一 Linux wheel。`lian capabilities` 的 `parsers` 只列磁盘实际存在的文件，缺失项在 `missing_parsers`，`parse`/`query` 报告当前平台能力。
 - 只支持 Python 3.10+。大型项目可能较慢：可用 `--timeout`、`--async`、`--enable-context-budget`；超时或失败不会覆盖上一次成功结果。
 - 默认排除 `.git`、`.hg`、`.svn`、`.venv`、`venv`、`node_modules`、`__pycache__`、`build`、`dist` 并尊重 `.gitignore`；需要分析其中文件时用 `--include`。`--include` 与 `--no-gitignore` 会记录在运行信息中，影响结果复用。
-- CLI 与 MCP 各自启动的进程共享 `LIAN_WORKSPACE` 下的 `runs.json`；如果安装器为 MCP 配置了专用工作区（如 `installation/workspace`），在终端使用 CLI 时设置同样的 `LIAN_WORKSPACE` 或在命令中传 `--workspace` 才能看到同一批运行。
+- CLI 与 MCP 各自启动的进程共享 `LIAN_WORKSPACE` 下的 `runs.json`；安装器生成的 `start-mcp.sh` 默认使用安装目录下的 `workspace/`，在终端使用 CLI 时设置同样的 `LIAN_WORKSPACE` 或在命令中传 `--workspace` 才能看到同一批运行。
 
 ## 证据表述要求
 

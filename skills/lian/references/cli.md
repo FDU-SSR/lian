@@ -31,7 +31,7 @@ JSON 错误对象：`schema_version`、`command`、`status`（通常 `error`）�
 
 ### `lian capabilities [--json]`
 
-输出当前平台两个维度的能力（来自 `capabilities.json`，由 `scripts/probe_capabilities.py` 实测生成，`current_capabilities()` 再按磁盘上实际存在的解析器收窄）：
+输出当前平台两个维度的能力（来自随包的 `capabilities.json`，其中的 `verified` 由能力探测实测记录；`current_capabilities()` 再按磁盘上实际存在的解析器收窄）：
 
 - `parse`: `{语言: {available, verified, version}}`——解析器能否加载并用最小样例解析。当前 `linux_x86_64` 上 13 种语言（python、java、javascript、typescript、c、cpp、csharp、go、php、ruby、rust、smali、llvm）通过解析冒烟；`abc` 仅有二进制未验证。
 - `query`: `{语言: {查询: {verified, version}}}`——真实样例验证过的语义查询。目前仅 Python：`call_graph`、`value_trace`、`flows_from`、`flows_to`、`taint_flows`。
@@ -89,7 +89,7 @@ JSON 错误对象：`schema_version`、`command`、`status`（通常 `error`）�
 
 查询前会核对源码快照：`stale` 时退出码 4 并提示重新分析。同名函数用 `--file`（`call-path` 用 `--from-file` / `--to-file`）消歧，否则退出码 6。
 
-`trace-value` 示例：
+`trace-value` 示例（仅示意字段结构，文件名和行号请替换为实际查询结果）：
 
 ```json
 {
@@ -97,14 +97,14 @@ JSON 错误对象：`schema_version`、`command`、`status`（通常 `error`）�
   "command": "query trace-value",
   "status": "no_path_observed",
   "version": "0.1.0",
-  "analyzed": "/abs/path/request_to_db.py",
+  "analyzed": "/abs/path/to/project",
   "analysis_finished": "2026-12-23 17:25:04",
   "source_found": true,
-  "source": {"file": "request_to_db.py", "line": 23, "symbol": "requested_username"},
-  "use": {"file": "request_to_db.py", "line": 26, "symbol": "username"},
+  "source": {"file": "handler.py", "line": 23, "symbol": "requested_user"},
+  "use": {"file": "handler.py", "line": 26, "symbol": "user"},
   "paths": [],
   "paths_omitted": 0,
-  "reaching_definitions": [{"file": "request_to_db.py", "line": 25, "operation": "assign_stmt"}]
+  "reaching_definitions": [{"file": "handler.py", "line": 25, "operation": "assign_stmt"}]
 }
 ```
 
@@ -120,13 +120,12 @@ JSON 错误对象：`schema_version`、`command`、`status`（通常 `error`）�
 
 ### `lian mcp serve`
 
-以 stdio 提供与 `lian-mcp.py` 同名同参数的 15 个 MCP 工具（原有 13 个加 `flows_from`、`flows_to`）；需要 `mcp` 包（`pip install 'lian-analyzer[mcp]'`）。工具名：`run_lian`、`current_run`、`use_run`、`list_methods`、`find_method`、`get_method_source`、`find_callers`、`call_path`、`trace_value`、`flows_from`、`flows_to`、`list_taint_flows`、`annotate_flows`、`annotate_calls`、`annotate_all`。
+以 stdio 提供 15 个 MCP 工具（原有 13 个加 `flows_from`、`flows_to`）；需要 `mcp` 包（`pip install 'lian-analyzer[mcp]'`）。工具名：`run_lian`、`current_run`、`use_run`、`list_methods`、`find_method`、`get_method_source`、`find_callers`、`call_path`、`trace_value`、`flows_from`、`flows_to`、`list_taint_flows`、`annotate_flows`、`annotate_calls`、`annotate_all`。
 
 ## 环境变量与 Python API
 
 - `LIAN_WORKSPACE`：工作区目录（默认 `/tmp/lian_workspace`）。
 - `LIAN_HOME`：可指向包含 `lib/` 或 `default_settings/` 的外部目录，覆盖包内资源。
-- `LIAN_SRC`：仅旧版 `lian-mcp.py` 兼容包装需要，指向引擎 `src` 目录或安装 wheel 的 `site-packages`。
 - 公共 Python API（T8）：`from lian.api import analyze, status, query, capabilities`。
   - `analyze(path, language=None, *, workspace=None, force=False, timeout=600, async_mode=False, include=None, respect_gitignore=True, additional_settings="", default_settings="", enable_p2=False, enable_context_budget=False, cores=1)` 返回与 `lian analyze <path> --json` 完全相同的字典。
   - `status(project, language=None, *, workspace=None, wait=False, timeout=600)` 对应 `lian status --json`。

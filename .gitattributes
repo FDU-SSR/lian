@@ -1,4 +1,3 @@
-/scripts/install.sh text eol=lf
 /scripts/install-skill.sh text eol=lf
-/skills/lian/scripts/setup.sh text eol=lf
-/integrations/lian-skill/runtime/engine.patch text eol=lf whitespace=-blank-at-eol
+/skills/lian/scripts/setup.py text eol=lf
+/agent-runtime/engine.patch text eol=lf whitespace=-blank-at-eol
