@@ -8,7 +8,6 @@ from lian.config import config
 from lian.util import util
 from lian.config.constants import LIAN_INTERNAL
 
-
 class _ParseCall:
     __slots__ = ("node", "statements", "replacement")
 
@@ -17,7 +16,6 @@ class _ParseCall:
         self.statements = statements
         self.replacement = replacement
 
-
 class _InitListCall:
     __slots__ = ("node", "statements", "array_list")
 
@@ -25,7 +23,6 @@ class _InitListCall:
         self.node = node
         self.statements = statements
         self.array_list = array_list
-
 
 class Parser(common_parser.Parser):
     def init(self):
@@ -126,7 +123,6 @@ class Parser(common_parser.Parser):
             {"import_stmt": {"name": include_name, "alias": include_name, "attrs": include_kind}},
         )
         return include_name
-
 
     def _run_trampoline(self, initial_step):
         if not isinstance(initial_step, types.GeneratorType):
@@ -232,21 +228,8 @@ class Parser(common_parser.Parser):
         return self._run_trampoline(self._dispatch_parse_step(node, statements, replacement))
 
     # 判断是不是“表达式”类型
-    def is_expression(self, node):
-        # return False
-        # 去“表达式”分发方法字典中查看是否有对应类型
-        return self.check_expression_handler(node) is not None
-
     # 处理“表达式”类型，找到对应的方法并执行
-    def expression(self, node, statements):
-        handler = self.check_expression_handler(node)
-        return handler(node, statements)
-
     # "表达式"类型分发方法
-    def check_expression_handler(self, node):
-        # 分发方法字典
-        return self.EXPRESSION_HANDLER_MAP.get(node.type, None)
-
     def assignment_expression(self, node, statements):
         left = self.find_child_by_field(node, "left")
         if left is None:
@@ -419,7 +402,30 @@ class Parser(common_parser.Parser):
     # 处理函数调用
     def call_expression(self, node, statements):
         function = self.find_child_by_field(node, "function")
-        shadow_name = yield _ParseCall(function, statements)
+        is_object_call = False
+        shadow_object = None
+        shadow_field = None
+        shadow_name = None
+
+        if function is not None and function.type == "field_expression":
+            shadow_object = yield _ParseCall(self.find_child_by_field(function, "argument"), statements)
+            shadow_field = self.read_node_text(self.find_child_by_field(function, "field"))
+            is_object_call = True
+        elif function is not None and function.type == "qualified_identifier":
+            scope = self.find_child_by_field(function, "scope")
+            name_node = self.find_child_by_field(function, "name")
+            if scope is not None and name_node is not None:
+                shadow_object = (
+                    self.read_node_text(scope)
+                    if scope.type in ("namespace_identifier", "type_identifier", "identifier")
+                    else (yield _ParseCall(scope, statements))
+                )
+                shadow_field = self.read_node_text(name_node)
+                is_object_call = True
+            else:
+                shadow_name = yield _ParseCall(function, statements)
+        else:
+            shadow_name = yield _ParseCall(function, statements)
 
         arguments = self.find_child_by_field(node, "arguments")
         arg_list = []
@@ -431,7 +437,10 @@ class Parser(common_parser.Parser):
                 arg_list.append((yield _ParseCall(child, statements)))
 
         tmp_return = self.tmp_variable()
-        self.append_stmts(statements,  node, {"call_stmt": {"target": tmp_return, "name": shadow_name, "positional_args": arg_list}})
+        if is_object_call:
+            self.append_stmts(statements, node, {"object_call_stmt": {"target": tmp_return, "receiver": shadow_object, "name": shadow_field, "positional_args": arg_list}})
+        else:
+            self.append_stmts(statements, node, {"call_stmt": {"target": tmp_return, "name": shadow_name, "positional_args": arg_list}})
 
         # 返回到全局变量
         return tmp_return
@@ -526,7 +535,6 @@ class Parser(common_parser.Parser):
             return tmp_var
         # 对于前置形式，返回更新后的值
         return shadow_expression
-
 
     # 类型转换表达式
     def cast_expression(self, node, statements):
@@ -710,26 +718,7 @@ class Parser(common_parser.Parser):
         ]
 
     # 常量
-    def is_literal(self, node):
-        return self.obtain_literal_handler(node) is not None
-
-    def literal(self, node, statements, replacement):
-        handler = self.obtain_literal_handler(node)
-        return handler(node, statements, replacement)
-
-    def obtain_literal_handler(self, node):
-        return self.LITERAL_MAP.get(node.type, None)
-
     # 数字常量
-    def regular_number_literal(self, node, statements, replacement):
-        value = self.read_node_text(node)
-        value = self.common_eval(value)
-        return str(value)
-
-    def regular_literal(self, node, statements, replacement):
-        content = self.read_node_text(node)
-        return self.CONSTANTS_MAP.get(content, content)
-
     def concatenated_string(self, node, statements, replacement):
         replacement = []
         ret = ""
@@ -742,7 +731,6 @@ class Parser(common_parser.Parser):
                     ret += parsed[q + 1:-1]
                 else:
                     ret += parsed[1:-1]
-
 
         if replacement:
             for r in replacement:
@@ -761,17 +749,6 @@ class Parser(common_parser.Parser):
         return self.read_node_text(node)
 
     # 声明类型
-    def is_declaration(self, node):
-        # return False
-        return self.check_declaration_handler(node) is not None
-
-    def declaration(self, node, statements):
-        handler = self.check_declaration_handler(node)
-        return handler(node, statements)
-
-    def check_declaration_handler(self, node):
-        return self.DECLARATION_HANDLER_MAP.get(node.type, None)
-
     # 用于寻找所有modifiers，并添加到modifiers列表中。其可能位于ast的不同层级。
     def search_for_modifiers(self, input_node, modifiers):
         for m in ["storage_class_specifier", "type_qualifier", "attribute_specifier", "attribute_declaration",
@@ -930,7 +907,6 @@ class Parser(common_parser.Parser):
 
         self.append_stmts(statements,  node, {"parameter_decl": {"attrs": modifiers, "data_type": shadow_type, "name": shadow_name}})
 
-
     STRUCT_TYPE_MAP = {
         "struct_specifier": "struct",
         "union_specifier": "union"
@@ -1028,7 +1004,6 @@ class Parser(common_parser.Parser):
                                              {"attrs": attr_copy,
                                               "data_type": shadow_decl_type_copy,
                                               "name": shadow_declarator}})
-
 
                 gir_node["fields"].extend(field_statements)
 
@@ -1476,7 +1451,6 @@ class Parser(common_parser.Parser):
                                         "operand": shadow_value,
                                         "data_type": shadow_type}})
 
-
     def enum_declaration(self, node, statements):
         # 枚举体的名称
         child_node = ["name", "underlying_type"]
@@ -1522,16 +1496,6 @@ class Parser(common_parser.Parser):
     # ----------------------------------------------------------------------------
 
     # 语句
-    def is_statement(self, node):
-        return self.check_statement_handler(node) is not None
-
-    def statement(self, node, statements):
-        handler = self.check_statement_handler(node)
-        return handler(node, statements)
-
-    def check_statement_handler(self, node):
-        return self.STATEMENT_HANDLER_MAP.get(node.type, None)
-
     def return_statement(self, node, statements):
         shadow_name = ""
         for child in node.named_children:
@@ -1760,5 +1724,3 @@ class Parser(common_parser.Parser):
         return 0
     # ----------------------------------------------------------------------------
 
-    def is_comment(self, node):
-        return node.type == "comment"

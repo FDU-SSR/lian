@@ -184,20 +184,8 @@ class Parser(common_parser.Parser):
     def empty(self, node, statements, replacement = []):
         pass
 
-    def obtain_literal_handler(self, node: Node):
-        return self.LITERAL_MAP.get(node.type, None)
-
-    def check_declaration_handler(self, node: Node):
-        return self.DECLARATION_HANDLER_MAP.get(node.type, None)
-
     def check_expression_handler(self, node_type):
         return self.EXPRESSION_HANDLER_MAP.get(node_type, None)
-
-    def is_comment(self, node: Node):
-        return node.type in ["line_comment", "block_comment"]
-
-    def is_identifier(self, node: Node):
-        return node.type == "identifier"
 
     def keyword_literal(self, node, statements, replacement):
         name = self.read_node_text(node)
@@ -213,9 +201,6 @@ class Parser(common_parser.Parser):
         if name[0] in ["%", "@"]:
             return self.LLVM_PREFIX + name[1:]
         return name
-
-    def regular_literal(self, node: Node, statements: list, replacement: list):
-        return self.read_node_text(node)
 
     def regular_constants(self, node: Node, statements: list, replacement: list):
         content = self.read_node_text(node)
@@ -235,13 +220,6 @@ class Parser(common_parser.Parser):
 
     def string(self, node: Node, statements: list, replacement: list):
         return self.read_node_text(node)
-
-    def is_literal(self, node: Node):
-        return self.obtain_literal_handler(node) is not None
-
-    def literal(self, node: Node, statements: list, replacement):
-        handler = self.obtain_literal_handler(node)
-        return handler(node, statements, replacement)
 
     def parse_type_and_value(self, node: Node, statements: list) -> tuple[str, str]:
         shadow_type = self.parse_only_type(node, statements)
@@ -290,13 +268,6 @@ class Parser(common_parser.Parser):
         self.parse(body, decl["body"])
         self.append_stmts(statements, node, {"method_decl": decl})
 
-    def is_declaration(self, node: Node):
-        return self.check_declaration_handler(node) is not None
-
-    def declaration(self, node: Node, statements: list):
-        handler = self.check_declaration_handler(node)
-        return handler(node, statements)
-
     def module_asm_stmt(self, node: Node, statements: list):
         asm = self.find_child_by_type(node, "asm")
         if asm:
@@ -318,7 +289,6 @@ class Parser(common_parser.Parser):
         raw_type = self.read_node_text(type_node)
 
         shadow_type, shadow_value = self.parse_type_and_value(type_and_value, statements)
-
 
         if raw_type.startswith("%struct."):
             counter = -1
@@ -471,7 +441,6 @@ class Parser(common_parser.Parser):
         type_node = node.children[0]
         shadow_type = self.parse(type_node, statements)
 
-
         raw_data = self.read_node_text(node)
         if "*" in raw_data:
             if "**" in raw_data:
@@ -481,16 +450,6 @@ class Parser(common_parser.Parser):
         # if "[" in raw_data:
         #     return shadow_type + "[]"
         return shadow_type
-
-    def check_statement_handler(self, node: Node):
-        return self.STATEMENT_HANDLER_MAP.get(node.type, None)
-
-    def is_statement(self, node: Node):
-        return self.check_statement_handler(node) is not None
-
-    def statement(self, node: Node, statements: list):
-        handler = self.check_statement_handler(node)
-        return handler(node, statements)
 
     def parse_type(self, node, statements) -> str:
         type_node = node.named_children[0]
@@ -1318,7 +1277,6 @@ class Parser(common_parser.Parser):
             }
         })
         return pointer_value
-
 
     def fence_stmt(self, node: Node, statements: list):
         pass

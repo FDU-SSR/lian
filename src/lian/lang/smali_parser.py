@@ -5,7 +5,6 @@ import re
 
 _TYPE_LIST = ['variable', 'parameter', 'number', 'string', 'float', 'character', 'identifier', 'list', 'body', 'class_identifier']
 
-
 class Parser(common_parser.Parser):
     def init(self):
         self._reset_method_state()
@@ -19,8 +18,6 @@ class Parser(common_parser.Parser):
         self.latest_label = None
         self.tmp_exception = None
         self.tmp_return = None
-    def is_comment(self, node):
-        return node.type == "comment"
         #pass
 
     def is_identifier(self, node):
@@ -39,13 +36,6 @@ class Parser(common_parser.Parser):
             "null":self.regular_literal
         }
         return LITERAL_MAP.get(node.type, None)
-
-    def is_literal(self, node):
-        return self.obtain_literal_handler(node) is not None
-
-    def literal(self, node, statements, replacement):
-        handler = self.obtain_literal_handler(node)
-        return handler(node, statements, replacement)
 
     def string_literal(self, node, statements, replacement):
         replacement = []
@@ -72,9 +62,6 @@ class Parser(common_parser.Parser):
         value = self.common_eval(value)
         return self.read_node_text(node)
 
-    def regular_literal(self, node, statements, replacement):
-        return self.read_node_text(node)
-
     def check_declaration_handler(self, node):
         DECLARATION_HANDLER_MAP = {
             "class_definition": self.class_definition,
@@ -99,13 +86,6 @@ class Parser(common_parser.Parser):
         }
         return DECLARATION_HANDLER_MAP.get(node.type, None)
 
-    def is_declaration(self, node):
-        return self.check_declaration_handler(node) is not None
-
-    def declaration(self, node, statements):
-        handler = self.check_declaration_handler(node)
-        return handler(node, statements)
-
     def check_expression_handler(self, node):
         EXPRESSION_HANDLER_MAP = {
             "expression": self.primary_expression
@@ -113,26 +93,12 @@ class Parser(common_parser.Parser):
 
         return EXPRESSION_HANDLER_MAP.get(node.type, None)
 
-    def is_expression(self, node):
-        return self.check_expression_handler(node) is not None
-
-    def expression(self, node, statements):
-        handler = self.check_expression_handler(node)
-        return handler(node, statements)
-
     def check_statement_handler(self, node):
         STATEMENT_HANDLER_MAP = {
             "label" : self.label_statement,
             "jmp_label": self.label_statement,
         }
         return STATEMENT_HANDLER_MAP.get(node.type, None)
-
-    def is_statement(self, node):
-        return self.check_statement_handler(node) is not None
-
-    def statement(self, node, statements):
-        handler = self.check_statement_handler(node)
-        return handler(node, statements)
 
     def primary_expression(self, node, statements):
         opcode = self.find_child_by_type(node, "opcode")
@@ -428,7 +394,6 @@ class Parser(common_parser.Parser):
                                'float-to-double','double-to-int','double-to-long',
                                'double-to-float','int-to-byte','int-to-char','int-to-short']:
             return self.unary_expression(node, statements, 'cast')
-
 
     def unary_expression(self, node, statements,op):
         dest = self.parse(node.named_children[1], statements)

@@ -76,7 +76,7 @@ def remove_unnecessary_tmp_variables_in_list(stmts: list):
     
     # Statement types that can generate temporary variables
     CAN_OPTIMIZE_OPS = {
-        "array_read", "assign_stmt", "call_stmt", "addr_of", 
+        "array_read", "assign_stmt", "call_stmt", "object_call_stmt", "addr_of", 
         "field_read", "asm_stmt", "mem_read", "type_cast_stmt", "new_object"
     }
     

@@ -8,7 +8,6 @@ from lian.config.constants import ABC_INTERNAL as AnalyzerInternal
 from lian.config.constants import LIAN_INTERNAL
 from lian.util import util
 
-
 class Parser(common_parser.Parser):
 
     def init(self):
@@ -145,15 +144,6 @@ class Parser(common_parser.Parser):
             "identifier": self.identifier_expression,
             "parenthesized_lvalue": self.parenthesized_lvalue_expression,
         }
-
-    def check_expression_handler(self, node):
-        return self.EXPRESSION_HANDLER_MAP.get(node.type, None)
-
-    def check_declaration_handler(self, node):
-        return self.DECLARATION_HANDLER_MAP.get(node.type, None)
-
-    def check_statement_handler(self, node):
-        return self.STATEMENT_HANDLER_MAP.get(node.type, None)
 
     def function_declaration(self, node, statements):
         header_node = self.find_child_by_type(node, "function_header")
@@ -1424,43 +1414,6 @@ class Parser(common_parser.Parser):
             return self.expression(inner, statements)
         return self.read_node_text(node)
 
-    def is_comment(self, node):
-        return node.type in ["line_comment", "block_comment", "comment"]
-
-    def is_identifier(self, node):
-        return node.type == "identifier"
-
-    def is_literal(self, node):
-        return self.obtain_literal_handler(node) is not None
-
-    def is_expression(self, node):
-        return self.check_expression_handler(node) is not None
-
-    def is_statement(self, node):
-
-        return self.check_statement_handler(node) is not None
-
-    def is_declaration(self, node):
-        return self.check_declaration_handler(node) is not None
-
-    def obtain_literal_handler(self, node):
-        LITERAL_MAP = {
-        }
-        return LITERAL_MAP.get(node.type, None)
-
-    def literal(self, node, statements, replacement):
-        handler = self.obtain_literal_handler(node)
-        return handler(node, statements, replacement)
-
-    def expression(self, node, statements):
-        handler = self.check_expression_handler(node)
-
-        return handler(node, statements)
-
-    def declaration(self, node, statements):
-        handler = self.check_declaration_handler(node)
-        return handler(node, statements)
-
     def statement(self, node, statements):
         if node.type == "statement":
             if not node.children:
@@ -1473,6 +1426,5 @@ class Parser(common_parser.Parser):
                 return self.declaration(node, statements)
             return
         return handler(node, statements)
-
 
 ABCParser = Parser

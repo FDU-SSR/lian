@@ -13,6 +13,8 @@ _HEX_STRING_RE = re.compile(r'^(\\x([0-9a-fA-F]{2}))+$')
 
 
 class Parser:
+    COMMENT_NODE_TYPES = frozenset({"comment", "line_comment", "block_comment"})
+    IDENTIFIER_NODE_TYPES = frozenset({"identifier"})
     PURE_LITERAL_INITIALIZER_NODE_TYPES = frozenset({
         "number_literal",
         "char_literal",
@@ -99,9 +101,260 @@ class Parser:
         # }
 
         self.init()
+        if self._literal_map is None and hasattr(self, "LITERAL_MAP") and type(self).literal is Parser.literal:
+            self._literal_map = self.LITERAL_MAP
+        if self._declaration_map is None and hasattr(self, "DECLARATION_HANDLER_MAP") and type(self).declaration is Parser.declaration:
+            self._declaration_map = self.DECLARATION_HANDLER_MAP
+        if self._expression_map is None and hasattr(self, "EXPRESSION_HANDLER_MAP") and type(self).expression is Parser.expression:
+            self._expression_map = self.EXPRESSION_HANDLER_MAP
+        if self._statement_map is None and hasattr(self, "STATEMENT_HANDLER_MAP") and type(self).statement is Parser.statement:
+            self._statement_map = self.STATEMENT_HANDLER_MAP
 
     def init(self):
         pass
+
+    def is_comment(self, node):
+        return node is not None and node.type in self.COMMENT_NODE_TYPES
+
+    def is_identifier(self, node):
+        return node is not None and node.type in self.IDENTIFIER_NODE_TYPES
+
+    def first_named_child(self, node):
+        return next((c for c in node.named_children if not self.is_comment(c)), None)
+
+    def obtain_literal_handler(self, node):
+        if node is None:
+            return None
+        handler_map = self._literal_map if self._literal_map is not None else getattr(self, "LITERAL_MAP", None)
+        return handler_map.get(node.type, None) if handler_map is not None else None
+
+    def is_literal(self, node):
+        return self.obtain_literal_handler(node) is not None
+
+    def literal(self, node, statements, replacement):
+        handler = self.obtain_literal_handler(node)
+        return handler(node, statements, replacement)
+
+    def check_declaration_handler(self, node):
+        if node is None:
+            return None
+        handler_map = self._declaration_map if self._declaration_map is not None else getattr(self, "DECLARATION_HANDLER_MAP", None)
+        return handler_map.get(node.type, None) if handler_map is not None else None
+
+    def is_declaration(self, node):
+        return self.check_declaration_handler(node) is not None
+
+    def declaration(self, node, statements):
+        handler = self.check_declaration_handler(node)
+        return handler(node, statements)
+
+    def check_expression_handler(self, node):
+        if node is None:
+            return None
+        handler_map = self._expression_map if self._expression_map is not None else getattr(self, "EXPRESSION_HANDLER_MAP", None)
+        return handler_map.get(node.type, None) if handler_map is not None else None
+
+    def is_expression(self, node):
+        return self.check_expression_handler(node) is not None
+
+    def expression(self, node, statements):
+        handler = self.check_expression_handler(node)
+        return handler(node, statements)
+
+    def check_statement_handler(self, node):
+        if node is None:
+            return None
+        handler_map = self._statement_map if self._statement_map is not None else getattr(self, "STATEMENT_HANDLER_MAP", None)
+        return handler_map.get(node.type, None) if handler_map is not None else None
+
+    def is_statement(self, node):
+        return self.check_statement_handler(node) is not None
+
+    def statement(self, node, statements):
+        handler = self.check_statement_handler(node)
+        return handler(node, statements)
+
+    # ---------- Shared AST Handlers ----------
+
+    def regular_literal(self, node, statements, replacement):
+        content = self.read_node_text(node)
+        constants_map = getattr(self, "CONSTANTS_MAP", None)
+        if constants_map is not None:
+            return constants_map.get(content, content)
+        return content
+
+    def regular_number_literal(self, node, statements, replacement):
+        return str(self.common_eval(self.read_node_text(node)))
+
+    def this_literal(self, node, statements, replacement):
+        return self.global_this()
+
+    def super_literal(self, node, statements, replacement):
+        return self.global_super()
+
+    def empty_statement(self, node, statements):
+        return ""
+
+    def binary_expression(self, node, statements):
+        left = self.find_child_by_field(node, "left")
+        right = self.find_child_by_field(node, "right")
+        operator = self.find_child_by_field(node, "operator")
+        shadow_operator = self.read_node_text(operator)
+        shadow_left = self.parse(left, statements)
+        shadow_right = self.parse(right, statements)
+        tmp_var = self.tmp_variable()
+        self.append_stmts(statements, node, {
+            "assign_stmt": {
+                "target": tmp_var,
+                "operator": shadow_operator,
+                "operand": shadow_left,
+                "operand2": shadow_right,
+            }
+        })
+        return tmp_var
+
+    def unary_expression(self, node, statements):
+        operand = self.find_child_by_field(node, "operand")
+        if operand is None:
+            operand = self.find_child_by_field(node, "argument")
+        operator = self.find_child_by_field(node, "operator")
+        shadow_operator = self.read_node_text(operator)
+        shadow_operand = self.parse(operand, statements)
+        tmp_var = self.tmp_variable()
+        self.append_stmts(statements, node, {
+            "assign_stmt": {
+                "target": tmp_var,
+                "operator": shadow_operator,
+                "operand": shadow_operand,
+            }
+        })
+        return tmp_var
+
+    def return_statement(self, node, statements):
+        shadow_name = ""
+        name = self.first_named_child(node)
+        if name is not None:
+            shadow_name = self.parse(name, statements)
+        self.append_stmts(statements, node, {"return_stmt": {"name": shadow_name}})
+        return shadow_name
+
+    def _jump_statement(self, node, statements, op):
+        shadow_name = ""
+        label = self.find_child_by_field(node, "label")
+        if label is not None:
+            shadow_name = self.read_node_text(label)
+        else:
+            name = self.first_named_child(node)
+            if name is not None:
+                shadow_name = self.parse(name, statements) or self.read_node_text(name)
+        self.append_stmts(statements, node, {op: {"name": shadow_name}})
+
+    def break_statement(self, node, statements):
+        self._jump_statement(node, statements, "break_stmt")
+
+    def continue_statement(self, node, statements):
+        self._jump_statement(node, statements, "continue_stmt")
+
+    def throw_statement(self, node, statements):
+        expr = self.first_named_child(node)
+        shadow_expr = self.parse(expr, statements) if expr is not None else ""
+        self.append_stmts(statements, node, {"throw_stmt": {"name": shadow_expr}})
+
+    def await_expression(self, node, statements):
+        expr = self.first_named_child(node)
+        if expr is None:
+            return ""
+        shadow_expr = self.parse(expr, statements)
+        self.append_stmts(statements, node, {"await_stmt": {"target": shadow_expr}})
+        return shadow_expr
+
+    def if_statement(self, node, statements):
+        condition_part = self.find_child_by_field(node, "condition")
+        true_part = self.find_child_by_field(node, "consequence")
+        false_part = self.find_child_by_field(node, "alternative")
+
+        true_body = []
+        shadow_condition = self.parse(condition_part, statements)
+        self.parse(true_part, true_body)
+
+        if false_part:
+            false_body = []
+            self.parse(false_part, false_body)
+            self.append_stmts(statements, node, {
+                "if_stmt": {
+                    "condition": shadow_condition,
+                    "then_body": true_body,
+                    "else_body": false_body,
+                }
+            })
+        else:
+            self.append_stmts(statements, node, {
+                "if_stmt": {
+                    "condition": shadow_condition,
+                    "then_body": true_body,
+                }
+            })
+
+    def while_statement(self, node, statements):
+        condition = self.find_child_by_field(node, "condition")
+        body = self.find_child_by_field(node, "body")
+
+        new_condition_init = []
+        shadow_condition = self.parse(condition, new_condition_init)
+
+        new_while_body = []
+        self.parse(body, new_while_body)
+
+        statements.extend(new_condition_init)
+        new_while_body.extend(new_condition_init)
+
+        self.append_stmts(statements, node, {
+            "while_stmt": {
+                "condition": shadow_condition,
+                "body": new_while_body,
+            }
+        })
+
+    def dowhile_statement(self, node, statements):
+        body = self.find_child_by_field(node, "body")
+        condition = self.find_child_by_field(node, "condition")
+
+        do_body = []
+        self.parse(body, do_body)
+        shadow_condition = self.parse(condition, do_body)
+
+        self.append_stmts(statements, node, {
+            "dowhile_stmt": {
+                "body": do_body,
+                "condition": shadow_condition,
+            }
+        })
+
+    def ternary_expression(self, node, statements):
+        condition = self.find_child_by_field(node, "condition")
+        consequence = self.find_child_by_field(node, "consequence")
+        alternative = self.find_child_by_field(node, "alternative")
+
+        shadow_condition = self.parse(condition, statements)
+
+        then_body = []
+        else_body = []
+        tmp_var = self.tmp_variable()
+
+        expr1 = self.parse(consequence, then_body)
+        then_body.append({"assign_stmt": {"target": tmp_var, "operand": expr1}})
+
+        expr2 = self.parse(alternative, else_body)
+        else_body.append({"assign_stmt": {"target": tmp_var, "operand": expr2}})
+
+        self.append_stmts(statements, node, {
+            "if_stmt": {
+                "condition": shadow_condition,
+                "then_body": then_body,
+                "else_body": else_body,
+            }
+        })
+        return tmp_var
 
     def syntax_error(self, node: Node, msg: str):
         sys.stderr.write(
@@ -231,9 +484,6 @@ class Parser:
 
     def global_parent(self):
         return LIAN_INTERNAL.PARENT
-
-    def is_literal(self, node):
-        return bool(node) and node.type.endswith("literal")
 
     def find_children_by_type(self, input_node, input_type):
         """

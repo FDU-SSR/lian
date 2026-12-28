@@ -322,7 +322,7 @@ class ReadableGir:
         if util.is_available(stmt.named_args):
             args_str = f"{args_str} {stmt.named_args}"
 
-        call_str = f"{stmt.target} = {stmt.receiver_object}.{stmt.field}({args_str})"
+        call_str = f"{stmt.target} = {stmt.receiver}.{stmt.name}({args_str})"
 
         return call_str
 

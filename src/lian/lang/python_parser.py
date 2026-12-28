@@ -9,7 +9,6 @@ from lian.util import util
 from lian.config.constants import LIAN_INTERNAL
 from lian.lang import common_parser
 
-
 class Parser(common_parser.Parser):
     def init(self):
         self.CONSTANTS_MAP = {
@@ -91,20 +90,8 @@ class Parser(common_parser.Parser):
             "yield"                             : self.yield_statement,
         }
 
-    def is_comment(self, node):
-        return node.type in ["comment", "line_comment", "block_comment"]
-
     def is_identifier(self, node):
         return node.type == "identifier" or node.type == "keyword_identifier"
-
-    def regular_number_literal(self, node: Node, statements: list, replacement):
-        value = self.read_node_text(node)
-        value = self.common_eval(value)
-        return str(value)
-
-    def regular_literal(self, node: Node, statements: list, replacement):
-        content = self.read_node_text(node)
-        return self.CONSTANTS_MAP.get(content, content)
 
     def string(self, node: Node, statements: list, replacement):
         last_assign_result = ""
@@ -173,16 +160,6 @@ class Parser(common_parser.Parser):
             "false",
             "none",
         ]
-
-    def obtain_literal_handler(self, node):
-        return self.LITERAL_MAP.get(node.type, None)
-
-    def is_literal(self, node):
-        return self.obtain_literal_handler(node) is not None
-
-    def literal(self, node: Node, statements: list, replacement):
-        handler = self.obtain_literal_handler(node)
-        return handler(node, statements, replacement)
 
     def function_definition(self, node: Node, statements: list):
         modifiers = []
@@ -393,7 +370,6 @@ class Parser(common_parser.Parser):
         gir_node["supers"] = []
         gir_node["nested"] = []
 
-
         child = self.find_child_by_field(node, "name")
         if child:
             gir_node["name"] = self.read_node_text(child)
@@ -460,7 +436,6 @@ class Parser(common_parser.Parser):
                     else:
                         static_init_class_method_body.append(stmt)
 
-
         statements.extend(init_class_method_body)
 
         if len(static_init_class_method_body) > 0:
@@ -489,24 +464,6 @@ class Parser(common_parser.Parser):
         # self.append_stmts(statements,
         #     node, {"assign_stmt": {"target": name, "operand": target}}
         # )
-
-    def check_declaration_handler(self, node):
-        return self.DECLARATION_HANDLER_MAP.get(node.type, None)
-
-    def is_declaration(self, node):
-        return self.check_declaration_handler(node) is not None
-
-    def declaration(self, node: Node, statements: list):
-        handler = self.check_declaration_handler(node)
-        return handler(node, statements)
-
-    def await_expression(self, node: Node, statements: list):
-        shadow_expr = ""
-        if node.named_child_count > 0:
-            expr = node.named_children[0]
-            shadow_expr = self.parse(expr, statements)
-        self.append_stmts(statements, node, {"await_stmt": {"target": shadow_expr}})
-        return shadow_expr
 
     def expression_list(self, node: Node, statements: list):
         shadow_expr_list = []
@@ -554,7 +511,7 @@ class Parser(common_parser.Parser):
                 self.append_stmts(
                     statements,
                     node,
-                    {"object_call_stmt": {"target": tmp_call, "field": field_name, "receiver_object": receiver_name}}
+                    {"object_call_stmt": {"target": tmp_call, "name": field_name, "receiver": receiver_name}}
                 )
                 return tmp_call
             else:
@@ -569,7 +526,6 @@ class Parser(common_parser.Parser):
         named_args = None
         packed_array_args = None
         packed_record_args = None
-
 
         if args.type == "argument_list":
             list_splat_children = self.find_children_by_type(args, "list_splat")
@@ -623,9 +579,9 @@ class Parser(common_parser.Parser):
 
         if call_name.type == "attribute":
             self.append_stmts(statements, node, {"object_call_stmt": {
-                "receiver_object":receiver_name,
+                "receiver": receiver_name,
                 "target": tmp_call,
-                "field": field_name,
+                "name": field_name,
                 "positional_args": positional_args,
                 "packed_positional_args": packed_array_args,
                 "packed_named_args": packed_record_args,
@@ -1352,16 +1308,6 @@ class Parser(common_parser.Parser):
         else:
             return self.parse(node, statements)
 
-    def check_expression_handler(self, node):
-        return self.EXPRESSION_HANDLER_MAP.get(node.type, None)
-
-    def is_expression(self, node):
-        return self.check_expression_handler(node) is not None
-
-    def expression(self, node: Node, statements: list):
-        handler = self.check_expression_handler(node)
-        return handler(node, statements)
-
     def import_statement(self, node: Node, statements: list):
         import_name = node.named_children
         for child in import_name:
@@ -1406,15 +1352,6 @@ class Parser(common_parser.Parser):
         shadow_expr = self.parse(expr, statements)
 
         self.append_stmts(statements, node, {"assert_stmt": {"condition": shadow_expr}})
-
-    def return_statement(self, node: Node, statements: list):
-        shadow_name = ""
-        if node.named_child_count > 0:
-            name = node.named_children[0]
-            shadow_name = self.parse(name, statements)
-
-        self.append_stmts(statements, node, {"return_stmt": {"name": shadow_name}})
-        return shadow_name
 
     def yield_statement(self, node: Node, statements: list):
         expressions = None
@@ -1847,14 +1784,3 @@ class Parser(common_parser.Parser):
         shadow_field = self.read_node_text(field)
         return (shadow_object, shadow_field)
 
-
-
-    def check_statement_handler(self, node):
-        return self.STATEMENT_HANDLER_MAP.get(node.type, None)
-
-    def is_statement(self, node):
-        return self.check_statement_handler(node) is not None
-
-    def statement(self, node: Node, statements: list):
-        handler = self.check_statement_handler(node)
-        return handler(node, statements)
