@@ -1,0 +1,544 @@
+diff --git a/setup.py b/setup.py
+index 7be77da..95e02ae 100644
+--- a/setup.py
++++ b/setup.py
+@@ -1,23 +1,83 @@
+ #!/usr/bin/env python3
++"""Compatibility shim and platform-aware wheel configuration.
+ 
+-import os,sys
+-
+-from setuptools import setup, find_packages
+-
+-setup(
+-    name='lian',
+-    version='0.1',
+-    author = "Guangliang Yang",
+-    author_email = "yanggl@fudan.edu.cn",
+-    description = ("A general code analysis platform born for security analysis and AI systems"),
+-    license = "Apache 2.0",
+-    keywords = "program code security analysis AI",
+-    url = "https://gitee.com/fdu-ssr/lian",
+-    package_dir={'': 'src'},
+-    packages=find_packages(where='src'),
+-    entry_points={
+-        'console_scripts': [
+-            'lian=lian.interfaces.main:main'
+-        ],
+-    }
+-)
++All package metadata lives in ``pyproject.toml``. This file marks the wheel as
++platform-specific (it carries native tree-sitter parser binaries), tags it
++``py3-none-<platform>`` and, when ``LIAN_TARGET_PLATFORM`` is set (for example
++``linux_x86_64`` or ``windows_x86_64``), packages only that platform's parser
++directory. Without the variable the current platform is used.
++"""
++from __future__ import annotations
++
++import os
++import sys
++from pathlib import Path
++
++from setuptools import Distribution, setup
++
++try:
++    from setuptools.command.bdist_wheel import bdist_wheel as _bdist_wheel
++except ImportError:  # older setuptools
++    from wheel.bdist_wheel import bdist_wheel as _bdist_wheel
++
++try:
++    from setuptools.command.build_py import build_py as _build_py
++except ImportError:  # pragma: no cover
++    _build_py = None
++
++ROOT = Path(__file__).resolve().parent
++sys.path.insert(0, str(ROOT / "src"))
++from lian.platform_rules import SUPPORTED_PLATFORMS, platform_key, wheel_tag  # noqa: E402
++
++
++def target_platform() -> str:
++    value = os.environ.get("LIAN_TARGET_PLATFORM", "").strip() or platform_key()
++    if value not in SUPPORTED_PLATFORMS:
++        raise SystemExit(f"unsupported LIAN_TARGET_PLATFORM: {value!r}; choose one of {', '.join(SUPPORTED_PLATFORMS)}")
++    return value
++
++
++class BinaryDistribution(Distribution):
++    def has_ext_modules(self):
++        return True
++
++
++class LianWheel(_bdist_wheel):
++    def finalize_options(self):
++        super().finalize_options()
++        self.root_is_pure = False
++
++    def get_tag(self):
++        _, _, plat = super().get_tag()
++        if os.environ.get("LIAN_TARGET_PLATFORM", "").strip():
++            plat = wheel_tag(target_platform())
++        return ("py3", "none", plat)
++
++
++if _build_py is not None:
++    class LianBuildPy(_build_py):
++        """Keep only the target platform's files under ``lian/lib/``."""
++
++        def find_data_files(self, package, src_dir):
++            files = super().find_data_files(package, src_dir)
++            if package != "lian":
++                return files
++            target = target_platform()
++            filtered = []
++            for name in files:
++                normalized = str(name).replace("\\", "/")
++                marker = "/lib/"
++                if marker in normalized:
++                    parts = normalized.split(marker, 1)[1].split("/")
++                    if len(parts) >= 2 and parts[0] != target:
++                        continue
++                filtered.append(name)
++            return filtered
++else:  # pragma: no cover
++    LianBuildPy = None
++
++cmdclass = {"bdist_wheel": LianWheel}
++if LianBuildPy is not None:
++    cmdclass["build_py"] = LianBuildPy
++
++setup(distclass=BinaryDistribution, cmdclass=cmdclass)
+diff --git a/src/lian/__init__.py b/src/lian/__init__.py
+index e69de29..2ad6f8f 100644
+--- a/src/lian/__init__.py
++++ b/src/lian/__init__.py
+@@ -0,0 +1,3 @@
++"""Lian: multi-language program analysis engine."""
++
++__version__ = "0.1.0"
+diff --git a/src/lian/args_parser.py b/src/lian/args_parser.py
+index 7562351..1df8460 100644
+--- a/src/lian/args_parser.py
++++ b/src/lian/args_parser.py
+@@ -48,6 +48,12 @@ class ArgsParser:
+             parser.add_argument("--enable-context-budget", action="store_true", help="Enable P3 context budget (per-method/per-entry context limits, default off)")
+ 
+             parser.add_argument("--nomock", action="store_true", help="Disable the external processing module")
++            parser.add_argument("--exclude-dir", dest="exclude_dirs", action="append", default=[],
++                                help="Directory name to skip while collecting source files")
++            parser.add_argument("--include-path", dest="include_paths", action="append", default=[],
++                                help="Path or pattern to include even when it would be excluded")
++            parser.add_argument("--respect-gitignore", action="store_true",
++                                help="Skip files matched by the project's .gitignore")
+ 
+         return self
+ 
+@@ -84,6 +90,9 @@ class ArgsParser:
+             basic_semantics = False,
+             enable_context_budget = False,
+             strict_parse_mode = False,
++            exclude_dirs = [],
++            include_paths = [],
++            respect_gitignore = False,
+         )
+ 
+     def print_help(self):
+diff --git a/src/lian/basics/entry_points.py b/src/lian/basics/entry_points.py
+index 3e49cc9..67fe6bc 100644
+--- a/src/lian/basics/entry_points.py
++++ b/src/lian/basics/entry_points.py
+@@ -73,7 +73,7 @@ class EntryPointGenerator:
+             return
+ 
+         data = None
+-        with open(file_path, "r") as f:
++        with open(file_path, "r", encoding="utf-8") as f:
+             data = util.yaml_safe_load(f)
+             if data is None:
+                 util.error("Failed to load entry point file: " + file_path)
+diff --git a/src/lian/config/config.py b/src/lian/config/config.py
+index c054e90..6bfdf9f 100644
+--- a/src/lian/config/config.py
++++ b/src/lian/config/config.py
+@@ -44,18 +44,31 @@ SEMANTIC_P2_DIR                                              = "semantic_p2"
+ SEMANTIC_P3_DIR                                              = "semantic_p3"
+ TAINT_OUTPUT_DIR                                             = "taint"
+ 
+-ROOT_DIR                                                     = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
+-
+-LANG_SO_DIR                                                  = os.path.join(ROOT_DIR, "lib")
+-
+-SRC_LIAN_DIR                                                 = os.path.join(ROOT_DIR, "src/lian")
++# Runtime resources live inside the `lian` package so an installed wheel works on its own:
++#   <package>/lib/<platform>/*.so      tree-sitter parser binaries
++#   <package>/default_settings/*.yaml  default analysis rules
++# LIAN_HOME can override either directory (for example with an external parser bundle).
++PACKAGE_DIR                                                  = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
++ROOT_DIR                                                     = os.path.dirname(PACKAGE_DIR)
++
++def _resource_dir(name: str) -> str:
++    override = os.environ.get("LIAN_HOME", "").strip()
++    if override:
++        candidate = os.path.join(os.path.abspath(os.path.expanduser(override)), name)
++        if os.path.isdir(candidate):
++            return candidate
++    return os.path.join(PACKAGE_DIR, name)
++
++LANG_SO_DIR                                                  = _resource_dir("lib")
++
++SRC_LIAN_DIR                                                 = PACKAGE_DIR
+ EXTERNS_MOCK_CODE_DIR                                        = os.path.join(SRC_LIAN_DIR, "externs/mock")
+ EXTERN_RULES_DIR                                             = os.path.join(SRC_LIAN_DIR, "externs/rules")
+ EXTERN_MODEL_CODE_DIR                                        = os.path.join(SRC_LIAN_DIR, "externs/modeling")
+ MOCK_METHOD_NAME_SEPARATOR                                   = "_1_"
+ 
+-DEFAULT_SETTINGS                                             = os.path.join(ROOT_DIR, "default_settings")
+-DEFAULT_SETTINGS_PATH                                        = os.path.join(ROOT_DIR, DEFAULT_SETTINGS)
++DEFAULT_SETTINGS                                             = _resource_dir("default_settings")
++DEFAULT_SETTINGS_PATH                                        = DEFAULT_SETTINGS
+ 
+ BUNDLE_CACHE_CAPACITY                                        = 256
+ P1_BUNDLE_CACHE_CAPACITY                                     = 32
+diff --git a/src/lian/config/lang_config.py b/src/lian/config/lang_config.py
+index d169057..b20f89b 100644
+--- a/src/lian/config/lang_config.py
++++ b/src/lian/config/lang_config.py
+@@ -1,6 +1,7 @@
+ from dataclasses import dataclass
+ import os
+ from lian.config.config import LANG_SO_DIR
++from lian.platform_rules import parser_filename, platform_key
+ from lian.lang import (
+     abc_parser,
+     c_parser,
+@@ -45,41 +46,12 @@ LANG_TABLE = [
+ ]
+ 
+ def get_platform_key() -> str:
+-    system = platform.system().lower()
+-    machine = platform.machine().lower()
+-
+-    # ---------- Linux ----------
+-    if system == "linux":
+-        if machine in ("x86_64", "amd64"):
+-            return "linux_x86_64"
+-        if machine in ("i386", "i686"):
+-            return "linux_x86_32"
+-        # if machine in ("aarch64", "arm64"):
+-        #     return "linux_arm64"
+-        # if machine in ("armv7l", "armv6l"):
+-        #     return "linux_arm32"
+-
+-    # ---------- Windows ----------
+-    if system == "windows":
+-        if machine in ("x86_64", "amd64"):
+-            return "windows_x86_64"
+-        if machine in ("x86", "i386", "i686"):
+-            return "windows_x86_32"
+-
+-    # ---------- macOS ----------
+-    if system == "darwin":
+-        if machine == "x86_64":
+-            return "darwin_x86_64"
+-        if machine == "arm64":
+-            return "darwin_arm64"
+-
+-    # ---------- Fallback ----------
+-    return "generic"
++    return platform_key()
+ 
+ # 为每种语言设置正确的so文件路径
+ for lang in LANG_TABLE:
+     # 使用当前系统检测到的目录，如果不存在则回退到默认目录
+-    lang.so_path = os.path.join(LANG_SO_DIR, get_platform_key(), f"{lang.name}.so")
++    lang.so_path = os.path.join(LANG_SO_DIR, get_platform_key(), parser_filename(lang.name))
+     # 如果so文件不存在，就报错
+     # if not os.path.exists(lang.so_path):
+     #     util.error_and_quit(f"Failed to initialize the AST parser find so file \"{lang.so_path}\"")
+diff --git a/src/lian/externs/extern_system.py b/src/lian/externs/extern_system.py
+index 33fce23..79be460 100644
+--- a/src/lian/externs/extern_system.py
++++ b/src/lian/externs/extern_system.py
+@@ -169,7 +169,7 @@ class ExternSystem:
+     def parse_configuration_rule(self, configuration_file):
+         results = []
+         data = None
+-        with open(configuration_file, 'r') as file:
++        with open(configuration_file, 'r', encoding='utf-8') as file:
+             data = util.yaml_safe_load(file)
+ 
+         if self.validate_configuration_data(data) is False:
+diff --git a/src/lian/main.py b/src/lian/main.py
+index d052725..b8cc704 100644
+--- a/src/lian/main.py
++++ b/src/lian/main.py
+@@ -212,8 +212,25 @@ class Lian:
+ 
+         return self
+ 
+-def main():
++def main(argv=None):
++    if argv is None:
++        argv = sys.argv[1:]
++    if argv and argv[0] in ("--version", "-V"):
++        from lian import __version__
++        print(f"lian {__version__}")
++        return 0
++    from lian.agent.cli import COMMANDS, main as agent_main
++    agent_requested = bool(argv) and (
++        argv[0] in COMMANDS
++        or (argv[0] in ("--workspace", "-w") and len(argv) > 2 and argv[2] in COMMANDS)
++    )
++    if not argv or argv[0] in ("-h", "--help"):
++        agent_main(["--help"])
++        return 0
++    if agent_requested:
++        return agent_main(argv)
+     Lian().run()
++    return 0
+ 
+ if __name__ == "__main__":
+-    main()
++    sys.exit(main())
+diff --git a/src/lian/preparation.py b/src/lian/preparation.py
+index 875598e..c01ce91 100644
+--- a/src/lian/preparation.py
++++ b/src/lian/preparation.py
+@@ -9,6 +9,7 @@ import subprocess
+ import hashlib
+ from concurrent.futures import ThreadPoolExecutor
+ from lian.util import util
++from lian.util.path_filter import is_gitignored, is_included, load_gitignore
+ from lian.config import constants, config, lang_config
+ import lian.util.data_model as dm
+ 
+@@ -124,8 +125,8 @@ class WorkspaceBuilder:
+         new_file_path = f"{file_path_name}_processed{extension}"
+ 
+         # Create a new file to store the modified content
+-        with open(new_file_path, 'w') as new_file:
+-            with open(file_path, 'r') as f:
++        with open(new_file_path, 'w', encoding='utf-8') as new_file:
++            with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
+                 for line in f:
+                     # skip the #include <
+                     if re.match(r'^\s*#include\s*<', line):
+@@ -204,6 +205,10 @@ class WorkspaceBuilder:
+             dst_abs = os.path.abspath(dst_path)
+             workspace_real = os.path.realpath(self.options.workspace)
+             skip_dirs = {".git", ".hg", ".svn", "__pycache__"}
++            exclude_dirs = set(getattr(self.options, "exclude_dirs", []) or [])
++            include_paths = list(getattr(self.options, "include_paths", []) or [])
++            respect_gitignore = bool(getattr(self.options, "respect_gitignore", False))
++            gitignore_patterns = load_gitignore(src_real) if respect_gitignore else []
+ 
+             def _scan_dir(pair):
+                 cur_src, cur_dst = pair
+@@ -213,12 +218,27 @@ class WorkspaceBuilder:
+                     with os.scandir(cur_src) as it:
+                         for entry in it:
+                             name = entry.name
++                            rel = os.path.relpath(entry.path, src_real).replace(os.sep, "/")
+                             if entry.is_dir(follow_symlinks=False):
+-                                if name not in skip_dirs and os.path.realpath(entry.path) != workspace_real:
++                                if os.path.realpath(entry.path) == workspace_real:
++                                    continue
++                                if is_included(rel, include_paths):
+                                     subdirs.append((name, entry.path, os.path.join(cur_dst, name)))
++                                    continue
++                                if name in skip_dirs or name in exclude_dirs:
++                                    continue
++                                if gitignore_patterns and is_gitignored(rel, gitignore_patterns):
++                                    continue
++                                subdirs.append((name, entry.path, os.path.join(cur_dst, name)))
+                             elif entry.is_file(follow_symlinks=False):
+-                                if os.path.splitext(name)[1].lower() in lang_exts:
+-                                    matched.append((name, entry.path, os.path.join(cur_dst, name)))
++                                if os.path.splitext(name)[1].lower() not in lang_exts:
++                                    continue
++                                if not is_included(rel, include_paths):
++                                    if gitignore_patterns and is_gitignored(rel, gitignore_patterns):
++                                        continue
++                                    if any(part in exclude_dirs for part in rel.split("/")[:-1]):
++                                        continue
++                                matched.append((name, entry.path, os.path.join(cur_dst, name)))
+                 except OSError:
+                     return cur_dst, [], []
+                 subdirs.sort(key=lambda item: item[0])
+diff --git a/src/lian/taint/rule_manager.py b/src/lian/taint/rule_manager.py
+index a3505a4..135b14c 100644
+--- a/src/lian/taint/rule_manager.py
++++ b/src/lian/taint/rule_manager.py
+@@ -99,7 +99,7 @@ class SourceCodeRule:
+ 
+ 
+ class RuleManager:
+-    def __init__(self, default_settings = None):
++    def __init__(self, default_settings = None, additional_settings = ""):
+         self.all_sources = []
+         self.all_sinks = []
+         self.all_propagations = []
+@@ -111,16 +111,19 @@ class RuleManager:
+         self.taint_source_from_code = config.TAINT_SOURCE_FROM_CODE
+         self.taint_sink_from_code = config.TAINT_SINK_FROM_CODE
+         self.default_settings = default_settings
++        self.additional_settings = additional_settings or ""
+         if default_settings:
+             self.taint_source = os.path.join(default_settings, "source.yaml")
+             self.taint_sink = os.path.join(default_settings, "sink.yaml")
+             self.taint_prop = os.path.join(default_settings, "propagation.yaml")
+ 
+         self.init()
++        if self.additional_settings and os.path.isdir(self.additional_settings):
++            self._load_additional_settings()
+ 
+     def init(self):
+         if self.default_settings:
+-            with open(self.taint_source, 'r') as file:
++            with open(self.taint_source, 'r', encoding='utf-8') as file:
+                 data = util.yaml_safe_load(file)
+                 rule_kind = "source"
+                 for rule_group in (data or []):
+@@ -148,7 +151,7 @@ class RuleManager:
+                         )
+                         self.all_sources.append(new_rule)
+ 
+-            with open(self.taint_sink, 'r') as file:
++            with open(self.taint_sink, 'r', encoding='utf-8') as file:
+                 data = util.yaml_safe_load(file)
+                 rule_kind = "sink"
+                 for rule_group in (data or []):
+@@ -176,7 +179,7 @@ class RuleManager:
+                         )
+                         self.all_sinks.append(new_rule)
+ 
+-            with open(self.taint_prop, 'r') as file:
++            with open(self.taint_prop, 'r', encoding='utf-8') as file:
+                 data = util.yaml_safe_load(file)
+                 rule_kind = "prop"
+                 for rule_group in (data or []):
+@@ -202,7 +205,7 @@ class RuleManager:
+                         )
+                         self.all_propagations.append(new_rule)
+ 
+-        with open(self.taint_source_from_code, 'r') as file:
++        with open(self.taint_source_from_code, 'r', encoding='utf-8') as file:
+             data = util.yaml_safe_load(file)
+             rule_kind = "source"
+             for rule_group in (data or []):
+@@ -218,7 +221,7 @@ class RuleManager:
+                     )
+                     self.all_sources_from_code.append(new_rule)
+ 
+-        with open(self.taint_sink_from_code, 'r') as file:
++        with open(self.taint_sink_from_code, 'r', encoding='utf-8') as file:
+             data = util.yaml_safe_load(file)
+             rule_kind = "sink"
+             for rule_group in (data or []):
+@@ -234,6 +237,63 @@ class RuleManager:
+                     )
+                     self.all_sinks_from_code.append(new_rule)
+ 
++    def _load_additional_settings(self):
++        """Merge extra source/sink/propagation rules from --additional-settings."""
++        directory = self.additional_settings
++        specs = (
++            ("source.yaml", "source", self.all_sources),
++            ("sink.yaml", "sink", self.all_sinks),
++            ("propagation.yaml", "prop", self.all_propagations),
++        )
++        for filename, kind, target in specs:
++            path = os.path.join(directory, filename)
++            if not os.path.isfile(path):
++                continue
++            with open(path, "r", encoding="utf-8") as file:
++                data = util.yaml_safe_load(file) or []
++            for rule_group in data:
++                lang = rule_group.get("lang", config.ANY_LANG)
++                for rule in rule_group.get("rules") or []:
++                    target.append(Rule(
++                        kind=kind,
++                        lang=lang,
++                        name=rule.get("name", None),
++                        operation=rule.get("operation", None),
++                        receiver=rule.get("receiver", None),
++                        field=rule.get("field", []),
++                        target=rule.get("target", None),
++                        args=rule.get("args", None),
++                        tag=rule.get("tag", None),
++                        src=rule.get("src", None),
++                        dst=rule.get("dst", None),
++                        attr=rule.get("attr", None),
++                        unit_path=rule.get("unit_path", None),
++                        unit_name=rule.get("unit_name", None),
++                        line_num=rule.get("line_num", None),
++                        key=rule.get("key", None),
++                        unset=rule.get("unset", None),
++                        vuln_type=rule.get("vuln_type", None),
++                    ))
++        for filename, kind, target in (
++            ("source_from_code.yaml", "source", self.all_sources_from_code),
++            ("sink_from_code.yaml", "sink", self.all_sinks_from_code),
++        ):
++            path = os.path.join(directory, filename)
++            if not os.path.isfile(path):
++                continue
++            with open(path, "r", encoding="utf-8") as file:
++                data = util.yaml_safe_load(file) or []
++            for rule_group in data:
++                lang = rule_group.get("lang", config.ANY_LANG)
++                for rule in rule_group.get("rules") or []:
++                    target.append(SourceCodeRule(
++                        kind=kind,
++                        lang=lang,
++                        unit_path=rule.get("unit_path", None),
++                        line_num=rule.get("line_num", None),
++                        symbol_name=rule.get("symbol_name", None),
++                    ))
++
+     def add_rule(self, rule_type, rule):
+         pass
+ 
+diff --git a/src/lian/taint/taint_analysis.py b/src/lian/taint/taint_analysis.py
+index 874d635..5d043b2 100644
+--- a/src/lian/taint/taint_analysis.py
++++ b/src/lian/taint/taint_analysis.py
+@@ -755,7 +755,8 @@ class TaintAnalysis:
+         self.options = options
+         self.default_settings = options.default_settings
+         self.taint_manager: TaintEnv = None
+-        self.rule_manager = RuleManager(options.default_settings)
++        self.rule_manager = RuleManager(options.default_settings,
++                                        getattr(options, "additional_settings", ""))
+         self.current_entry_point = -1
+         self.sfg = None
+         self.rule_applier = TaintRuleApplier(self)
+diff --git a/src/lian/util/util.py b/src/lian/util/util.py
+index 99b6c54..aa77e03 100644
+--- a/src/lian/util/util.py
++++ b/src/lian/util/util.py
+@@ -194,7 +194,7 @@ def cut_string(input_string, last_element, max_length=1000):
+     return input_string[:max_length]
+ 
+ def count_lines_of_code(code_file, ignore_comments_spaceline=False):
+-    with open(code_file, 'r') as file:
++    with open(code_file, 'r', encoding='utf-8', errors='replace') as file:
+         lines = file.readlines()
+ 
+     if not ignore_comments_spaceline:
+@@ -676,14 +676,14 @@ class FakeSpace:
+         return self.space
+ 
+ def replace_weight_to_label_in_dot(file_name):
+-    with open(file_name, 'r') as file:
++    with open(file_name, 'r', encoding='utf-8', errors='replace') as file:
+         lines = file.readlines()
+ 
+     for i, line in enumerate(lines):
+         if ', weight=' in line:
+             lines[i] = line.replace(', weight=', ', label=')
+ 
+-    with open(file_name, 'w') as file:
++    with open(file_name, 'w', encoding='utf-8') as file:
+         file.writelines(lines)
+ 
+ def access_path_formatter(access_path, skip_temp_call=False):

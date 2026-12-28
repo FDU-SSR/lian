@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "codes": {
+    "0": "success, including query status no_path_observed / insufficient_evidence",
+    "2": "usage or argument error; also ambiguous language auto-detection (status ambiguous_languages)",
+    "3": "environment missing: parser unavailable, doctor failure, MCP package missing",
+    "4": "result state error: not analyzed, source changed since analysis, unknown run id",
+    "5": "analysis failed or timed out, or no analyzable source files",
+    "6": "query error: unknown or ambiguous function name, invalid trace endpoint"
+  }
+}

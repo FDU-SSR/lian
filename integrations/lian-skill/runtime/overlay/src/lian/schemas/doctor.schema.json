@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lian.local/schemas/doctor.schema.json",
+  "title": "lian doctor --json",
+  "type": "object",
+  "required": ["schema_version", "command", "status", "version", "platform", "checks"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command": {"const": "doctor"},
+    "status": {"enum": ["ok", "failed"]},
+    "version": {"type": "string"},
+    "platform": {"type": "string"},
+    "platform_status": {"enum": ["supported", "unsupported_platform"]},
+    "fix": {"type": "string"},
+    "parser_details": {
+      "type": "array",
+      "description": "Parser binaries found for this platform with version, source and SHA-256.",
+      "items": {
+        "type": "object",
+        "required": ["language", "file", "version", "source", "sha256", "verified"],
+        "properties": {
+          "language": {"type": "string"},
+          "file": {"type": "string"},
+          "version": {"type": "string"},
+          "source": {"enum": ["bundled-package", "LIAN_HOME override", "external-directory"]},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "verified": {"type": "boolean"}
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "status", "detail"],
+        "properties": {
+          "name": {"type": "string"},
+          "status": {"enum": ["ok", "failed", "warning", "skipped"]},
+          "detail": {"type": "string"},
+          "fix": {"type": "string"}
+        }
+      }
+    }
+  }
+}
