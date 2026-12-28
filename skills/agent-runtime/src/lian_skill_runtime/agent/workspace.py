@@ -15,10 +15,11 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from lian import __version__
-from lian.agent.errors import EXIT_ANALYSIS, EXIT_ENV, EXIT_STATE, EXIT_USAGE, LianError
-from lian.agent.languages import DEFAULT_EXCLUDED_DIRS, extensions_for, scan_files, supported_languages
-from lian.agent.value_trace import project_snapshot
+from lian_skill_runtime import __version__
+from lian_skill_runtime.agent.errors import EXIT_ANALYSIS, EXIT_ENV, EXIT_STATE, EXIT_USAGE, LianError
+from lian_skill_runtime.agent.languages import extensions_for, supported_languages
+from lian_skill_runtime.agent.value_trace import project_snapshot
+from lian_skill_runtime.engine import load_engine, run_analysis
 
 if os.name == "nt":
     import msvcrt
@@ -62,26 +63,6 @@ def normalize_options(options: dict | None) -> dict:
         "enable_context_budget": bool(options.get("enable_context_budget", False)),
         "cores": cores,
     }
-
-
-def engine_main_path() -> Path:
-    import lian
-    return Path(lian.__file__).resolve().parent / "main.py"
-
-
-def engine_options_args(options: dict) -> list[str]:
-    args = []
-    if options.get("additional_settings"):
-        args += ["--additional-settings", options["additional_settings"]]
-    if options.get("default_settings"):
-        args += ["--default-settings", options["default_settings"]]
-    if options.get("enable_p2"):
-        args.append("--enable-p2")
-    if options.get("enable_context_budget"):
-        args.append("--enable-context-budget")
-    if int(options.get("cores") or 1) != 1:
-        args += ["-c", str(int(options["cores"]))]
-    return args
 
 
 class Workspace:
@@ -181,6 +162,7 @@ class Workspace:
                             code=EXIT_STATE)
         if self._loaded["results"] != run["results"]:
             with contextlib.redirect_stdout(sys.stderr):
+                load_engine()
                 from lian.args_parser import ArgsParser
                 from lian.util.loader import Loader
                 opts = ArgsParser().obtain_default_options()
@@ -222,22 +204,6 @@ class Workspace:
                             fix=f"Run `lian analyze {run['path']}` and retry the query.")
 
     # -- engine invocation --------------------------------------------------------
-    def _engine_command(self, path: str, language: str, results: str, options: dict,
-                        scan: dict | None = None) -> list[str]:
-        cmd = [sys.executable, str(engine_main_path()), "run", "-l", language, "--nomock", "-f",
-               "-w", results]
-        cmd += engine_options_args(options)
-        scan = scan or {}
-        engine_builtin = {".git", ".hg", ".svn", "__pycache__"}
-        for name in sorted(DEFAULT_EXCLUDED_DIRS - engine_builtin):
-            cmd += ["--exclude-dir", name]
-        for pattern in scan.get("include") or []:
-            cmd += ["--include-path", pattern]
-        if scan.get("respect_gitignore", True):
-            cmd.append("--respect-gitignore")
-        cmd.append(path)
-        return cmd
-
     @staticmethod
     def _engine_error(log: str, returncode: int | None, language: str, path: str, timeout: int) -> str:
         if returncode is None:
@@ -272,7 +238,8 @@ class Workspace:
             "snapshot": snapshot, "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
             "files": log.count("GIR-Parsing:"), "taint_flows": flows,
             "seconds": round(seconds if seconds is not None else time.time() - started, 1),
-            "engine_version": __version__, "options": normalize_options(meta.get("options")),
+            "engine_version": __version__, "engine_layout": "stock-checkout",
+            "options": normalize_options(meta.get("options")),
             "scan": {"include": list(meta.get("scan", {}).get("include") or []),
                      "respect_gitignore": bool(meta.get("scan", {}).get("respect_gitignore", True))},
         }
@@ -311,7 +278,7 @@ class Workspace:
             return None
         if run.get("snapshot") != snapshot:
             return None
-        if run.get("engine_version") != __version__:
+        if run.get("engine_version") != __version__ or run.get("engine_layout") != "stock-checkout":
             return None
         if normalize_options(run.get("options")) != options:
             return None
@@ -334,8 +301,9 @@ class Workspace:
         if not exts:
             raise LianError(f"Unsupported language {language}. Use one of: {', '.join(supported_languages())}.",
                             code=EXIT_USAGE)
+        load_engine()
         from lian.config import config
-        from lian.platform_rules import parser_path
+        from lian_skill_runtime.platform_rules import parser_path
         if not parser_path(Path(config.LANG_SO_DIR), language).is_file():
             raise LianError(f"Lian has no compiled {language} parser on this computer.", code=EXIT_ENV,
                             fix="Install a wheel/checkout that ships the parser for this platform and language.")
@@ -363,17 +331,15 @@ class Workspace:
         generation = Path(tempfile.mkdtemp(prefix="analysis-", dir=str(slot)))
         results = str(generation / "lian_workspace")
         scan = {"include": include, "respect_gitignore": respect_gitignore}
-        cmd = self._engine_command(path, language, results, options, scan)
         started = time.time()
         try:
-            proc = subprocess.run(cmd, cwd=str(Path(engine_main_path()).parent.parent),
-                                  capture_output=True, text=True, timeout=timeout)
-            log, returncode = proc.stdout + proc.stderr, proc.returncode
-        except subprocess.TimeoutExpired:
-            log, returncode = "", None
-        except OSError as exc:
-            log, returncode = str(exc), 1
-        try:
+            try:
+                proc = run_analysis(path, language, results, options, scan, timeout)
+                log, returncode = proc.stdout + proc.stderr, proc.returncode
+            except subprocess.TimeoutExpired:
+                log, returncode = "", None
+            except (OSError, ValueError) as exc:
+                log, returncode = str(exc), 1
             if returncode != 0 or returncode is None:
                 raise LianError(self._engine_error(log, returncode, language, path, timeout),
                                 code=EXIT_ANALYSIS,
@@ -482,24 +448,23 @@ class Workspace:
         done = str(generation / "done.json")
         job_file = generation / "job.json"
         scan = {"include": include, "respect_gitignore": respect_gitignore}
-        cmd = [sys.executable, str(Path(__file__).resolve().parent / "job_runner.py"),
-               "--done", done, "--log", log, "--",
-               *self._engine_command(path, language, results, options, scan)]
+        cmd = [sys.executable, "-m", "lian_skill_runtime.agent.job_runner", str(job_file)]
         job = {"path": path, "language": language, "key": key, "results": results,
                "snapshot": snapshot, "options": options, "scan": scan,
                "started": time.strftime("%Y-%m-%d %H:%M:%S"), "log": log, "done": done,
                "job_file": str(job_file), "timeout": timeout}
         job_file.write_text(json.dumps(job, indent=2), encoding="utf-8")
         with open(generation / "runner.log", "ab") as runner_log:
-            popen_kwargs = {"cwd": str(Path(engine_main_path()).parent.parent),
-                            "stdout": runner_log, "stderr": subprocess.STDOUT}
+            popen_kwargs = {"stdout": runner_log, "stderr": subprocess.STDOUT}
             if os.name == "nt":
                 popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             else:
                 popen_kwargs["start_new_session"] = True
             process = subprocess.Popen(cmd, **popen_kwargs)
         job["pid"] = process.pid
-        job_file.write_text(json.dumps(job, indent=2), encoding="utf-8")
+        updated_job = job_file.with_suffix(".tmp")
+        updated_job.write_text(json.dumps(job, indent=2), encoding="utf-8")
+        updated_job.replace(job_file)
         return {"status": "running", "run_id": key, "analyzed": path, "language": language,
                 "pid": process.pid, "log": log, "job_file": str(job_file),
                 "note": "Use `lian status --project <path> --wait` to collect the result."}

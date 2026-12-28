@@ -10,7 +10,7 @@ import math
 import os
 from pathlib import Path
 
-from lian.agent.languages import scan_files
+from lian_skill_runtime.agent.languages import scan_files
 
 
 def project_snapshot(path, extensions, *, include=None, respect_gitignore=True):

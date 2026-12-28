@@ -4,9 +4,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from lian.util.path_filter import is_gitignored as _is_gitignored
-from lian.util.path_filter import is_included as _is_included
-from lian.util.path_filter import load_gitignore as _load_gitignore_patterns
+from lian_skill_runtime.util.path_filter import is_gitignored as _is_gitignored
+from lian_skill_runtime.util.path_filter import is_included as _is_included
+from lian_skill_runtime.util.path_filter import load_gitignore as _load_gitignore_patterns
 
 # Mirrors lian/src/lian/config/lang_config.py LANG_TABLE.
 LANG_EXTENSIONS = {

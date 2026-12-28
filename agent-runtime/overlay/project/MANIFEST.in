@@ -1,6 +1,0 @@
-include LICENSE.txt THIRD_PARTY_NOTICES.md README.md
-recursive-include src/lian/default_settings *.yaml
-recursive-include src/lian/lib *
-recursive-include src/lian/externs/mock *
-recursive-include src/lian/schemas *.json
-global-exclude __pycache__ *.py[cod]

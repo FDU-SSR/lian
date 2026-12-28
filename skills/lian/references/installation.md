@@ -56,7 +56,7 @@ Lian 提供两种安装方式，以及一种面向分发的单文件安装包：
 
 默认安装目录为 `${XDG_DATA_HOME:-~/.local/share}/lian-to-skill`，可用 `--install-dir` 或环境变量 `LIAN_INSTALL_DIR` 覆盖。受管运行时位于 `runtimes/<版本>-<唯一标识>/venv`（旧 `venv/` 布局继续被识别）；稳定启动器为 `start-mcp.sh`，读取 `current-runtime` 指针；清单 `manifest.json` 记录受管运行时、Skill 副本、MCP 注册与检查结果，不记录任何令牌或模型配置。启动器默认使用安装目录下的 `workspace/` 作为 `LIAN_WORKSPACE`。
 
-构建细节：`python3 scripts/build-skill.py wheel` 先在临时引擎副本上应用 `agent-runtime/engine.patch`，再把 `agent-runtime/` 的运行时文件（`agent/`、`api.py`、`capabilities.*`、`entry.py`、`platform_rules.py`、`schemas/`、`util/`）映射到包的 `src/lian/`，并把 `MANIFEST.in`、`pyproject.toml`、`THIRD_PARTY_NOTICES.md`、`licenses/` 放到包根目录后构建，输出 `dist/lian_analyzer-<版本>-py3-none-linux_x86_64.whl`。`wheel`/`installer`/`all` 支持 `--outdir`（默认 `dist/`）与 `--python <解释器>`；缺少 Python `build` 包时脚本会尝试在临时 venv 中安装（需要网络），也可以先用 `--python` 指定已装好构建依赖的解释器。`scripts/install-skill.sh` 的按需构建输出到临时目录，不会改写 `dist/`。
+构建细节：`python3 scripts/build-skill.py wheel` 将 `skills/agent-runtime/` 的 CLI、MCP 和 API 适配器与原版 Lian 一起打包。引擎源码、解析器和默认规则在 wheel 内保持原目录布局，输出 `dist/lian_analyzer-<版本>-py3-none-linux_x86_64.whl`。`wheel`/`installer`/`all` 支持 `--outdir`（默认 `dist/`）与 `--python <解释器>`；缺少 Python `build` 包时脚本会尝试在临时 venv 中安装（需要网络），也可以先用 `--python` 指定已装好构建依赖的解释器。`scripts/install-skill.sh` 的按需构建输出到临时目录。
 
 ## 制品预检、升级与注册状态
 

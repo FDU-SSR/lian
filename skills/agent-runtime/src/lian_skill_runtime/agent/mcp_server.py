@@ -11,9 +11,9 @@ import os
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from lian.agent.errors import LianError
-from lian.agent.queries import QueryService
-from lian.agent.workspace import Workspace
+from lian_skill_runtime.agent.errors import LianError
+from lian_skill_runtime.agent.queries import QueryService
+from lian_skill_runtime.agent.workspace import Workspace
 
 WORKSPACE = Workspace(os.environ.get("LIAN_WORKSPACE"))
 SERVICE = QueryService(WORKSPACE)

@@ -47,7 +47,7 @@ lian query annotate --kind calls --method-name save_report
 当前版本提供与 CLI 相同的机器可读接口与可复用的查询层：
 
 ```python
-from lian.api import analyze, capabilities, query, status
+from lian_skill_runtime.api import analyze, capabilities, query, status
 
 result = analyze("/abs/path/to/project", force=True)
 print(result["run_id"], result["status"], result["files"])

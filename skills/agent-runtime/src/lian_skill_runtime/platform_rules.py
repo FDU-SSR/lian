@@ -144,7 +144,7 @@ def preflight_wheel(path, expected_sha256=None, platform=None, package="lian-ana
     wheel = Path(path)
     key = platform or platform_key()
     required_tag = wheel_tag(key)
-    required_parser = f"lian/lib/{key}/python{parser_suffix(key)}"
+    required_parser = f"lian_skill_runtime/engine/lib/{key}/python{parser_suffix(key)}"
     expected_full_tag = f"py3-none-{required_tag}"
     result = {
         "ok": False, "wheel": str(wheel), "platform": key,
@@ -193,9 +193,13 @@ def preflight_wheel(path, expected_sha256=None, platform=None, package="lian-ana
         result["reasons"].append("platform_mismatch")
     if not internal_tags or expected_full_tag not in internal_tags or (filename_tag and not any(tag.endswith('-' + filename_tag) for tag in internal_tags)):
         result["reasons"].append("tag_mismatch")
-    if required_parser not in names:
+    legacy_parser = f"lian/lib/{key}/python{parser_suffix(key)}"
+    if not {required_parser, legacy_parser}.intersection(names):
         result["reasons"].append("parser_missing")
-    if "lian/entry.py" not in names or "lian/capabilities.json" not in names:
+    current_files = {required_parser, "lian_skill_runtime/entry.py",
+                     "lian_skill_runtime/capabilities.json", "lian_skill_runtime/engine/src/lian/main.py"}
+    legacy_files = {legacy_parser, "lian/entry.py", "lian/capabilities.json"}
+    if not (current_files <= names or legacy_files <= names):
         result["reasons"].append("wheel_structure_invalid")
     if result["reasons"]:
         result["detail"] = (

@@ -1,7 +1,7 @@
 """Version compatibility constants shared by the CLI, doctor and the Skill contract."""
 from __future__ import annotations
 
-from lian import __version__
+from lian_skill_runtime import __version__
 
 # Must match metadata.requires-lian in skills/lian/SKILL.md.
 MIN_SKILL_ENGINE_VERSION = "0.1.0"

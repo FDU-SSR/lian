@@ -17,15 +17,17 @@ import sys
 import tempfile
 from pathlib import Path
 
-from lian import __version__
-from lian import capabilities as capabilities_mod
-from lian.agent.errors import (EXIT_ANALYSIS, EXIT_ENV, EXIT_OK, EXIT_STATE, EXIT_USAGE,
-                               LianError)
-from lian.agent.languages import (AUTO_DETECT_LANGUAGES, LANG_EXTENSIONS, detect_languages,
-                                  extensions_for, supported_languages)
-from lian.agent.queries import QueryService
-from lian.agent.workspace import (DEFAULT_TIMEOUT, Workspace, engine_main_path,
-                                  normalize_options, run_key)
+from lian_skill_runtime import __version__
+from lian_skill_runtime import capabilities as capabilities_mod
+from lian_skill_runtime.agent.errors import (
+    EXIT_ANALYSIS, EXIT_ENV, EXIT_OK, EXIT_STATE, EXIT_USAGE, LianError,
+)
+from lian_skill_runtime.agent.languages import (
+    AUTO_DETECT_LANGUAGES, LANG_EXTENSIONS, detect_languages, extensions_for, supported_languages,
+)
+from lian_skill_runtime.agent.queries import QueryService
+from lian_skill_runtime.agent.workspace import DEFAULT_TIMEOUT, Workspace, normalize_options, run_key
+from lian_skill_runtime.engine import ENGINE_ROOT, engine_environment, engine_main_path, load_engine
 
 COMMANDS = {"doctor", "capabilities", "analyze", "status", "query", "runs", "workspace", "mcp"}
 
@@ -67,8 +69,9 @@ def workspace_for(args) -> Workspace:
 
 
 def parser_for(language: str) -> Path:
+    load_engine()
     from lian.config import config
-    from lian.platform_rules import parser_path
+    from lian_skill_runtime.platform_rules import parser_path
     return parser_path(Path(config.LANG_SO_DIR), language)
 
 
@@ -89,7 +92,7 @@ def run_doctor(args) -> int:
     check("package", True, f"lian-analyzer {__version__} (Python {platform.python_version()})")
     caps = capabilities_mod.current_capabilities()
     platform_supported = bool(caps.get("platform_supported"))
-    from lian.platform_rules import SUPPORTED_PLATFORMS, parser_files, platform_label
+    from lian_skill_runtime.platform_rules import SUPPORTED_PLATFORMS, parser_files, platform_label
     supported_text = ", ".join(SUPPORTED_PLATFORMS)
     check("platform", platform_supported,
           f"{platform.system().lower()} {platform.machine().lower()} -> {caps['platform']}"
@@ -98,9 +101,8 @@ def run_doctor(args) -> int:
     parser_dir = Path(caps["parser_dir"])
     verified_parse = [lang for lang, meta in caps.get("parse", {}).items() if meta.get("verified")]
     has_python = bool(caps.get("parse", {}).get("python", {}).get("verified"))
-    from lian.config import config as lian_config
     platform_dir = parser_dir / caps["platform"]
-    package_dir = Path(lian_config.PACKAGE_DIR).resolve()
+    package_dir = ENGINE_ROOT.resolve()
     parser_details = []
     for so_file in parser_files(parser_dir, caps["platform"]):
         resolved = so_file.resolve()
@@ -149,7 +151,7 @@ def run_doctor(args) -> int:
                 proc = subprocess.run(
                     [sys.executable, str(engine_main_path()), "lang", "-l", "python", "--nomock",
                      "--strict-parse-mode", "-w", str(results), str(sample)],
-                    cwd=str(engine_main_path().parent.parent), text=True,
+                    cwd=ENGINE_ROOT, env=engine_environment(), text=True,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
                 output = proc.stdout or ""
                 ok = (proc.returncode == 0 and "Failed to load AST parser" not in output
@@ -162,7 +164,7 @@ def run_doctor(args) -> int:
     else:
         checks.append({"name": "parser_smoke", "status": "skipped", "detail": "no python parser available"})
 
-    from lian.agent.compat import MIN_SKILL_ENGINE_VERSION, skill_engine_compatible
+    from lian_skill_runtime.agent.compat import MIN_SKILL_ENGINE_VERSION, skill_engine_compatible
     compatible = skill_engine_compatible()
     check("skill_compatibility", compatible,
           f"Skill requires lian-analyzer>={MIN_SKILL_ENGINE_VERSION}; engine {__version__} is "
@@ -258,7 +260,7 @@ def run_analyze(args) -> int:
         raise LianError(f"{path} does not exist", code=EXIT_USAGE)
     language = choose_language(path, args.language, include, respect)
     if not parser_for(language).is_file():
-        from lian.platform_rules import platform_label
+        from lian_skill_runtime.platform_rules import platform_label
         raise LianError(f"Lian has no compiled {language} parser on this computer.",
                         code=EXIT_ENV,
                         fix=f"Install a wheel/checkout that ships the {platform_label()} parser for this language.")
@@ -542,7 +544,7 @@ def run_mcp(args) -> int:
         print("usage: lian mcp serve", file=sys.stderr)
         return EXIT_USAGE
     try:
-        from lian.agent.mcp_server import run as serve
+        from lian_skill_runtime.agent.mcp_server import run as serve
     except ImportError as exc:
         print(f"error: the MCP server needs the 'mcp' package: {exc}", file=sys.stderr)
         print("fix: pip install 'lian-analyzer[mcp]' (or pip install mcp)", file=sys.stderr)

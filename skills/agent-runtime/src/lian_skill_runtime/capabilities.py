@@ -15,14 +15,14 @@ import json
 from importlib import resources
 from pathlib import Path
 
-from lian import __version__
-from lian.config import config
-from lian.platform_rules import parser_path, platform_key
+from lian_skill_runtime import __version__
+from lian_skill_runtime.engine import load_engine
+from lian_skill_runtime.platform_rules import parser_path, platform_key
 
 
 def load_capabilities() -> dict:
     try:
-        text = resources.files("lian").joinpath("capabilities.json").read_text(encoding="utf-8")
+        text = resources.files("lian_skill_runtime").joinpath("capabilities.json").read_text(encoding="utf-8")
     except (FileNotFoundError, ModuleNotFoundError):
         return {"schema_version": 1, "package": "lian-analyzer", "platforms": {}}
     data = json.loads(text)
@@ -32,6 +32,9 @@ def load_capabilities() -> dict:
 
 def current_capabilities() -> dict:
     """Return parse/query capabilities for this machine, checked against files on disk."""
+    load_engine()
+    from lian.config import config
+
     data = load_capabilities()
     key = platform_key()
     entry = data.get("platforms", {}).get(key) or {}

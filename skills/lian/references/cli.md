@@ -126,7 +126,7 @@ JSON 错误对象：`schema_version`、`command`、`status`（通常 `error`）�
 
 - `LIAN_WORKSPACE`：工作区目录（默认 `/tmp/lian_workspace`）。
 - `LIAN_HOME`：可指向包含 `lib/` 或 `default_settings/` 的外部目录，覆盖包内资源。
-- 公共 Python API（T8）：`from lian.api import analyze, status, query, capabilities`。
+- 公共 Python API（T8）：`from lian_skill_runtime.api import analyze, status, query, capabilities`。
   - `analyze(path, language=None, *, workspace=None, force=False, timeout=600, async_mode=False, include=None, respect_gitignore=True, additional_settings="", default_settings="", enable_p2=False, enable_context_budget=False, cores=1)` 返回与 `lian analyze <path> --json` 完全相同的字典。
   - `status(project, language=None, *, workspace=None, wait=False, timeout=600)` 对应 `lian status --json`。
   - `query(what, *, workspace=None, run_id=None, project=None, language=None, **params)` 对应 `lian query <what> ... --json`；`what` 为 `methods`、`find-method`、`method-source`、`callers`、`callees`、`call-path`、`trace-value`、`flows-from`、`flows-to`、`taint-flows`、`annotate`。

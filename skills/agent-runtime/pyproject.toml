@@ -9,7 +9,7 @@ description = "Lian: multi-language program analysis engine for humans and AI ag
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
-license-files = ["LICENSE.txt", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"]
+license-files = ["LICENSE.txt"]
 authors = [{ name = "Guangliang Yang", email = "yanggl@fudan.edu.cn" }]
 keywords = ["program analysis", "static analysis", "taint analysis", "call graph", "security"]
 classifiers = [
@@ -41,7 +41,7 @@ mcp = ["mcp>=2"]
 dev = ["line_profiler"]
 
 [project.scripts]
-lian = "lian.entry:main"
+lian = "lian_skill_runtime.entry:main"
 
 [project.urls]
 Repository = "https://gitee.com/fdu-ssr/lian"
@@ -54,17 +54,14 @@ include-package-data = false
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = false
-include = ["lian*"]
+include = ["lian_skill_runtime", "lian_skill_runtime.*"]
 
 [tool.setuptools.package-data]
-lian = [
+lian_skill_runtime = [
     "capabilities.json",
-    "default_settings/*.yaml",
-    "lib/*/*",
-    "lib/*/.keep",
-    "externs/mock/**/*",
     "schemas/*.json",
+    "engine/**/*",
 ]
 
 [tool.setuptools.dynamic]
-version = { attr = "lian.__version__" }
+version = { attr = "lian_skill_runtime.__version__" }

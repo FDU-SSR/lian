@@ -7,7 +7,7 @@ than raised, mirroring a failed CLI call.
 
 Example::
 
-    from lian.api import analyze, status, query
+    from lian_skill_runtime.api import analyze, status, query
 
     result = analyze("project/", force=True)
     print(result["run_id"], result["status"])
@@ -26,12 +26,12 @@ import os
 from pathlib import Path
 from typing import Any
 
-from lian import __version__
-from lian import capabilities as _capabilities
-from lian.agent import cli as _cli
-from lian.agent.errors import EXIT_USAGE, LianError
-from lian.agent.queries import QueryService
-from lian.agent.workspace import Workspace, normalize_options
+from lian_skill_runtime import __version__
+from lian_skill_runtime import capabilities as _capabilities
+from lian_skill_runtime.agent import cli as _cli
+from lian_skill_runtime.agent.errors import EXIT_USAGE, LianError
+from lian_skill_runtime.agent.queries import QueryService
+from lian_skill_runtime.agent.workspace import Workspace, normalize_options
 
 __all__ = ["analyze", "status", "query", "capabilities", "__version__"]
 

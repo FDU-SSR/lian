@@ -8,8 +8,8 @@ Skill copy/uninstall logic of the repository installer.
 What a normal run does:
 
 * validate a local wheel (SHA-256, zip structure, ``py3-none-linux_x86_64`` tag,
-  internal WHEEL tag, Linux Python parser, ``lian/entry.py`` and
-  ``lian/capabilities.json``) when ``--wheel`` is given;
+  internal WHEEL tag, Linux Python parser, CLI and capability manifest) when
+  ``--wheel`` is given;
 * detect an existing runtime (explicit ``--cli``, host MCP registration, managed
   install directory / manifest including the legacy ``venv/`` layout, PATH) by
   running ``doctor`` and ``capabilities`` in an isolated temporary workspace;
@@ -78,7 +78,7 @@ LEGACY_LAUNCHER_NAME = "start-lian-mcp.sh"
 WHEEL_TAG = "linux_x86_64"
 WHEEL_FULL_TAG = "py3-none-linux_x86_64"
 PARSER_SUFFIX = ".so"
-REQUIRED_PARSER = f"lian/lib/{PLATFORM_KEY}/python{PARSER_SUFFIX}"
+REQUIRED_PARSER = f"lian_skill_runtime/engine/lib/{PLATFORM_KEY}/python{PARSER_SUFFIX}"
 
 REQUIRED_QUERIES = ("call_graph", "value_trace", "flows_from", "flows_to", "taint_flows")
 DEFAULT_VERSION = "0.1.0"
@@ -96,13 +96,13 @@ export LIAN_WORKSPACE="${LIAN_WORKSPACE:-$directory/workspace}"
 if [[ -f "$directory/current-runtime" ]]; then
     IFS= read -r relative < "$directory/current-runtime"
     [[ -n "$relative" ]] || { echo "Lian current-runtime is empty" >&2; exit 1; }
-    exec "$directory/$relative/venv/bin/python" -I -m lian.entry mcp serve
+    exec "$directory/$relative/venv/bin/python" -I "$directory/$relative/venv/bin/lian" mcp serve
 fi
 if [[ -f "$directory/lian-src" ]]; then
     IFS= read -r LIAN_SRC < "$directory/lian-src"
     export PYTHONPATH="$LIAN_SRC${PYTHONPATH:+:$PYTHONPATH}"
 fi
-exec "$directory/venv/bin/python" -m lian.entry mcp serve
+exec "$directory/venv/bin/python" "$directory/venv/bin/lian" mcp serve
 """
 LAUNCHER_TEXT = _POSIX_LAUNCHER_TEXT
 
@@ -223,9 +223,13 @@ def preflight_wheel(path, expected_sha256=None, package: str = "lian-analyzer") 
     if not internal_tags or expected_full_tag not in internal_tags or (
             filename_tag and not any(tag.endswith("-" + filename_tag) for tag in internal_tags)):
         result["reasons"].append("tag_mismatch")
-    if REQUIRED_PARSER not in names:
+    legacy_parser = f"lian/lib/{PLATFORM_KEY}/python{PARSER_SUFFIX}"
+    if not {REQUIRED_PARSER, legacy_parser}.intersection(names):
         result["reasons"].append("parser_missing")
-    if "lian/entry.py" not in names or "lian/capabilities.json" not in names:
+    current_files = {REQUIRED_PARSER, "lian_skill_runtime/entry.py",
+                     "lian_skill_runtime/capabilities.json", "lian_skill_runtime/engine/src/lian/main.py"}
+    legacy_files = {legacy_parser, "lian/entry.py", "lian/capabilities.json"}
+    if not (current_files <= names or legacy_files <= names):
         result["reasons"].append("wheel_structure_invalid")
     if result["reasons"]:
         result["detail"] = (

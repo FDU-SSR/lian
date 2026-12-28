@@ -9,9 +9,9 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from lian.agent.errors import EXIT_QUERY, EXIT_STATE, LianError
-from lian.agent.value_trace import flows_from_graphs, flows_to_graphs, trace_graphs
-from lian.agent.workspace import Workspace, run_key
+from lian_skill_runtime.agent.errors import EXIT_QUERY, EXIT_STATE, LianError
+from lian_skill_runtime.agent.value_trace import flows_from_graphs, flows_to_graphs, trace_graphs
+from lian_skill_runtime.agent.workspace import Workspace, run_key
 
 
 def _quiet():
