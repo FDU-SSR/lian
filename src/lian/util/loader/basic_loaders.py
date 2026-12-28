@@ -2,6 +2,7 @@
 
 import json
 import os
+import pandas as pd
 
 from lian.config import config, schema
 from lian.config.constants import LIAN_SYMBOL_KIND
@@ -14,15 +15,33 @@ from lian.common_structs import (
     UnitSymbolDeclSummary,
 )
 from lian.util.loader.base import GeneralLoader, OneToManyMapLoader, UnitLevelLoader, _iter_loader_columns
+from lian.util.loader.metadata_store import clean_val, to_int
+
+
+_MODULE_SYMBOL_COLS = (
+    "module_id",
+    "unit_id",
+    "symbol_name",
+    "unit_ext",
+    "lang",
+    "parent_module_id",
+    "symbol_type",
+    "unit_path",
+    "original_path",
+    "is_extern",
+    "exported_name",
+    "hash",
+)
 
 
 class ModuleSymbolsLoader:
     """
     This loader is used to manage module information, including directories and files.
     """
-    def __init__(self, options, path):
+    def __init__(self, options, path, metadata_store=None):
         self.options = options
         self.path = path
+        self.metadata_store = metadata_store
         self.module_symbol_table = None
         self._dirty = False
         #self.cache = util.LRUCache(capacity = config.TMP_UNIT_INFO_CACHE_CAPABILITY)
@@ -45,6 +64,27 @@ class ModuleSymbolsLoader:
         self._do_cache()
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute(
+                        f"SELECT {', '.join(_MODULE_SYMBOL_COLS)} FROM module_symbols ORDER BY module_id"
+                    ).fetchall()
+                    if not rows:
+                        self.module_symbol_table = None
+                        self._dirty = False
+                        self.init_self()
+                        return
+                    cols_map = {col: [] for col in _MODULE_SYMBOL_COLS}
+                    for row in rows:
+                        for col, val in zip(_MODULE_SYMBOL_COLS, row):
+                            if col == "is_extern" and val is not None:
+                                val = bool(val)
+                            cols_map[col].append(val)
+                    self.module_symbol_table = DataModel(pd.DataFrame(cols_map))
+                    self._dirty = False
+                    self._do_cache()
+                    return
         self.module_symbol_table = DataModel().load(self.path)
         self._dirty = False
         self._do_cache()
@@ -89,6 +129,27 @@ class ModuleSymbolsLoader:
 
     def export(self):
         if self._dirty and util.is_available(self.module_symbol_table):
+            if self.metadata_store is not None:
+                rows = []
+                for tup in _iter_loader_columns(self.module_symbol_table, _MODULE_SYMBOL_COLS):
+                    norm = []
+                    for col, val in zip(_MODULE_SYMBOL_COLS, tup):
+                        cv = clean_val(val)
+                        if col == "is_extern" and cv is not None:
+                            cv = int(bool(cv))
+                        norm.append(cv)
+                    rows.append(tuple(norm))
+                placeholders = ", ".join("?" for _ in _MODULE_SYMBOL_COLS)
+                with self.metadata_store.write_session() as sess:
+                    conn = sess.conn()
+                    conn.execute("DELETE FROM module_symbols")
+                    if rows:
+                        conn.executemany(
+                            f"INSERT OR REPLACE INTO module_symbols({', '.join(_MODULE_SYMBOL_COLS)}) VALUES ({placeholders})",
+                            rows,
+                        )
+                self._dirty = False
+                return
             self.module_symbol_table.save(self.path)
             self._dirty = False
 
@@ -158,8 +219,9 @@ class UnitGIRLoader(UnitLevelLoader):
 
 
 class UniqueSymbolIDAssignerLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.path = path
+        self.metadata_store = metadata_store
         self.negative_symbol_id = config.BUILTIN_SYMBOL_START_ID
         self.negative_symbol_id_step = 1
         self._base_negative_id = self.negative_symbol_id
@@ -195,6 +257,13 @@ class UniqueSymbolIDAssignerLoader:
             self.negative_symbol_id = min_negative_id
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            data = self.metadata_store.get_kv("unique_symbol_ids")
+            if data is not None:
+                self.negative_symbol_id = int(data["negative_symbol_id"])
+                self.positive_symbol_id = int(data["positive_symbol_id"])
+                self.max_gir_id = int(data["max_gir_id"])
+                return
         df = DataModel().load(self.path)
         for row in df:
             self.negative_symbol_id = row.negative_symbol_id
@@ -203,12 +272,15 @@ class UniqueSymbolIDAssignerLoader:
             break
 
     def export(self):
-        results = [{
-            "negative_symbol_id": self.negative_symbol_id,
-            "positive_symbol_id": self.positive_symbol_id,
-            "max_gir_id": self.max_gir_id
-        }]
-        DataModel(results).save(self.path)
+        payload = {
+            "negative_symbol_id": int(self.negative_symbol_id),
+            "positive_symbol_id": int(self.positive_symbol_id),
+            "max_gir_id": int(self.max_gir_id),
+        }
+        if self.metadata_store is not None:
+            self.metadata_store.set_kv("unique_symbol_ids", payload)
+            return
+        DataModel([payload]).save(self.path)
 
 
 class ScopeHierarchyLoader(UnitLevelLoader):
@@ -382,9 +454,10 @@ class UnitSymbolDeclSummaryLoader:
 
 
 class StmtIDToScopeIDLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.stmt_id_to_scope_id = {}
         self.path = path
+        self.metadata_store = metadata_store
         self._dirty = False
 
     def save(self, stmt_id_to_scope_id):
@@ -399,6 +472,17 @@ class StmtIDToScopeIDLoader:
     def export(self):
         if not self._dirty or len(self.stmt_id_to_scope_id) == 0:
             return
+        if self.metadata_store is not None:
+            rows = [(int(k), int(v)) for k, v in self.stmt_id_to_scope_id.items()]
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM stmt_to_scope")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO stmt_to_scope(stmt_id, scope_id) VALUES (?, ?)",
+                    rows,
+                )
+            self._dirty = False
+            return
         DataModel({
             schema.stmt_id_to_scope_id_schema[0]: list(self.stmt_id_to_scope_id.keys()),
             schema.stmt_id_to_scope_id_schema[1]: list(self.stmt_id_to_scope_id.values()),
@@ -406,6 +490,14 @@ class StmtIDToScopeIDLoader:
         self._dirty = False
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute("SELECT stmt_id, scope_id FROM stmt_to_scope").fetchall()
+                    for stmt_id, scope_id in rows:
+                        self.stmt_id_to_scope_id[stmt_id] = scope_id
+                    self._dirty = False
+                    return
         df = DataModel().load(self.path)
         for row in df:
             stmt_id = row.stmt_id
@@ -415,10 +507,11 @@ class StmtIDToScopeIDLoader:
 
 
 class UnitIDToStmtIDLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.unit_id_to_stmt_ids = {}
         self.stmt_id_to_unit_id = {}
         self.path = path
+        self.metadata_store = metadata_store
         self._dirty = False
 
     def save(self, unit_id, all_ids):
@@ -446,6 +539,21 @@ class UnitIDToStmtIDLoader:
         if not self._dirty or len(self.unit_id_to_stmt_ids) == 0:
             return
 
+        if self.metadata_store is not None:
+            rows = [
+                (int(unit_id), int(min(stmt_ids)), int(max(stmt_ids)))
+                for unit_id, stmt_ids in self.unit_id_to_stmt_ids.items()
+            ]
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM unit_stmt_ranges")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO unit_stmt_ranges(unit_id, min_stmt_id, max_stmt_id) VALUES (?, ?, ?)",
+                    rows,
+                )
+            self._dirty = False
+            return
+
         results = []
         for (unit_id, stmt_ids) in self.unit_id_to_stmt_ids.items():
             results.append([unit_id, min(stmt_ids), max(stmt_ids)])
@@ -453,6 +561,19 @@ class UnitIDToStmtIDLoader:
         self._dirty = False
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute(
+                        "SELECT unit_id, min_stmt_id, max_stmt_id FROM unit_stmt_ranges"
+                    ).fetchall()
+                    for unit_id, min_stmt_id, max_stmt_id in rows:
+                        stmt_ids = range(min_stmt_id, max_stmt_id + 1)
+                        self.unit_id_to_stmt_ids[unit_id] = stmt_ids
+                        for stmt_id in stmt_ids:
+                            self.stmt_id_to_unit_id[stmt_id] = unit_id
+                    self._dirty = False
+                    return
         df = DataModel().load(self.path)
         for row in df:
             unit_id = row.unit_id
@@ -466,8 +587,8 @@ class UnitIDToStmtIDLoader:
 
 
 class UnitIDToMethodIDLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.unit_id_to_method_id_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.unit_id_to_method_id_schema, metadata_store=metadata_store, map_name=map_name)
 
     def is_method_decl(self, stmt_id):
         return stmt_id in self.many_to_one
@@ -487,8 +608,8 @@ class UnitIDToMethodIDLoader(OneToManyMapLoader):
 
 
 class ClassIDToNameLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.class_id_to_class_name_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.class_id_to_class_name_schema, metadata_store=metadata_store, map_name=map_name, key_is_str=True)
 
     def convert_many_to_one(self, item_in_many):
         return self.many_to_one.get(item_in_many, "")
@@ -504,8 +625,8 @@ class ClassIDToNameLoader(OneToManyMapLoader):
 
 
 class MethodIDToMethodNameLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.method_id_to_method_name_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.method_id_to_method_name_schema, metadata_store=metadata_store, map_name=map_name, key_is_str=True)
 
     def convert_many_to_one(self, item_in_many):
         return self.many_to_one.get(item_in_many, "")
@@ -521,45 +642,45 @@ class MethodIDToMethodNameLoader(OneToManyMapLoader):
 
 
 class UnitIDToClassIDLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.unit_id_to_class_id_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.unit_id_to_class_id_schema, metadata_store=metadata_store, map_name=map_name)
 
     def is_class_decl(self, stmt_id):
         return stmt_id in self.many_to_one
 
 
 class MethodIDToStmtIDLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.method_id_to_stmt_id_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.method_id_to_stmt_id_schema, metadata_store=metadata_store, map_name=map_name)
 
 
 class UnitIDToNamespaceIDLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.unit_id_to_namespace_id_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.unit_id_to_namespace_id_schema, metadata_store=metadata_store, map_name=map_name)
 
     def is_namespace_decl(self, stmt_id):
         return stmt_id in self.many_to_one
 
 
 class UnitIDToVariableIDLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.unit_id_to_variable_ids_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.unit_id_to_variable_ids_schema, metadata_store=metadata_store, map_name=map_name)
 
     def is_variable_decl(self, stmt_id):
         return stmt_id in self.many_to_one
 
 
 class UnitIDToImportStmtIDLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.unit_id_to_import_stmt_id_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.unit_id_to_import_stmt_id_schema, metadata_store=metadata_store, map_name=map_name)
 
     def is_import_stmt(self, stmt_id):
         return stmt_id in self.many_to_one
 
 
 class MethodIDToParameterIDLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.method_id_to_parameter_id_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.method_id_to_parameter_id_schema, metadata_store=metadata_store, map_name=map_name)
 
     def is_parameter_decl(self, stmt_id):
         return stmt_id in self.many_to_one
@@ -569,8 +690,8 @@ class MethodIDToParameterIDLoader(OneToManyMapLoader):
 
 
 class ClassIDToMethodIDLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.class_id_to_method_id_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.class_id_to_method_id_schema, metadata_store=metadata_store, map_name=map_name)
 
     def is_method_decl(self, stmt_id):
         return stmt_id in self.many_to_one
@@ -580,8 +701,8 @@ class ClassIDToMethodIDLoader(OneToManyMapLoader):
 
 
 class ClassIDToFieldIDLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.class_id_to_field_id_schema)
+    def __init__(self, path, metadata_store=None, map_name=None):
+        super().__init__(path, schema.class_id_to_field_id_schema, metadata_store=metadata_store, map_name=map_name)
 
     def is_field_decl(self, stmt_id):
         return stmt_id in self.many_to_one
@@ -591,8 +712,8 @@ class ClassIDToFieldIDLoader(OneToManyMapLoader):
 
 
 class ClassIDToMethodsLoader(OneToManyMapLoader):
-    def __init__(self, path):
-        super().__init__(path, schema.class_id_to_methods_schema)
+    def __init__(self, path, metadata_store=None):
+        super().__init__(path, schema.class_id_to_methods_schema, metadata_store=metadata_store)
 
     def save(self, class_id, methods):
         if len(methods) == 0:
@@ -615,6 +736,23 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
         if not self._dirty or len(self.one_to_many) == 0:
             return
 
+        if self.metadata_store is not None:
+            rows = [
+                (to_int(m.unit_id), to_int(m.class_id), str(m.name), to_int(m.stmt_id))
+                for methods in self.one_to_many.values()
+                for m in methods
+            ]
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM class_methods")
+                if rows:
+                    conn.executemany(
+                        "INSERT INTO class_methods(unit_id, class_id, name, stmt_id) VALUES (?, ?, ?, ?)",
+                        rows,
+                    )
+            self._dirty = False
+            return
+
         results = []
         for (class_id, methods) in self.one_to_many.items():
             for each_method in methods:
@@ -625,6 +763,18 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
         self._dirty = False
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute(
+                        "SELECT unit_id, class_id, name, stmt_id FROM class_methods ORDER BY rowid"
+                    ).fetchall()
+                    for unit_id, class_id, method_name, method_stmt_id in rows:
+                        method = MethodInClass(unit_id, class_id, method_name, method_stmt_id)
+                        self.many_to_one[method_stmt_id] = class_id
+                        self.one_to_many.setdefault(class_id, []).append(method)
+                    self._dirty = False
+                    return
         df = DataModel().load(self.path)
         for row in df:
             unit_id, class_id, method_name, method_stmt_id = row.raw_data()
@@ -639,8 +789,9 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
 
 
 class EntryPointsLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.path = path
+        self.metadata_store = metadata_store
         self.entry_points = set()
 
     def save(self, entry_points):
@@ -652,11 +803,24 @@ class EntryPointsLoader:
     def export(self):
         if len(self.entry_points) == 0:
             return
+        if self.metadata_store is not None:
+            rows = [(int(ep),) for ep in sorted(self.entry_points)]
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM entry_points")
+                conn.executemany("INSERT OR REPLACE INTO entry_points(method_id) VALUES (?)", rows)
+            return
         DataModel([{
             'entry_points': list(self.entry_points)
         }]).save(self.path)
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute("SELECT method_id FROM entry_points").fetchall()
+                    self.entry_points = {row[0] for row in rows}
+                    return
         df = DataModel().load(self.path)
         row = df.access(0)
         data = row.raw_data()
@@ -664,8 +828,9 @@ class EntryPointsLoader:
 
 
 class GroupedMethodsLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.path = path
+        self.metadata_store = metadata_store
         self.grouped_methods = None
 
     def save(self, grouped_methods):
@@ -677,9 +842,25 @@ class GroupedMethodsLoader:
     def export(self):
         if util.is_empty(self.grouped_methods):
             return
+        if self.metadata_store is not None:
+            self.metadata_store.set_kv("grouped_methods", self.grouped_methods.to_dict())
+            return
         DataModel([self.grouped_methods.to_dict()]).save(self.path)
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            data = self.metadata_store.get_kv("grouped_methods")
+            if data is None:
+                return
+            self.grouped_methods = SimplyGroupedMethodTypes(
+                {int(x) for x in data.get("no_callees", ())},
+                {int(x) for x in data.get("only_direct_callees", ())},
+                {int(x) for x in data.get("mixed_direct_callees", ())},
+                {int(x) for x in data.get("only_dynamic_callees", ())},
+                {int(x) for x in data.get("containing_dynamic_callees", ())},
+                {int(x) for x in data.get("containing_error_callees", ())},
+            )
+            return
         df = DataModel().load(self.path)
         if len(df) == 0:
             return

@@ -103,6 +103,7 @@ NO_TAINT                                                     = 0
 
 ENTRY_POINTS_FILE                                            = "entry.yaml"
 
+METADATA_DB_PATH                                             = "metadata.db"
 MODULE_SYMBOLS_PATH                                          = "module_symbols"
 LOADER_INDEXING_PATH                                         = "indexing"
 GIR_BUNDLE_PATH                                              = "gir"

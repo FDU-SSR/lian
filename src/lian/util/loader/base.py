@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import json
 import operator
 import os
 import numpy
@@ -9,6 +10,43 @@ from lian.config import config, schema
 from lian.util import util
 from lian.util.data_model import DataModel
 from lian.common_structs import CallSite
+
+
+def _encode_index_key(key, coerce_callsite=False):
+    if isinstance(key, bool):
+        return (0, str(int(key)))
+    if isinstance(key, (int, numpy.integer)):
+        return (0, str(int(key)))
+    if isinstance(key, CallSite):
+        return (1, f"{int(key.caller_id)},{int(key.call_stmt_id)},{int(key.callee_id)}")
+    if isinstance(key, (tuple, list, numpy.ndarray)):
+        items = key.tolist() if isinstance(key, numpy.ndarray) else list(key)
+        if (
+            coerce_callsite
+            and len(items) == 3
+            and all(isinstance(x, (int, numpy.integer)) and not isinstance(x, bool) for x in items)
+        ):
+            return (1, f"{int(items[0])},{int(items[1])},{int(items[2])}")
+        norm = [int(x) if isinstance(x, numpy.integer) else x for x in items]
+        return (2, json.dumps(norm, separators=(",", ":")))
+    return (3, str(key))
+
+
+def _decode_index_key(key_kind, item_key, coerce_callsite=False):
+    if key_kind == 0:
+        return int(item_key)
+    if key_kind == 1:
+        a, b, c = item_key.split(",")
+        tup = (int(a), int(b), int(c))
+        if coerce_callsite:
+            try:
+                return CallSite(tup[0], tup[1], tup[2])
+            except (TypeError, IndexError):
+                return tup
+        return tup
+    if key_kind == 2:
+        return tuple(json.loads(item_key))
+    return item_key
 
 
 def json_dict_value_list_to_set_hook(d):
@@ -75,12 +113,19 @@ class GeneralLoader:
         self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity,
         cache_on_export=True, max_rows=None, max_bytes=None,
         decoded_cache_capacity=0, decoded_max_size=None, copy_on_hit=False, cache_on_save=False,
+        metadata_store=None, loader_name=None,
     ):
         # use this to find the path of the corresponding bundle
         self.options = options
         self.item_schema = item_schema
         self.bundle_path_summary = bundle_path_summary
         self.loader_indexing_path = f"{self.bundle_path_summary}.{config.LOADER_INDEXING_PATH}"
+        self.metadata_store = metadata_store
+        self.loader_name = loader_name or (
+            os.path.basename(bundle_path_summary)
+            if isinstance(bundle_path_summary, (str, bytes, os.PathLike))
+            else ""
+        )
         self.cache_on_export = cache_on_export
         self.max_rows = max_rows if max_rows is not None else config.MAX_ROWS
         self.max_bytes = max_bytes
@@ -343,8 +388,57 @@ class GeneralLoader:
 
         #self.item_cache.clean()
 
+    _coerce_callsite_keys = False
+
+    def _export_indexing_sqlite(self):
+        if not self.item_id_to_bundle_id:
+            if self.metadata_store.exists():
+                with self.metadata_store.write_session() as sess:
+                    sess.conn().execute(
+                        "DELETE FROM loader_bundle_index WHERE loader_name = ?",
+                        (self.loader_name,),
+                    )
+            self._indexing_dirty = False
+            return
+        coerce = self._coerce_callsite_keys
+        rows = []
+        for key, value in self.item_id_to_bundle_id.items():
+            key_kind, item_key = _encode_index_key(key, coerce_callsite=coerce)
+            rows.append((self.loader_name, key_kind, item_key, int(value)))
+        with self.metadata_store.write_session() as sess:
+            conn = sess.conn()
+            conn.execute(
+                "DELETE FROM loader_bundle_index WHERE loader_name = ?",
+                (self.loader_name,),
+            )
+            conn.executemany(
+                "INSERT OR REPLACE INTO loader_bundle_index(loader_name, key_kind, item_key, bundle_id) VALUES (?, ?, ?, ?)",
+                rows,
+            )
+        self._indexing_dirty = False
+
+    def _restore_indexing_sqlite(self):
+        coerce = self._coerce_callsite_keys
+        with self.metadata_store.read_session() as conn:
+            if conn is None:
+                return False
+            rows = conn.execute(
+                "SELECT key_kind, item_key, bundle_id FROM loader_bundle_index WHERE loader_name = ?",
+                (self.loader_name,),
+            ).fetchall()
+        for key_kind, item_key, bundle_id in rows:
+            decoded_key = _decode_index_key(key_kind, item_key, coerce_callsite=coerce)
+            bid = int(bundle_id)
+            self.item_id_to_bundle_id[decoded_key] = bid
+            self.bundle_count = max(self.bundle_count, bid + 1)
+        self._indexing_dirty = False
+        return True
+
     def export_indexing(self):
         if not self._indexing_dirty:
+            return
+        if self.metadata_store is not None:
+            self._export_indexing_sqlite()
             return
         results = []
         for (key, value) in self.item_id_to_bundle_id.items():
@@ -354,6 +448,9 @@ class GeneralLoader:
         self._indexing_dirty = False
 
     def restore_indexing(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            if self._restore_indexing_sqlite():
+                return
         if not os.path.exists(self.loader_indexing_path):
             return
 
@@ -394,9 +491,12 @@ class UnitLevelLoader(GeneralLoader):
 
 
 class OneToManyMapLoader:
-    def __init__(self, path, schema):
+    def __init__(self, path, schema, metadata_store=None, map_name=None, key_is_str=False):
         self.path = path
         self.schema = schema
+        self.metadata_store = metadata_store
+        self.map_name = map_name or os.path.basename(path)
+        self.key_is_str = key_is_str
         self.one_to_many = {}
         self.many_to_one = {}
         self._dirty = False
@@ -437,6 +537,36 @@ class OneToManyMapLoader:
         if not self._dirty or len(self.one_to_many) == 0:
             return
 
+        if self.metadata_store is not None:
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                if self.key_is_str:
+                    conn.execute("DELETE FROM name_to_id_map WHERE map_name = ?", (self.map_name,))
+                    rows = [
+                        (self.map_name, str(one), int(item_id))
+                        for one, many in self.one_to_many.items()
+                        for item_id in many
+                    ]
+                    if rows:
+                        conn.executemany(
+                            "INSERT INTO name_to_id_map(map_name, name, item_id) VALUES (?, ?, ?)",
+                            rows,
+                        )
+                else:
+                    conn.execute("DELETE FROM one_to_many_int WHERE map_name = ?", (self.map_name,))
+                    rows = [
+                        (self.map_name, int(one), int(item_id))
+                        for one, many in self.one_to_many.items()
+                        for item_id in many
+                    ]
+                    if rows:
+                        conn.executemany(
+                            "INSERT INTO one_to_many_int(map_name, one_id, many_id) VALUES (?, ?, ?)",
+                            rows,
+                        )
+            self._dirty = False
+            return
+
         results = []
         for (one, many) in self.one_to_many.items():
             results.append([one, many])
@@ -444,6 +574,24 @@ class OneToManyMapLoader:
         self._dirty = False
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    if self.key_is_str:
+                        rows = conn.execute(
+                            "SELECT name, item_id FROM name_to_id_map WHERE map_name = ? ORDER BY rowid",
+                            (self.map_name,),
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            "SELECT one_id, many_id FROM one_to_many_int WHERE map_name = ? ORDER BY rowid",
+                            (self.map_name,),
+                        ).fetchall()
+                    for one, item_in_many in rows:
+                        self.one_to_many.setdefault(one, []).append(item_in_many)
+                        self.many_to_one[item_in_many] = one
+                    self._dirty = False
+                    return
         df = DataModel().load(self.path)
         for row in df:
             one, many = row.raw_data()
@@ -458,6 +606,8 @@ class OneToManyMapLoader:
 
 
 class MethodLevelAnalysisResultLoader(GeneralLoader):
+    _coerce_callsite_keys = True
+
     def query_flattened_item_when_loading(self, _id, bundle_data):
         if type(_id) == tuple:
             flattened_item = bundle_data.query_index_column_value("hash_id", hash(_id))
@@ -469,6 +619,9 @@ class MethodLevelAnalysisResultLoader(GeneralLoader):
 
     def export_indexing(self):
         if not self._indexing_dirty:
+            return
+        if self.metadata_store is not None:
+            self._export_indexing_sqlite()
             return
         results = []
         for (key, value) in self.item_id_to_bundle_id.items():
@@ -482,6 +635,9 @@ class MethodLevelAnalysisResultLoader(GeneralLoader):
         self._indexing_dirty = False
 
     def restore_indexing(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            if self._restore_indexing_sqlite():
+                return
         if not os.path.exists(self.loader_indexing_path):
             return
 

@@ -41,6 +41,7 @@ from lian.util.loader.basic_loaders import (
     UnitSymbolDeclSummaryLoader,
 )
 from lian.util.loader.facade import Loader
+from lian.util.loader.metadata_store import MetadataStore
 from lian.util.loader.graph_loaders import (
     CFGLoader,
     CallGraphLoader,
@@ -93,6 +94,7 @@ __all__ = [
     "MethodSummaryLoader",
     "MethodSymbolToDefinedLoader",
     "MethodSymbolToUsedLoader",
+    "MetadataStore",
     "ModuleSymbolsLoader",
     "OneToManyMapLoader",
     "ScopeHierarchyLoader",

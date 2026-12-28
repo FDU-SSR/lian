@@ -109,10 +109,34 @@ def _settings(options: dict, scratch: Path, originals: dict[str, str]) -> tuple[
 
 def _restore_original_paths(results: Path, originals: dict[str, str]) -> None:
     # Direct-source mode can store the staged path in both columns.
-    import pandas as pd
+    import sqlite3
     load_engine()
-    from lian.config.config import FRONTEND_DIR, MODULE_SYMBOLS_PATH
+    from lian.config.config import FRONTEND_DIR, METADATA_DB_PATH, MODULE_SYMBOLS_PATH
 
+    db_path = results / METADATA_DB_PATH
+    if db_path.is_file():
+        conn = sqlite3.connect(str(db_path), timeout=30.0)
+        try:
+            rows = conn.execute(
+                "SELECT module_id, original_path, unit_path FROM module_symbols"
+            ).fetchall()
+            updates = []
+            for module_id, orig_path, unit_path in rows:
+                new_orig = originals.get(orig_path, orig_path) if isinstance(orig_path, str) else orig_path
+                new_unit = originals.get(unit_path, unit_path) if isinstance(unit_path, str) else unit_path
+                if new_orig != orig_path or new_unit != unit_path:
+                    updates.append((new_orig, new_unit, module_id))
+            if updates:
+                conn.executemany(
+                    "UPDATE module_symbols SET original_path = ?, unit_path = ? WHERE module_id = ?",
+                    updates,
+                )
+                conn.commit()
+        finally:
+            conn.close()
+        return
+
+    import pandas as pd
     table = results / FRONTEND_DIR / MODULE_SYMBOLS_PATH
     frame = pd.read_feather(table)
     for column in ("original_path", "unit_path"):

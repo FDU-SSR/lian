@@ -2,6 +2,7 @@
 
 import ast
 import json
+import os
 
 import numpy
 import pandas as pd
@@ -31,6 +32,7 @@ from lian.util.loader.base import (
     _iter_loader_columns,
     json_dict_value_list_to_set_hook,
 )
+from lian.util.loader.metadata_store import dumps_json, to_int
 
 
 class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
@@ -647,7 +649,11 @@ class MethodSymbolToUsedLoader(MethodLevelAnalysisResultLoader):
 class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
 
-    def __init__(self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity, cache_on_export=True, max_rows=None, decoded_cache_capacity=None, copy_on_hit=True):
+    def __init__(
+        self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity,
+        cache_on_export=True, max_rows=None, decoded_cache_capacity=None, copy_on_hit=True,
+        metadata_store=None, loader_name=None,
+    ):
         super().__init__(
             options,
             item_schema,
@@ -658,6 +664,8 @@ class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
             max_rows=max_rows,
             decoded_cache_capacity=item_cache_capacity if decoded_cache_capacity is None else decoded_cache_capacity,
             copy_on_hit=copy_on_hit,
+            metadata_store=metadata_store,
+            loader_name=loader_name,
         )
 
     def _copy_decoded_item(self, item):
@@ -738,12 +746,13 @@ class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
 
 
 class MethodDefUseSummaryLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.method_summary_records = {}
         self._normalized_summary_cache = util.LRUCache(
             config.LRU_CACHE_CAPACITY
         )
         self.path = path
+        self.metadata_store = metadata_store
 
     @staticmethod
     def _as_collection(value):
@@ -821,6 +830,35 @@ class MethodDefUseSummaryLoader:
         self._normalized_summary_cache.remove(method_id)
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute(
+                        "SELECT method_id, parameter_symbol_ids, local_symbol_ids, "
+                        "defined_external_symbol_ids, used_external_symbol_ids, "
+                        "return_symbol_ids, this_symbol_id FROM method_def_use_summary"
+                    ).fetchall()
+                    self.method_summary_records = {}
+                    self._normalized_summary_cache.clean()
+                    for (
+                        method_id,
+                        param_s,
+                        local_s,
+                        def_ext_s,
+                        used_ext_s,
+                        ret_s,
+                        this_id,
+                    ) in rows:
+                        self.method_summary_records[method_id] = MethodDefUseSummary(
+                            method_id,
+                            {tuple(p) for p in json.loads(param_s)},
+                            {int(x) for x in json.loads(local_s)},
+                            {int(x) for x in json.loads(def_ext_s)},
+                            {int(x) for x in json.loads(used_ext_s)},
+                            {int(x) for x in json.loads(ret_s)},
+                            int(this_id),
+                        )
+                    return
         # read file and convert to self.all_method_def_use
         df = DataModel().load(self.path)
         self.method_summary_records = {}
@@ -840,6 +878,31 @@ class MethodDefUseSummaryLoader:
         if len(self.method_summary_records) == 0:
             return
 
+        if self.metadata_store is not None:
+            rows = []
+            for method_id in sorted(self.method_summary_records.keys()):
+                s = self.method_summary_records[method_id]
+                rows.append((
+                    int(s.method_id),
+                    dumps_json(s.parameter_symbol_ids),
+                    dumps_json(s.local_symbol_ids),
+                    dumps_json(s.defined_external_symbol_ids),
+                    dumps_json(s.used_external_symbol_ids),
+                    dumps_json(s.return_symbol_ids),
+                    to_int(s.this_symbol_id),
+                ))
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM method_def_use_summary")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO method_def_use_summary("
+                    "method_id, parameter_symbol_ids, local_symbol_ids, "
+                    "defined_external_symbol_ids, used_external_symbol_ids, "
+                    "return_symbol_ids, this_symbol_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    rows,
+                )
+            return
+
         results = []
         for method_id in sorted(self.method_summary_records.keys()):
             summary = self.method_summary_records[method_id]
@@ -848,9 +911,11 @@ class MethodDefUseSummaryLoader:
 
 
 class MethodSummaryLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None, kind=None):
         self.method_summary_records = {}
         self.path = path
+        self.metadata_store = metadata_store
+        self.kind = kind or os.path.basename(path)
 
     def get(self, _id):
         return self.method_summary_records.get(_id)
@@ -886,61 +951,119 @@ class MethodSummaryLoader:
 
         return results
 
+    def _build_summary_from_fields(
+        self, caller_id, call_stmt_id, method_id,
+        parameter_symbols, defined_external_symbols, used_external_symbols,
+        return_symbols, key_dynamic_content, dynamic_call_stmts,
+        this_symbols, external_symbol_to_state,
+    ):
+        dyn_calls = set(dynamic_call_stmts) if dynamic_call_stmts is not None and len(dynamic_call_stmts) > 0 else set()
+        ext_iter = () if external_symbol_to_state is None else external_symbol_to_state
+        ext_to_state = {
+            int(item[0]): int(item[1])
+            for item in ext_iter
+            if len(item) >= 2
+        }
+        if caller_id:
+            call_site = CallSite(caller_id, call_stmt_id, method_id)
+            record_key = call_site.hash()
+            summary = MethodSummaryInstance(
+                key=call_site,
+                parameter_symbols={},
+                defined_external_symbols={},
+                used_external_symbols={},
+                return_symbols={},
+                key_dynamic_content={},
+                dynamic_call_stmts=dyn_calls,
+                this_symbols={},
+                external_symbol_to_state=ext_to_state,
+            )
+        else:
+            record_key = method_id
+            summary = MethodSummaryTemplate(
+                key=method_id,
+                parameter_symbols={},
+                defined_external_symbols={},
+                used_external_symbols={},
+                return_symbols={},
+                key_dynamic_content={},
+                dynamic_call_stmts=dyn_calls,
+                this_symbols={},
+                external_symbol_to_state=ext_to_state,
+            )
+        summary.parameter_symbols = self.convert_list_to_dict(parameter_symbols, summary)
+        summary.defined_external_symbols = self.convert_list_to_dict(defined_external_symbols, summary)
+        summary.used_external_symbols = self.convert_list_to_dict(used_external_symbols, summary)
+        summary.return_symbols = self.convert_list_to_dict(return_symbols, summary)
+        summary.key_dynamic_content = self.convert_list_to_dict(key_dynamic_content, summary)
+        summary.this_symbols = self.convert_list_to_dict(this_symbols, summary)
+        self.method_summary_records[record_key] = summary
+
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute(
+                        "SELECT payload FROM method_summaries WHERE kind = ?",
+                        (self.kind,),
+                    ).fetchall()
+                    if not rows:
+                        return
+                    for (payload,) in rows:
+                        data = json.loads(payload)
+                        used_ext = data.get("used_external_symbols")
+                        if used_ext is None:
+                            used_ext = data.get("used_external_symbol_ids")
+                        self._build_summary_from_fields(
+                            data.get("caller_id"),
+                            data.get("call_stmt_id"),
+                            data["method_id"],
+                            data.get("parameter_symbols"),
+                            data.get("defined_external_symbols"),
+                            used_ext,
+                            data.get("return_symbols"),
+                            data.get("key_dynamic_content"),
+                            data.get("dynamic_call_stmts"),
+                            data.get("this_symbols"),
+                            data.get("external_symbol_to_state"),
+                        )
+                    return
         # read file and convert to self.all_method_def_use
         df = DataModel().load(self.path)
         for row in df:
-            dyn_calls = set(row.dynamic_call_stmts) if util.is_available(row.dynamic_call_stmts) else set()
             used_ext = getattr(row, "used_external_symbols", None)
             if used_ext is None:
                 used_ext = getattr(row, "used_external_symbol_ids", None)
-            ext_to_state = {
-                int(item[0]): int(item[1])
-                for item in (getattr(row, "external_symbol_to_state", None) or ())
-                if len(item) >= 2
-            }
-            if row.caller_id:
-                call_site = CallSite(row.caller_id, row.call_stmt_id, row.method_id)
-                method_instance = MethodSummaryInstance(
-                    key = call_site,
-                    parameter_symbols = {},
-                    defined_external_symbols = {},
-                    used_external_symbols = {},
-                    return_symbols = {},
-                    key_dynamic_content = {},
-                    dynamic_call_stmts = dyn_calls,
-                    this_symbols = {},
-                    external_symbol_to_state = ext_to_state,
-                )
-                method_instance.parameter_symbols = self.convert_list_to_dict(row.parameter_symbols, method_instance)
-                method_instance.defined_external_symbols = self.convert_list_to_dict(row.defined_external_symbols, method_instance)
-                method_instance.used_external_symbols = self.convert_list_to_dict(used_ext, method_instance)
-                method_instance.return_symbols = self.convert_list_to_dict(row.return_symbols, method_instance)
-                method_instance.key_dynamic_content = self.convert_list_to_dict(row.key_dynamic_content, method_instance)
-                method_instance.this_symbols = self.convert_list_to_dict(row.this_symbols, method_instance)
-                self.method_summary_records[call_site.hash()] = method_instance
-            else:
-                method_summary = MethodSummaryTemplate(
-                    key = row.method_id,
-                    parameter_symbols = {},
-                    defined_external_symbols = {},
-                    used_external_symbols = {},
-                    return_symbols = {},
-                    key_dynamic_content = {},
-                    dynamic_call_stmts = dyn_calls,
-                    this_symbols = {},
-                    external_symbol_to_state = ext_to_state,
-                )
-                method_summary.parameter_symbols = self.convert_list_to_dict(row.parameter_symbols, method_summary)
-                method_summary.defined_external_symbols = self.convert_list_to_dict(row.defined_external_symbols, method_summary)
-                method_summary.used_external_symbols = self.convert_list_to_dict(used_ext, method_summary)
-                method_summary.return_symbols = self.convert_list_to_dict(row.return_symbols, method_summary)
-                method_summary.key_dynamic_content = self.convert_list_to_dict(row.key_dynamic_content, method_summary)
-                method_summary.this_symbols = self.convert_list_to_dict(row.this_symbols, method_summary)
-                self.method_summary_records[row.method_id] = method_summary
+            self._build_summary_from_fields(
+                row.caller_id,
+                row.call_stmt_id,
+                row.method_id,
+                row.parameter_symbols,
+                row.defined_external_symbols,
+                used_ext,
+                row.return_symbols,
+                row.key_dynamic_content,
+                row.dynamic_call_stmts,
+                row.this_symbols,
+                getattr(row, "external_symbol_to_state", None),
+            )
 
     def export(self):
         if len(self.method_summary_records) == 0:
+            return
+
+        if self.metadata_store is not None:
+            rows = [
+                (self.kind, str(record_key), dumps_json(self.method_summary_records[record_key].to_dict()))
+                for record_key in sorted(self.method_summary_records.keys())
+            ]
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM method_summaries WHERE kind = ?", (self.kind,))
+                conn.executemany(
+                    "INSERT OR REPLACE INTO method_summaries(kind, record_key, payload) VALUES (?, ?, ?)",
+                    rows,
+                )
             return
 
         results = []
@@ -951,8 +1074,9 @@ class MethodSummaryLoader:
 
 
 class MethodInternalCalleesLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.path = path
+        self.metadata_store = metadata_store
         self.method_internal_callees_records = {}
 
     def get(self, method_id):
@@ -962,6 +1086,19 @@ class MethodInternalCalleesLoader:
         self.method_internal_callees_records[method_id] = method_internal_callees
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute(
+                        "SELECT method_id, callee_type, stmt_id, callee_symbol_id, callee_symbol_index "
+                        "FROM method_internal_callees"
+                    ).fetchall()
+                    for method_id, callee_type, stmt_id, callee_symbol_id, callee_symbol_index in rows:
+                        callee = MethodInternalCallee(
+                            method_id, callee_type, stmt_id, callee_symbol_id, callee_symbol_index
+                        )
+                        self.method_internal_callees_records.setdefault(callee.method_id, set()).add(callee)
+                    return
         # read file and convert to self.all_method_def_use
         df = DataModel().load(self.path)
         for row in df:
@@ -978,6 +1115,30 @@ class MethodInternalCalleesLoader:
 
     def export(self):
         if len(self.method_internal_callees_records) == 0:
+            return
+
+        if self.metadata_store is not None:
+            rows = [
+                (
+                    to_int(c.method_id),
+                    to_int(c.callee_type),
+                    to_int(c.stmt_id),
+                    to_int(c.callee_symbol_id),
+                    to_int(c.callee_symbol_index),
+                )
+                for callee_set in self.method_internal_callees_records.values()
+                for c in callee_set
+            ]
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM method_internal_callees")
+                if rows:
+                    conn.executemany(
+                        "INSERT INTO method_internal_callees("
+                        "method_id, callee_type, stmt_id, callee_symbol_id, callee_symbol_index"
+                        ") VALUES (?, ?, ?, ?, ?)",
+                        rows,
+                    )
             return
 
         results = []

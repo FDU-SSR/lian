@@ -271,6 +271,10 @@ class WorkspaceBuilder:
                 continue
             subdir_bak_path = os.path.join(bak_subdir, subdir)
             shutil.copytree(subdir_path, subdir_bak_path)
+        metadata_db_path = os.path.join(workspace_path, config.METADATA_DB_PATH)
+        metadata_db_bak_path = os.path.join(bak_subdir, config.METADATA_DB_PATH)
+        if os.path.exists(metadata_db_path):
+            shutil.copy2(metadata_db_path, metadata_db_bak_path)
         module_symbol_path = os.path.join(workspace_path, config.MODULE_SYMBOLS_PATH)
         module_symbol_bak_path = os.path.join(bak_subdir, config.MODULE_SYMBOLS_PATH)
         if os.path.exists(module_symbol_path):

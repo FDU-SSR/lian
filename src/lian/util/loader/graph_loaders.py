@@ -28,9 +28,11 @@ from lian.common_structs import (
     StateFlowGraph,
     SymbolDefNode,
     SymbolGraph,
+    SymbolNodeInImportGraph,
     TypeGraphEdge,
 )
 from lian.util.loader.base import GeneralLoader, MethodLevelAnalysisResultLoader, _iter_loader_columns
+from lian.util.loader.metadata_store import clean_val, to_int
 
 
 class CFGLoader(GeneralLoader):
@@ -68,8 +70,10 @@ class CFGLoader(GeneralLoader):
 
 
 class CallGraphLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None, phase=None):
         self.path = path
+        self.metadata_store = metadata_store
+        self.phase = phase or os.path.basename(path)
         self.call_graph = None
 
     def save(self, basic_call_graph: CallGraph):
@@ -79,6 +83,19 @@ class CallGraphLoader:
         return self.call_graph
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute(
+                        "SELECT source_method_id, target_method_id, stmt_id FROM call_graph_edges WHERE phase = ?",
+                        (self.phase,),
+                    ).fetchall()
+                    if not rows:
+                        return
+                    self.call_graph = CallGraph()
+                    for src, dst, stmt_id in rows:
+                        self.call_graph.add_edge(src, dst, stmt_id)
+                    return
         df = DataModel().load(self.path)
         self.call_graph = CallGraph()
         for row in df:
@@ -86,6 +103,21 @@ class CallGraphLoader:
 
     def export(self):
         if util.is_empty(self.call_graph):
+            return
+
+        if self.metadata_store is not None:
+            rows = [
+                (self.phase, to_int(u), to_int(v), clean_val(w))
+                for u, v, w in self.call_graph.graph.edges(data="weight")
+            ]
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM call_graph_edges WHERE phase = ?", (self.phase,))
+                if rows:
+                    conn.executemany(
+                        "INSERT INTO call_graph_edges(phase, source_method_id, target_method_id, stmt_id) VALUES (?, ?, ?, ?)",
+                        rows,
+                    )
             return
 
         results = []
@@ -99,8 +131,9 @@ class CallGraphLoader:
 
 
 class CallPathLoader:
-    def __init__(self, file_path):
+    def __init__(self, file_path, metadata_store=None):
         self.path = file_path
+        self.metadata_store = metadata_store
         self.all_paths = set()
 
     def save(self, all_paths: set):
@@ -110,6 +143,17 @@ class CallPathLoader:
         return self.all_paths
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute("SELECT path_json FROM call_paths_p3").fetchall()
+                    if not rows:
+                        return
+                    for (path_json,) in rows:
+                        items = json.loads(path_json)
+                        callsite_list = [CallSite(int(a), int(b), int(c)) for a, b, c in items]
+                        self.all_paths.add(CallPath(tuple(callsite_list)))
+                    return
         df = DataModel().load(self.path)
         for row in df:
             path_tuple = row.call_path
@@ -123,6 +167,30 @@ class CallPathLoader:
 
     def export(self):
         if len(self.all_paths) == 0:
+            return
+
+        if self.metadata_store is not None:
+            path_rows = []
+            site_rows = []
+            for path_id, path in enumerate(self.all_paths):
+                callsite_list = [[int(cs.caller_id), int(cs.call_stmt_id), int(cs.callee_id)] for cs in path]
+                entry_point_id = callsite_list[0][0] if callsite_list else -1
+                path_rows.append((path_id, entry_point_id, json.dumps(callsite_list, separators=(",", ":"))))
+                for step_idx, (caller_id, call_stmt_id, callee_id) in enumerate(callsite_list):
+                    site_rows.append((path_id, step_idx, entry_point_id, caller_id, call_stmt_id, callee_id))
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM call_paths_p3")
+                conn.execute("DELETE FROM call_path_sites")
+                conn.executemany(
+                    "INSERT INTO call_paths_p3(path_id, entry_point_id, path_json) VALUES (?, ?, ?)",
+                    path_rows,
+                )
+                if site_rows:
+                    conn.executemany(
+                        "INSERT INTO call_path_sites(path_id, step_idx, entry_point_id, caller_id, call_stmt_id, callee_id) VALUES (?, ?, ?, ?, ?, ?)",
+                        site_rows,
+                    )
             return
 
         dict_list = []
@@ -224,8 +292,9 @@ class CallPathLoader:
 
 
 class ImportGraphLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.path = path
+        self.metadata_store = metadata_store
         self.import_graph = None
         self.import_graph_nodes = []
         self.import_deps = None
@@ -288,6 +357,47 @@ class ImportGraphLoader:
         return result
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    edge_rows = conn.execute(
+                        "SELECT parent_node, child_node, edge_type, real_name, site, symbol_type FROM import_graph_edges"
+                    ).fetchall()
+                    node_rows = conn.execute(
+                        "SELECT symbol_id, unit_id, scope_id, symbol_type, symbol_name FROM import_graph_nodes"
+                    ).fetchall()
+                    dep_rows = conn.execute(
+                        "SELECT unit_id, imported_unit_id FROM import_deps"
+                    ).fetchall()
+                    if not edge_rows and not node_rows and not dep_rows:
+                        return
+                    self.import_graph = nx.DiGraph()
+                    for parent_node, child_node, edge_type, real_name, site, symbol_type in edge_rows:
+                        attrs = {"weight": edge_type}
+                        if real_name is not None:
+                            attrs["real_name"] = real_name
+                        if site is not None:
+                            attrs["site"] = site
+                        if symbol_type is not None:
+                            attrs["symbol_type"] = symbol_type
+                        self.import_graph.add_edge(parent_node, child_node, **attrs)
+                    self.import_graph_nodes = []
+                    self.symbol_id_to_import_node = {}
+                    for symbol_id, unit_id, scope_id, symbol_type, symbol_name in node_rows:
+                        node = SymbolNodeInImportGraph(
+                            scope_id=scope_id,
+                            symbol_type=symbol_type,
+                            symbol_id=symbol_id,
+                            symbol_name=symbol_name,
+                            unit_id=-1 if unit_id is None else unit_id,
+                        )
+                        self.import_graph_nodes.append(node)
+                        self.symbol_id_to_import_node[symbol_id] = node
+                    self.import_deps = nx.DiGraph()
+                    for unit_id, imported_unit_id in dep_rows:
+                        self.import_deps.add_edge(unit_id, imported_unit_id)
+                    return
+
         df = DataModel().load(self.path)
         self.import_graph = nx.DiGraph()
         for row in df:
@@ -309,6 +419,55 @@ class ImportGraphLoader:
 
     def export(self):
         if util.is_empty(self.import_graph):
+            return
+
+        if self.metadata_store is not None:
+            edge_rows = [
+                (
+                    to_int(u),
+                    to_int(v),
+                    clean_val(data.get("weight", None)),
+                    data.get("real_name", ""),
+                    to_int(data.get("site", -1)),
+                    to_int(data.get("symbol_type", -1)),
+                )
+                for u, v, data in self.import_graph.edges(data=True)
+            ]
+            node_rows = [
+                (
+                    to_int(node.symbol_id),
+                    to_int(node.unit_id) if node.unit_id is not None and node.unit_id > 0 else None,
+                    to_int(node.scope_id),
+                    to_int(node.symbol_type),
+                    str(node.symbol_name) if node.symbol_name is not None else "",
+                )
+                for node in self.import_graph_nodes
+            ]
+            dep_rows = (
+                [(to_int(u), to_int(v)) for u, v in self.import_deps.edges]
+                if self.import_deps is not None
+                else []
+            )
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM import_graph_edges")
+                conn.execute("DELETE FROM import_graph_nodes")
+                conn.execute("DELETE FROM import_deps")
+                if edge_rows:
+                    conn.executemany(
+                        "INSERT INTO import_graph_edges(parent_node, child_node, edge_type, real_name, site, symbol_type) VALUES (?, ?, ?, ?, ?, ?)",
+                        edge_rows,
+                    )
+                if node_rows:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO import_graph_nodes(symbol_id, unit_id, scope_id, symbol_type, symbol_name) VALUES (?, ?, ?, ?, ?)",
+                        node_rows,
+                    )
+                if dep_rows:
+                    conn.executemany(
+                        "INSERT INTO import_deps(unit_id, imported_unit_id) VALUES (?, ?)",
+                        dep_rows,
+                    )
             return
 
         results = []
@@ -340,8 +499,9 @@ class ImportGraphLoader:
         DataModel(results).save(self.import_deps_save_path)
 
 class TypeGraphLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.path = path
+        self.metadata_store = metadata_store
         self.type_graph = None
 
     def save(self, type_graph):
@@ -351,6 +511,23 @@ class TypeGraphLoader:
         return self.type_graph
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute(
+                        "SELECT type_id, parent_type_id, name, parent_pos, parent_name FROM type_graph_edges"
+                    ).fetchall()
+                    if not rows:
+                        return
+                    self.type_graph = BasicGraph()
+                    for type_id, parent_type_id, name, parent_pos, parent_name in rows:
+                        edge = TypeGraphEdge(
+                            name=name,
+                            parent_pos=parent_pos,
+                            parent_name=parent_name,
+                        )
+                        self.type_graph.add_edge(type_id, parent_type_id, edge)
+                    return
         df = DataModel().load(self.path)
         self.type_graph = BasicGraph()
         for row in df:
@@ -363,6 +540,21 @@ class TypeGraphLoader:
 
     def export(self):
         if util.is_empty(self.type_graph):
+            return
+
+        if self.metadata_store is not None:
+            rows = [
+                (to_int(u), to_int(v), edge.name, to_int(edge.parent_pos), edge.parent_name)
+                for u, v, edge in self.type_graph.graph.edges(data="weight")
+            ]
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM type_graph_edges")
+                if rows:
+                    conn.executemany(
+                        "INSERT INTO type_graph_edges(type_id, parent_type_id, name, parent_pos, parent_name) VALUES (?, ?, ?, ?, ?)",
+                        rows,
+                    )
             return
 
         results = []
