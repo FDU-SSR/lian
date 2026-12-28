@@ -183,8 +183,6 @@ class SFGDumper:
             info.append(f"state_id={node.node_id}")
         if node.index >= 0:
             info.append(f"index={node.index}")
-        if node.def_stmt_id >= 0:
-            info.append(f"stmt_id={node.def_stmt_id}")
         if node.context_id >= 0:
             info.append(f"context={node.context_id}")
         if node.access_path:

@@ -57,7 +57,6 @@ _P2_SHARDED_LOADERS = (
     "_defined_symbols_p2_loader",
     "_defined_states_p2_loader",
     "_callee_parameter_mapping_p2_loader",
-    "_state_flow_graph_p2_loader",
     "_symbol_bit_vector_manager_p2_loader",
     "_state_bit_vector_manager_p2_loader",
 )
@@ -136,12 +135,8 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         self.resolver: Resolver = lian.resolver
         self.call_graph = CallGraph()
         self.analyzed_method_list = set()
-        self.inited_unit_list = set()
         self.analysis_phase_id = ANALYSIS_PHASE_ID.PRELIM_SEMANTICS
         self.max_analysis_round = config.MAX_ANALYSIS_ROUND_FOR_PRELIM_ANALYSIS
-
-        self.count_stmt_defined_states_for_debug = {}
-        self.count_stmt_defined_states_number_for_debug = {}
 
         # progress info for phase II
         self._p2_total_methods_set: set[int] = set()
@@ -573,16 +568,6 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         status.implicitly_defined_symbols = old_implicitly_defined_symbols
         status.defined_states = old_status_defined_states
 
-    def check_outdated_state_indexes(self, status, frame: ComputeFrame):
-        outdated_state_indexes = set()
-        for defined_symbol_index in [status.defined_symbol, *status.implicitly_defined_symbols]:
-            defined_symbol = frame.symbol_state_space[defined_symbol_index]
-            if isinstance(defined_symbol, Symbol):
-                for each_state_index in defined_symbol.states:
-                    if frame.state_bit_vector_manager.exist_state_index(each_state_index):
-                        outdated_state_indexes.add(each_state_index)
-        return outdated_state_indexes
-
     def adjust_computation_results(self, stmt_id, frame, status: StmtStatus, old_index_ceiling):
         available_state_defs = frame.state_bit_vector_manager.explain(status.in_state_bits)
         for defined_symbol_index in [status.defined_symbol, *status.implicitly_defined_symbols]:
@@ -700,9 +685,6 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         self._fuse_duplicate_defined_states(stmt_id, stmt, frame, status)
         util.debug("after adjust_computation_results")
         new_out_states = self.update_out_states(stmt_id, frame, status, old_index_ceiling)
-
-        if self.options.debug:
-            self.collect_defined_states_amount_for_debug(stmt_id, stmt, len(new_out_states), in_states)
 
         new_defined_symbol_states = set()
         if isinstance(defined_symbol := frame.symbol_state_space[status.defined_symbol], Symbol):
@@ -859,7 +841,6 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
             self.loader.save_method_defined_states_p2(frame.method_id, frame.defined_states)
             self.loader.save_method_def_use_summary(frame.method_id, frame.method_def_use_summary)
             if frame.state_flow_graph:
-                self.loader.save_method_sfg(frame.method_id, frame.state_flow_graph.graph)
                 self.save_graph_to_dot(frame.state_flow_graph.graph, frame.method_id, self.analysis_phase_id, frame.symbol_state_space)
 
             if frame.method_id not in self._p2_total_methods_set:
@@ -1067,6 +1048,5 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
         # save all results here
         self.loader.save_call_graph_p2(self.call_graph)
-        # self.print_count_stmt_def_states()
 
         return self

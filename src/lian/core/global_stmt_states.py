@@ -1,50 +1,24 @@
 #!/usr/bin/env python3
 
-import ast
-from inspect import Parameter
-import pprint
-
-from networkx.generators.classic import complete_graph
-from pandas.core import frame
-
 from lian.core.resolver import Resolver
 from lian.core.stmt_states import StmtStates
 from lian.util import util
 from lian.config import config
 from lian.util.loader import Loader
-# from lian.events.handler_template import AppTemplate
 from lian.config.constants import (
-    LIAN_SYMBOL_KIND,
     LIAN_INTERNAL,
     STATE_TYPE_KIND,
-    LIAN_INTERNAL,
-    CALLEE_TYPE,
-    EVENT_KIND
 )
 from lian.common_structs import (
-    CallGraph,
     CallSite,
-    MethodDeclParameters,
-    Parameter,
     Argument,
-    MethodCallArguments,
     PathManager,
-    StateDefNode,
     StmtStatus,
     Symbol,
     State,
-    MethodCall,
-    ComputeFrameStack,
     ComputeFrame,
-    MethodSummaryTemplate,
-    MethodSummaryInstance,
-    SymbolStateSpace,
-    SimpleWorkList,
     P2ResultFlag,
-    MethodCallArguments,
     InterruptionData,
-    CallPath,
-    MethodDefUseSummary,
     SFGNode,
     SFGEdge,
     SFG_NODE_KIND,
@@ -163,26 +137,6 @@ class GlobalStmtStates(StmtStates):
         if isinstance(named, dict):
             return any(self._contains_callable_arg(v) for v in named.values())
         return False
-
-    # def get_method_summary(self, method_id):
-    #     pass
-
-    # def has_been_analyzed(self, method_id):
-    #     pass
-
-    def print_path(self, path: tuple):
-        if not path:
-            return
-
-        path_len = len(path)
-        if path_len < 1:
-            return
-
-        path_str = f"{path[0]}"
-        for i in range(3, len(path)+1, 2):
-            path_str += f"-@-{path[i-2]}->-{path[i-1]}"
-
-        print(f"current path: {path_str}")
 
     def compute_target_method_states(
         self, stmt_id, stmt, status, in_states,

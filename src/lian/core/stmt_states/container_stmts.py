@@ -829,14 +829,6 @@ class ContainerStmtsMixin:
 
         return P2ResultFlag()
 
-    def is_state_fields_empty(self, state: State):
-        if not state.fields:
-            return True
-        for each_field_set in state.fields.values():
-            if each_field_set:
-                return False
-        return True
-
     def change_field_read_receiver_state(
         self, stmt_id, stmt, status, receiver_symbol_index, receiver_state_index, receiver_state,
         field_name, defined_states, is_tangping=False

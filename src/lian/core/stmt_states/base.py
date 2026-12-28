@@ -426,28 +426,6 @@ class StmtStatesBase:
                 self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=stmt.operation)
             )
 
-    def make_symbol_or_state_sfg_node(self, node_index):
-        node = self.frame.symbol_state_space[node_index]
-        if isinstance(node, Symbol):
-            return SFGNode(
-                node_type=SFG_NODE_KIND.SYMBOL,
-                def_stmt_id=node.stmt_id,
-                index=node_index,
-                node_id=node.symbol_id,
-                context=self.context,
-                name=node.name,
-            )
-        elif isinstance(node, State):
-            return SFGNode(
-                node_type=SFG_NODE_KIND.STATE,
-                def_stmt_id=node.stmt_id,
-                index=node_index,
-                node_id=node.state_id,
-                context=self.context,
-                access_path=node.access_path,
-            )
-        return None
-
     def make_symbol_sfg_node(self, node_index):
         node = self.frame.symbol_state_space[node_index]
         if isinstance(node, Symbol):
@@ -683,21 +661,6 @@ class StmtStatesBase:
         status.defined_states.add(index)
         return index
 
-    def create_copy_of_symbol_and_add_space(self, status: StmtStatus, stmt_id, symbol: Symbol):
-        new_symbol = symbol.copy(stmt_id)
-        new_symbol_index = self.frame.symbol_state_space.add(new_symbol)
-
-        util.add_to_dict_with_default_set(
-            self.frame.defined_symbols,
-            new_symbol.symbol_id,
-            SymbolDefNode(
-                index=new_symbol_index, symbol_id=new_symbol.symbol_id, stmt_id=stmt_id
-            )
-        )
-        status.implicitly_defined_symbols.append(new_symbol_index)
-
-        return new_symbol_index
-
     def create_unsolved_state_and_update_symbol(
         self, status, stmt_id, receiver_symbol, data_type="", state_type=STATE_TYPE_KIND.UNSOLVED
     ):
@@ -838,13 +801,6 @@ class StmtStatesBase:
                         last_state_indexes.add(idx)
 
         return last_state_indexes
-
-    def read_defined_symbol_states(self, status: StmtStatus):
-        defined_symbol = self.frame.symbol_state_space[status.defined_symbol]
-        if not isinstance(defined_symbol, Symbol):
-            return set()
-
-        return defined_symbol.states
 
     def unset_key_state_flag(self, symbol_id, state_index, stmt_id=-1):
         key_state = self.frame.symbol_state_space[state_index]

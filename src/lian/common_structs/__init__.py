@@ -93,7 +93,6 @@ from lian.common_structs.scope import (
     MethodInClass,
     TypeNode,
     TypeGraphEdge,
-    CountStmtDefStateNode,
 )
 
 from lian.common_structs.frame import (
@@ -157,7 +156,6 @@ __all__ = [
     "MethodInClass",
     "TypeNode",
     "TypeGraphEdge",
-    "CountStmtDefStateNode",
     "InterruptionData",
     "P2ResultFlag",
     "MetaComputeFrame",

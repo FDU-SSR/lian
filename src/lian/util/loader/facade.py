@@ -30,7 +30,6 @@ from lian.util.loader.basic_loaders import (
     ScopeIDToAvailableScopeIDsLoader,
     ScopeIDToSymbolInfoLoader,
     StmtIDToScopeIDLoader,
-    SymbolNameToDeclIDsLoader,
     SymbolNameToScopeIDsLoader,
     UniqueSymbolIDAssignerLoader,
     UnitGIRLoader,
@@ -183,14 +182,6 @@ class Loader(LoaderQueryMixin):
             config.BUNDLE_CACHE_CAPACITY
         )
 
-        self._symbol_name_to_decl_ids_loader = SymbolNameToDeclIDsLoader(
-            options,
-            [],
-            os.path.join(self.semantic_p1_path, config.SYMBOL_NAME_TO_DECL_IDS_PATH),
-            config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
-        )
-
         self._scope_id_to_symbol_info_loader = ScopeIDToSymbolInfoLoader(
             options,
             [],
@@ -298,18 +289,6 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=512,
             decoded_max_size=config.P2_DECODED_STMT_STATUS_MAX_STMTS,
             cache_on_save=False,
-        )
-
-        self._stmt_status_p3_loader = StmtStatusLoader(
-            options,
-            # schema.stmt_status_schema,
-            [],
-            os.path.join(self.semantic_p3_path, config.STMT_STATUS_BUNDLE_PATH_P3),
-            config.MIN_CACHE_CAPACITY,
-            config.MIN_CACHE_CAPACITY,
-            cache_on_export=False,
-            max_rows=config.STMT_STATUS_MAX_ROWS,
-            max_bytes=config.STMT_STATUS_MAX_BYTES
         )
 
         self._symbol_state_space_p1_loader = SymbolStateSpaceLoader(
@@ -420,15 +399,6 @@ class Loader(LoaderQueryMixin):
             cache_on_save=False,
         )
 
-        self._defined_symbols_p3_loader = MethodSymbolToDefinedLoader(
-            options,
-            [],
-            os.path.join(self.semantic_p3_path, config.DEFINED_SYMBOLS_PATH_P3),
-            config.MIN_CACHE_CAPACITY,
-            config.MIN_CACHE_CAPACITY,
-            cache_on_export=False
-        )
-
         self._defined_states_p1_loader = MethodStateToDefinedLoader(
             options,
             [],
@@ -477,16 +447,6 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=512,
             copy_on_hit=True,
             cache_on_save=False,
-        )
-
-        self._state_flow_graph_p2_loader: StateFlowGraphLoader = StateFlowGraphLoader(
-            options,
-            schema.state_flow_graph_schema_p2,
-            os.path.join(self.semantic_p2_path, config.SFG_BUNDLE_PATH_P2),
-            config.LRU_CACHE_CAPACITY,
-            config.MIN_CACHE_CAPACITY,
-            cache_on_export=False,
-            max_rows=config.SFG_MAX_ROWS
         )
 
         self._state_flow_graph_p3_loader: StateFlowGraphLoader = StateFlowGraphLoader(
@@ -909,12 +869,6 @@ class Loader(LoaderQueryMixin):
                 scope_id = self_scope.scope_id
         return scope_id
 
-    def save_unit_symbol_name_to_decl_ids(self, unit_id, symbol_name_to_decl_ids):
-        return self._symbol_name_to_decl_ids_loader.save(unit_id, symbol_name_to_decl_ids)
-
-    def get_unit_symbol_name_to_decl_ids(self, unit_id):
-        return self._symbol_name_to_decl_ids_loader.get_item_by_id(unit_id)
-
     def save_entry_points(self, entry_points):
         return self._entry_points_loader.save(entry_points)
 
@@ -955,13 +909,6 @@ class Loader(LoaderQueryMixin):
     def get_stmt_status_p2(self, method_id):
         return self._stmt_status_p2_loader.get_item_by_id(method_id)
 
-    def save_stmt_status_p3(self, context_id, status):
-        self._invalidate_struct_field_access_cache()
-        return self._stmt_status_p3_loader.save(context_id, status)
-
-    def get_stmt_status_p3(self, context_id):
-        return self._stmt_status_p3_loader.get_item_by_id(context_id)
-
     def save_symbol_state_space_p1(self, method_id, state_space):
         return self._symbol_state_space_p1_loader.save(method_id, state_space)
 
@@ -992,7 +939,6 @@ class Loader(LoaderQueryMixin):
         )
         for sub_loader in (
             *p1_only_loaders,
-            self._state_flow_graph_p2_loader,
             self._stmt_status_p2_loader,
             self._symbol_state_space_p2_loader,
             self._symbol_state_space_summary_p2_loader,
@@ -1005,7 +951,6 @@ class Loader(LoaderQueryMixin):
             self._cfg_loader,
             self._scope_id_to_available_scope_ids_loader,
             self._symbol_name_to_scope_ids_loader,
-            self._symbol_name_to_decl_ids_loader,
             self._scope_id_to_symbol_info_loader,
             self._unit_id_to_export_symbols_loader,
         ):
@@ -1117,12 +1062,6 @@ class Loader(LoaderQueryMixin):
     def save_method_defined_symbols_p2(self, method_id, symbols):
         return self._defined_symbols_p2_loader.save(method_id, symbols)
 
-    def get_method_defined_symbols_p3(self, context_id):
-        return self._defined_symbols_p3_loader.get_item_by_id(context_id)
-
-    def save_method_defined_symbols_p3(self, context_id, symbols):
-        return self._defined_symbols_p3_loader.save(context_id, symbols)
-
     def get_method_defined_states_p1(self, method_id):
         return self._defined_states_p1_loader.get_item_by_id(method_id)
 
@@ -1146,13 +1085,6 @@ class Loader(LoaderQueryMixin):
 
     def save_method_symbol_graph_p2(self, method_id, graph):
         return self._symbol_graph_p2_loader.save(method_id, graph)
-
-    def save_method_sfg(self, method_id, graph):
-        self._invalidate_struct_field_access_cache()
-        return self._state_flow_graph_p2_loader.save(method_id, graph)
-
-    def get_method_sfg(self, method_id):
-        return self._state_flow_graph_p2_loader.get_item_by_id(method_id)
 
     def get_global_sfg_by_entry_point(self, method_id):
         return self._state_flow_graph_p3_loader.get_item_by_id(method_id)

@@ -1,25 +1,18 @@
 #!/usr/bin/env python3
 
 import gc
-import os, sys
 import time
-import pprint
-import copy
-from os.path import commonprefix
 
 import networkx as nx
 from lian.core.prelim_semantics import P2PrelimSemanticAnalysis
 from lian.util import util
 from lian.config import config
-import lian.util.data_model as dm
 from lian.config.constants import (
     LIAN_INTERNAL,
     STATE_TYPE_KIND,
-    SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND,
     SYMBOL_OR_STATE,
     ANALYSIS_PHASE_ID,
     CALL_OPERATION,
-    SENSITIVE_OPERATIONS
 )
 from lian.common_structs import (
     BitVectorManager,
@@ -30,44 +23,27 @@ from lian.common_structs import (
     ComputeFrame,
     ComputeFrameStack,
     SimpleWorkList,
-    SummaryData,
     InterruptionData,
     MethodSummaryTemplate,
     SymbolDefNode,
     SymbolStateSpace,
-    BasicCallGraph,
-    CallGraph,
     PathManager,
     StateDefNode,
-    MethodSummaryInstance,
-    CallPath,
-    StmtStatus,
     StateFlowGraph,
     CallSite,
 )
-from lian.basics.entry_points import EntryPointGenerator
-from lian.basics.control_flow import ControlFlowAnalysis
-from lian.basics.stmt_def_use_analysis import StmtDefUseAnalysis
-from lian.core.stmt_states import StmtStates
-from lian.core.prelim_semantics import P2PrelimSemanticAnalysis
-from lian.util.gir_block import GIRBlockViewer
-from lian.util.loader import Loader
-from lian.core.resolver import Resolver
 from lian.core.global_stmt_states import GlobalStmtStates
 from lian.common_structs.state_space import (
     configure_state_id_stride,
     get_global_state_id,
 )
 from lian.util.parallel import can_fork_parallel, run_fork_dynamic
-from networkx.generators.classic import complete_graph
 
 
 _P3_SHARDED_LOADERS = (
     "_state_flow_graph_p3_loader",
     "_callee_parameter_mapping_p3_loader",
     "_class_id_to_members_loader",
-    "_stmt_status_p3_loader",
-    "_defined_symbols_p3_loader",
     "_symbol_state_space_p3_loader",
 )
 
@@ -626,8 +602,6 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 )
             if self.options.debug:
                 self.loader.save_method_summary_instance(context_id, summary)
-                self.loader.save_stmt_status_p3(context_id, frame.stmt_id_to_status)
-                self.loader.save_method_defined_symbols_p3(context_id, frame.defined_symbols)
 
             frame_stack.pop()
             frame.stmt_state_analysis = None

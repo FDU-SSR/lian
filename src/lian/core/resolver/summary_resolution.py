@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 from lian.config import config
-from lian.config.constants import ANALYSIS_PHASE_ID, LIAN_INTERNAL, STATE_TYPE_KIND
+from lian.config.constants import ANALYSIS_PHASE_ID, STATE_TYPE_KIND
 from lian.util import util
 from lian.util.decorators import static_vars
 from lian.common_structs import (
@@ -9,7 +9,6 @@ from lian.common_structs import (
     ComputeFrame,
     DeferredIndexUpdate,
     State,
-    SymbolStateSpace,
 )
 
 
@@ -26,21 +25,10 @@ class SummaryResolutionMixin:
             return
         state_symbol_id = state.source_symbol_id
         access_path = state.access_path.copy()
-        data_type = state.data_type
         caller_symbol_state_space = caller_frame.symbol_state_space
-        current_space = None
-        new_space = None
-        new_indexes = set()
-        source_state_indexes = set()
 
         if self.loader.is_class_decl(state_symbol_id) or self.loader.is_method_decl(state_symbol_id):
             return
-
-        if data_type == LIAN_INTERNAL.THIS or (
-            caller_frame.method_def_use_summary is not None
-            and state_symbol_id == caller_frame.method_def_use_summary.this_symbol_id
-        ):
-            pass
 
         # 若anything的source是callee参数。
         if self.loader.is_parameter_decl_of_method(state_symbol_id, callee_id):
@@ -176,49 +164,3 @@ class SummaryResolutionMixin:
                 kept = current_space.cap_state_indexes(set_to_update, config.MAX_FIELD_STATES)
                 set_to_update.clear()
                 set_to_update.update(kept)
-
-    def are_states_identical(self, state_index1, state_index2, space1: SymbolStateSpace, space2: SymbolStateSpace):
-        visited = set()
-
-        def are_child_identical(child_index1, child_index2):
-            pair = (child_index1, child_index2)
-            if pair in visited:
-                return True
-            visited.add(pair)
-
-            state1 = space1[child_index1]
-            state2 = space2[child_index2]
-            if not (state1 and isinstance(state1, State) and state2 and isinstance(state2, State)):
-                return False
-            if bool(state1.array) != bool(state2.array) or bool(state1.fields) != bool(state2.fields):
-                return False
-
-            if state1.array and state2.array:
-                if len(state1.array) != len(state2.array):
-                    return False
-                for child_group1, child_group2 in zip(state1.array, state2.array):
-                    if len(child_group1) != len(child_group2):
-                        return False
-                    for child1, child2 in zip(sorted(list(child_group1)), sorted(list(child_group2))):
-                        if not are_child_identical(child1, child2):
-                            return False
-                return True
-
-            if state1.fields and state2.fields:
-                if len(state1.fields) != len(state2.fields):
-                    return False
-                for child_key1, child_key2 in zip(sorted(state1.fields), sorted(state2.fields)):
-                    if child_key1 != child_key2:
-                        return False
-                    child_group1 = sorted(list(state1.fields[child_key1]))
-                    child_group2 = sorted(list(state2.fields[child_key2]))
-                    if len(child_group1) != len(child_group2):
-                        return False
-                    for child1, child2 in zip(child_group1, child_group2):
-                        if not are_child_identical(child1, child2):
-                            return False
-                return True
-
-            return state1.value == state2.value
-
-        return are_child_identical(state_index1, state_index2)

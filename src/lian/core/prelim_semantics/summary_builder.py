@@ -13,7 +13,6 @@ from lian.core.sfg_dumper import SFGDumper
 from lian.util import util
 from lian.common_structs import (
     ComputeFrame,
-    CountStmtDefStateNode,
     MethodSummaryTemplate,
     State,
     StmtStatus,
@@ -389,31 +388,3 @@ class SummaryBuilderMixin:
             if not self.options.quiet:
                 util.error("An error occurred while writing state flow graph to dot file.")
                 traceback.print_exc()
-
-    def collect_defined_states_amount_for_debug(self, stmt_id, stmt, new_out_states_len, in_states):
-        op = stmt.operation if stmt is not None else ""
-
-        if stmt_id not in self.count_stmt_defined_states_for_debug:
-            self.count_stmt_defined_states_for_debug[stmt_id] = CountStmtDefStateNode(stmt_id, op, in_states)
-        self.count_stmt_defined_states_for_debug[stmt_id].add_new_states_count(new_out_states_len)
-
-        if op not in self.count_stmt_defined_states_number_for_debug:
-            self.count_stmt_defined_states_number_for_debug[op] = 0
-        self.count_stmt_defined_states_number_for_debug[op] += new_out_states_len
-
-    def print_count_stmt_def_states(self):
-        filtered_stmts_nodes = [node for node in self.count_stmt_defined_states_for_debug.values() if node.new_out_states_len >= 5]
-        sorted_stmts_nodes = sorted(filtered_stmts_nodes, key=lambda x: x.new_out_states_len, reverse=True)
-        counter = 0
-        for node in sorted_stmts_nodes:
-            if counter >= 20:
-                break
-            counter+=1
-            node.print_as_dict()
-
-        sorted_ops = sorted(self.count_stmt_defined_states_number_for_debug.items(), key=lambda x: x[1], reverse=True)
-        counter = 0
-        for each_op in sorted_ops:
-            if counter >= 20:
-                break
-            counter+=1

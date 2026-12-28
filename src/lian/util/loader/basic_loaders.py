@@ -414,30 +414,6 @@ class StmtIDToScopeIDLoader:
         self._dirty = False
 
 
-class SymbolNameToDeclIDsLoader(GeneralLoader):
-    supports_active_unflatten = True
-
-    def query_flattened_item_when_loading(self, unit_id, bundle_data):
-        flattened_item = bundle_data.query_index_column_value("unit_id", unit_id)
-        return flattened_item
-
-    def flatten_item_when_saving(self, unit_id, symbol_name_to_decl_ids):
-        results = []
-        for symbol_name in symbol_name_to_decl_ids:
-            results.append({
-                "unit_id": unit_id,
-                "symbol_name": symbol_name,
-                "decl_ids": list(symbol_name_to_decl_ids[symbol_name])
-            })
-        return results
-
-    def unflatten_item_dataframe_when_loading(self, _id, item_df):
-        symbol_name_to_scope_ids = {}
-        for symbol_name, decl_ids in _iter_loader_columns(item_df, ("symbol_name", "decl_ids")):
-            symbol_name_to_scope_ids[symbol_name] = set(decl_ids)
-        return symbol_name_to_scope_ids
-
-
 class UnitIDToStmtIDLoader:
     def __init__(self, path):
         self.unit_id_to_stmt_ids = {}
