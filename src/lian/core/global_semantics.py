@@ -628,9 +628,6 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 self.loader.save_method_summary_instance(context_id, summary)
                 self.loader.save_stmt_status_p3(context_id, frame.stmt_id_to_status)
                 self.loader.save_method_defined_symbols_p3(context_id, frame.defined_symbols)
-            # self.loader.save_symbol_bit_vector_p3(context_id, frame.symbol_bit_vector_manager)
-            # self.loader.save_state_bit_vector_p3(context_id, frame.state_bit_vector_manager)
-            # self.loader.save_method_symbol_graph_p3(context_id, frame.symbol_graph.graph)
 
             frame_stack.pop()
             frame.stmt_state_analysis = None

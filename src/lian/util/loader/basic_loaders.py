@@ -174,12 +174,6 @@ class UniqueSymbolIDAssignerLoader:
         # 向上取整到 POSITIVE_GIR_INTERVAL 的整数倍（抹掉后面几位）
         self.positive_symbol_id = (base_value + config.POSITIVE_GIR_INTERVAL - 1) // config.POSITIVE_GIR_INTERVAL * config.POSITIVE_GIR_INTERVAL
 
-    def get_max_gir_id(self):
-        return self.max_gir_id
-
-    def is_greater_than_max_gir_id(self, symbol_id):
-        return symbol_id > self.max_gir_id
-
     def assign_new_unique_negative_id(self):
         self.negative_symbol_id -= self.negative_symbol_id_step
         self._assigned_negative = True
@@ -199,10 +193,6 @@ class UniqueSymbolIDAssignerLoader:
     def merge_worker_negative_id(self, min_negative_id):
         if min_negative_id < self.negative_symbol_id:
             self.negative_symbol_id = min_negative_id
-
-    def assign_new_unique_positive_id(self):
-        self.positive_symbol_id += 1
-        return self.positive_symbol_id
 
     def restore(self):
         df = DataModel().load(self.path)
@@ -598,9 +588,6 @@ class ClassIDToNameLoader(OneToManyMapLoader):
         self.one_to_many[class_name].add(class_id)
         self.many_to_one[class_id] = class_name
         self._dirty = True
-
-
-ClassIdToNameLoader = ClassIDToNameLoader
 
 
 class MethodIDToMethodNameLoader(OneToManyMapLoader):

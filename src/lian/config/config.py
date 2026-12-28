@@ -66,7 +66,6 @@ DEAD_TEMP_PRUNING_MIN_STMTS                                  = 48
 SFG_MAX_ROWS                                                 = 200000
 LRU_CACHE_CAPACITY                                           = 128
 MIN_CACHE_CAPACITY                                           = 1
-P1_SYMBOL_STATE_SPACE_DECODED_CACHE_CAPACITY                 = 128
 P2_DECODED_CACHE_CAPACITY                                    = 4096
 P2_DECODED_STMT_STATUS_MAX_STMTS                             = 2000
 P2_DECODED_SPACE_MAX_ITEMS                                   = 10000
@@ -118,7 +117,6 @@ SCOPE_ID_TO_AVAILABLE_SCOPE_IDS_PATH                         = "scope_to_availab
 EXTERNAL_SYMBOL_ID_COLLECTION_PATH                           = "external_symbol_id_collection"
 UNIQUE_SYMBOL_IDS_PATH                                       = "unique_symbol_ids"
 
-CALL_STMT_ID_TO_INFO_PATH                                    = "call_stmt_id_to_info"
 CALL_STMT_ID_TO_CALL_FORMAT_INFO_PATH                        = "call_stmt_format"
 METHOD_ID_TO_METHOD_DECL_FORMAT_PATH                         = "method_decl_format"
 
@@ -144,11 +142,8 @@ STATIC_CALL_GRAPH_BUNDLE_PATH_P2                             = "call_graph_p2"
 GLOBAL_CALL_PATH_BUNDLE_PATH                                 = "call_paths_p3"
 
 ENTRY_POINTS_PATH                                            = "entry_points"
-SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P1                     = "symbol_bit_vector_p1"
 SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P2                     = "symbol_bit_vector_p2"
-SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P3                     = "symbol_bit_vector_p3"
 STATE_BIT_VECTOR_MANAGER_BUNDLE_PATH_P2                      = "state_bit_vector_p2"
-STATE_BIT_VECTOR_MANAGER_BUNDLE_PATH_P3                      = "state_bit_vector_p3"
 STMT_STATUS_BUNDLE_PATH_P1                                   = "stmt_status_p1"
 STMT_STATUS_BUNDLE_PATH_P2                                   = "stmt_status_p2"
 STMT_STATUS_BUNDLE_PATH_P3                                   = "stmt_status_p3"
@@ -156,7 +151,6 @@ SYMBOL_STATE_SPACE_BUNDLE_PATH_P1                            = "s2space_p1"
 SYMBOL_STATE_SPACE_BUNDLE_PATH_P2                            = "s2space_p2"
 SYMBOL_STATE_SPACE_BUNDLE_PATH_P3                            = "s2space_p3"
 SYMBOL_STATE_SPACE_SUMMARY_BUNDLE_PATH_P2                    = "space_summary_p2"
-SYMBOL_STATE_SPACE_SUMMARY_BUNDLE_PATH_P3                    = "space_summary_p3"
 DEFINED_SYMBOLS_PATH                                         = "defined_symbols_p1"
 DEFINED_SYMBOLS_PATH_P2                                      = "defined_symbols_p2"
 DEFINED_SYMBOLS_PATH_P3                                      = "defined_symbols_p3"
@@ -171,7 +165,6 @@ IMPORT_GRAPH_PATH                                            = "import_graph"
 TYPE_GRAPH_PATH                                              = "type_graph"
 
 SYMBOL_GRAPH_BUNDLE_PATH_P2                                  = "symbol_graph"
-SYMBOL_GRAPH_BUNDLE_PATH_P3                                  = "symbol_graph_p3"
 SFG_BUNDLE_PATH_P2                                           = "state_flow_graph_p2"
 SFG_BUNDLE_PATH_P3                                           = "state_flow_graph_p3"
 STATE_FLOW_GRAPH_P2_DIR                                      = "state_flow_p2_dot"

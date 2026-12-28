@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # system modules
 import ast
+from collections import OrderedDict
 import os
 import re
 import sys
@@ -9,7 +10,6 @@ import numpy as np
 import networkx as nx
 import math
 import keyword
-import hashlib
 import operator
 import yaml
 
@@ -40,9 +40,6 @@ def is_empty(element):
     return not element
 
 def isna(element):
-    return is_empty(element)
-
-def is_none(element):
     return is_empty(element)
 
 def is_available(element):
@@ -111,16 +108,6 @@ def strict_eval(content):
     tree = ast.parse(content, mode="eval")
     return _eval_const_ast(tree.body)
 
-class EmptyObject:
-    pass
-
-def file_md5(filename, chunksize=65536):
-    m = hashlib.md5()
-    with open(filename, 'rb') as f:
-        while chunk := f.read(chunksize):
-            m.update(chunk)
-    return m.hexdigest()
-
 def error_and_quit(*msg):
     sys.stdout.flush()
     sys.stderr.write(f"[ERROR]: {' '.join(str(item) for item in msg)}\n")
@@ -170,79 +157,6 @@ def warn(*msg):
 def log(*msg):
     print(*msg)
 
-def remove_comments_and_newlines(input_string):
-    # Remove single-line comments (// ...)
-    input_string = re.sub(r'\/\/[^\n]*', '', input_string)
-
-    # Remove multi-line comments (/* ... */)
-    input_string = re.sub(r'\/\*[\s\S]*?\*\/', '', input_string)
-
-    # Remove newline symbols and extra whitespaces
-    input_string = re.sub(r'\n|\r|\s+', '', input_string)
-
-    return input_string
-
-def cut_string(input_string, last_element, max_length=1000):
-    if not input_string:
-        return ""
-
-    last_plus_index = input_string[:max_length].rfind(last_element)
-
-    if last_plus_index != -1:
-        return input_string[:last_plus_index]
-
-    return input_string[:max_length]
-
-def count_lines_of_code(code_file, ignore_comments_spaceline=False):
-    with open(code_file, 'r') as file:
-        lines = file.readlines()
-
-    if not ignore_comments_spaceline:
-        return len(lines)
-
-    code_lines = 0
-    in_multiline_comment = False
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-
-        if line in ["{", "}"]:
-            continue
-        if line.startswith('//'):
-            continue
-        if line.startswith('/*'):
-            in_multiline_comment = True
-        if line.endswith('*/'):
-            in_multiline_comment = False
-            continue
-        if in_multiline_comment:
-            continue
-        code_lines += 1
-
-    return code_lines
-
-def replace_path_ext(input_path, new_ext):
-    return os.path.splitext(input_path)[0] + new_ext
-
-def generate_method_signature(method_info):
-    return ""
-
-def calc_path_distance(path1, path2):
-    # Split the paths into components
-    components1 = path1.split('/')
-    components2 = path2.split('/')
-
-    # Count the differing components
-    length = max(len(components1), len(components2))
-
-    distance = 0
-    for i in range(length):
-        if i >= len(components1) or i >= len(components2) or components1[i] != components2[i]:
-            distance += 1
-
-    return distance
-
 FIRST_VAR_CHARS = {"%", "@", "$", "_"}
 def is_variable(name):
     if isinstance(name, str) and len(name) > 0:
@@ -259,14 +173,6 @@ def is_quoted_properly(s):
     if not isinstance(s, str) or len(s) < 2:
         return False
     return (s[0] == s[-1]) and (s[0] in ("'", '"'))
-
-def remove_outer_quotes(s):
-    if is_quoted_properly(s):
-        return s[1:-1]
-    return s
-
-def merge_list(first, second):
-    return list(dict.fromkeys(first + second))
 
 class SimpleEnum:
     def __init__(self, args):
@@ -431,11 +337,6 @@ def find_graph_nodes_with_zero_out_degree(graph):
             results.add(node)
     return results
 
-def find_graph_nodes_with_available_out_degree(graph):
-    all_nodes = set(graph.nodes())
-    leaves = find_graph_nodes_with_zero_out_degree(graph)
-    return all_nodes - leaves
-
 def map_index_to_new_index(old_indexes, old_index_to_new_index):
     is_list = True
     new_indexes = []
@@ -454,28 +355,15 @@ def map_index_to_new_index(old_indexes, old_index_to_new_index):
             new_indexes.add(new_index)
     return new_indexes
 
-class CacheNode:
-    def __init__(self, _id, _data):
-        self._id = _id
-        self._data = _data
-        self.prev = None
-        self.next = None
-
 class LRUCache:
     def __init__(self, capacity):
         self.capacity = capacity
-        self.cache = {}
-        self.head = CacheNode(-1, None)
-        self.tail = CacheNode(-1, None)
-        self.head.next = self.tail
-        self.tail.prev = self.head
+        self.cache = OrderedDict()
 
     def get(self, _id):
         if _id in self.cache:
-            node = self.cache[_id]
-            self._remove_node(node)
-            self._add_node(node)
-            return node._data
+            self.cache.move_to_end(_id)
+            return self.cache[_id]
         return None
 
     def contain(self, _id):
@@ -483,39 +371,18 @@ class LRUCache:
 
     def put(self, _id, _data):
         if _id in self.cache:
-            self._remove_node(self.cache[_id])
-        node = CacheNode(_id, _data)
-        self._add_node(node)
-        self.cache[_id] = node
+            self.cache.move_to_end(_id)
+            self.cache[_id] = _data
+            return
+        self.cache[_id] = _data
         if len(self.cache) > self.capacity:
-            removed_node = self.head.next
-            self._remove_node(removed_node)
-            del self.cache[removed_node._id]
+            self.cache.popitem(last=False)
 
     def remove(self, _id):
-        if _id in self.cache:
-            self._remove_node(self.cache[_id])
-            del self.cache[_id]
-
-    def _remove_node(self, node):
-        prev_node = node.prev
-        next_node = node.next
-        prev_node.next = next_node
-        next_node.prev = prev_node
-
-    def _add_node(self, node):
-        last_node = self.tail.prev
-        last_node.next = node
-        self.tail.prev = node
-        node.prev = last_node
-        node.next = self.tail
+        self.cache.pop(_id, None)
 
     def clean(self):
-        self.cache = {}
-        self.head = CacheNode(-1, None)
-        self.tail = CacheNode(-1, None)
-        self.head.next = self.tail
-        self.tail.prev = self.head
+        self.cache.clear()
 
 
 def read_stmt_field(stmt_field, default=""):
@@ -534,18 +401,6 @@ def add_to_dict_with_default_set(d, key, value):
         d[key].update(value)
     else:
         d[key].add(value)
-
-def add_to_dict_with_default_list(d, key, value):
-    if key not in d:
-        d[key] = []
-    else:
-        if d[key] is None:
-            d[key] = []
-
-    if isinstance(value, (set, list)):
-        d[key].extend(value)
-    else:
-        d[key].append(value)
 
 def add_to_list_with_default_set(l: list, index, value, max_len=None):
     if index < 0 and index + len(l) < 0:
@@ -642,19 +497,6 @@ def determine_comment_line(lang_name, comment_start, lines):
 
         return comment_start + 1
 
-def int_to_bytes(v: int) -> bytes:
-    """for serializing big int"""
-    if v == 0 or v is None:
-        return b'\x00'
-    length = (v.bit_length() + 7) // 8
-    return v.to_bytes(length, byteorder='big', signed=False)
-
-def bytes_to_int(b: bytes) -> int:
-    """for deserializing big int"""
-    if b is None:
-        return 0
-    return int.from_bytes(b, byteorder='big', signed=False)
-
 def check_file_processing_flag_and_extract_lang(file_name, requirement):
     processing_flag = False
     default_lang = ""
@@ -667,24 +509,6 @@ def check_file_processing_flag_and_extract_lang(file_name, requirement):
             error("Invalid entry point file name: " + file_name)
             processing_flag = False
     return (processing_flag, default_lang)
-
-class FakeSpace:
-    def __init__(self, space):
-        self.space = space
-
-    def to_dict(self, _id = 0):
-        return self.space
-
-def replace_weight_to_label_in_dot(file_name):
-    with open(file_name, 'r') as file:
-        lines = file.readlines()
-
-    for i, line in enumerate(lines):
-        if ', weight=' in line:
-            lines[i] = line.replace(', weight=', ', label=')
-
-    with open(file_name, 'w') as file:
-        file.writelines(lines)
 
 def access_path_formatter(access_path, skip_temp_call=False):
     if not access_path:

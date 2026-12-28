@@ -258,9 +258,6 @@ class ImportGraphLoader:
         self.import_graph_nodes = result
         self.symbol_id_to_import_node = symbol_id_to_symbol_node
 
-    def get_nodes(self):
-        return self.import_graph_nodes
-
     def save_deps(self, import_deps):
         self.import_deps = import_deps
 
@@ -276,18 +273,6 @@ class ImportGraphLoader:
             if import_node:
                 result.append(import_node)
         return result
-
-    def get_internal_successor_nodes(self, node_id):
-        successor_ids = util.graph_successors_with_weight(
-            self.import_graph, node_id, IMPORT_GRAPH_EDGE_KIND.INTERNAL_SYMBOL
-        )
-        return self.get_successor_nodes_from_ids(successor_ids)
-
-    def get_external_successor_nodes(self, node_id):
-        successor_ids = util.graph_successors_with_weight(
-            self.import_graph, node_id, IMPORT_GRAPH_EDGE_KIND.EXTERNAL_SYMBOL
-        )
-        return self.get_successor_nodes_from_ids(successor_ids)
 
     def get_edges_and_nodes_with_edge_attrs(self, node_id, attr_dict: dict):
         """attr可以是：real_name, weight(edge_kind), site(import_stmt_id), symbol_type(该Node type)"""

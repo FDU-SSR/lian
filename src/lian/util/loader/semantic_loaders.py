@@ -645,7 +645,9 @@ class MethodSymbolToUsedLoader(MethodLevelAnalysisResultLoader):
 
 
 class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
-    def __init__(self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity, cache_on_export=True, max_rows=None):
+    supports_active_unflatten = True
+
+    def __init__(self, options, item_schema, bundle_path_summary, item_cache_capacity, bundle_cache_capacity, cache_on_export=True, max_rows=None, decoded_cache_capacity=None, copy_on_hit=True):
         super().__init__(
             options,
             item_schema,
@@ -654,12 +656,12 @@ class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
             bundle_cache_capacity,
             cache_on_export=cache_on_export,
             max_rows=max_rows,
+            decoded_cache_capacity=item_cache_capacity if decoded_cache_capacity is None else decoded_cache_capacity,
+            copy_on_hit=copy_on_hit,
         )
-        self.decoded_item_cache = util.LRUCache(item_cache_capacity)
 
-    @staticmethod
-    def copy_parameter_mapping(parameter_mapping):
-        return parameter_mapping.copy()
+    def _copy_decoded_item(self, item):
+        return [p.copy() for p in item]
 
     @staticmethod
     def _parse_access_point(raw_str):
@@ -678,44 +680,6 @@ class CalleeParameterMapping(MethodLevelAnalysisResultLoader):
             key=key,
             state_id=int(point["state_id"]),
         )
-
-    def save(self, _id, item_content):
-        self.decoded_item_cache.remove(_id)
-        return super().save(_id, item_content)
-
-    def get_item_by_id(self, _id):
-        if not self.item_cache.contain(_id) and self.item_id_to_bundle_id.get(_id) == -1:
-            active = self.active_bundle.get(_id)
-            if active is not None and active.data_model is None:
-                cached_item = self.decoded_item_cache.get(_id)
-                if cached_item is not None and cached_item[0] is active.flattened_item:
-                    decoded_item = cached_item[1]
-                else:
-                    decoded_item = tuple(self.unflatten_item_dataframe_when_loading(_id, active.flattened_item))
-                    self.decoded_item_cache.put(_id, (active.flattened_item, decoded_item))
-                return [self.copy_parameter_mapping(item) for item in decoded_item]
-
-        item_df = self.get_raw_item_by_id(_id)
-        if item_df is None:
-            return None
-        if not isinstance(item_df, DataModel):
-            if util.is_empty(item_df):
-                item_df = DataModel([])
-            else:
-                return item_df
-
-        cached_item = self.decoded_item_cache.get(_id)
-        if cached_item is not None and cached_item[0] is item_df:
-            decoded_item = cached_item[1]
-        else:
-            decoded_item = tuple(self.unflatten_item_dataframe_when_loading(_id, item_df))
-            self.decoded_item_cache.put(_id, (item_df, decoded_item))
-
-        return [self.copy_parameter_mapping(item) for item in decoded_item]
-
-    def remove_unit_id(self, _id):
-        self.decoded_item_cache.remove(_id)
-        return super().remove_unit_id(_id)
 
     def unflatten_item_dataframe_when_loading(self, _id, flattened_item):
         parameter_mapping_list = []

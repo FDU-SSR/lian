@@ -433,9 +433,6 @@ class OneToManyMapLoader:
     def get_all_items_in_many(self):
         return self.many_to_one.keys()
 
-    def get_all_items_in_one(self):
-        return self.one_to_many.keys()
-
     def export(self):
         if not self._dirty or len(self.one_to_many) == 0:
             return

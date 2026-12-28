@@ -212,21 +212,6 @@ class DataModel:
         # reset indexer
         self._column_indexer = {}
 
-    def get_rows(self):
-        self.refresh_rows()
-        return self._rows
-
-    def set_columns(self, columns):
-        self._data.columns = columns
-        self.set_refresh_flag()
-
-    def unique_values_of_column(self, column):
-        s = set(self._data[column])
-        s.discard(None)
-        s.discard(np.nan)
-        s.discard(float("nan"))
-        return s
-
     def load(self, path):
         self._data = pd.read_feather(path)
         self.set_refresh_flag()
@@ -381,29 +366,6 @@ class DataModel:
     def slice(self, start_index, end_index):
         return self._slice_view(start_index, end_index)
 
-    def append_data_model(self, extra_data):
-        target_to_be_merged = extra_data
-        if isinstance(extra_data, DataModel):
-            target_to_be_merged = extra_data._data
-        self._data = pd.concat([self._data, target_to_be_merged], ignore_index=True, copy = False)
-        self.set_refresh_flag()
-
-    def modify_row(self, row_index, new_row):
-        self._data.iloc[row_index] = new_row
-        self.set_refresh_flag()
-
-    def modify_column(self, column_name, value):
-        self._data[column_name] = value
-        self.set_refresh_flag()
-
-    def rename_column(self, columns):
-        self._data.rename(columns=columns, inplace=True, copy = False)
-        self.set_refresh_flag()
-
-    def modify_element(self, row_index, column_name, value):
-        self._data.loc[row_index, column_name] = value
-        self.set_refresh_flag()
-
     def slow_query(self, condition_or_index, column_name = "", reset_index:bool = True):
         if isinstance(condition_or_index, set):
             condition_or_index = list(condition_or_index)
@@ -413,31 +375,6 @@ class DataModel:
 
         df = self._data.loc[condition_or_index]
         return DataModel(df, columns = self._schema, reset_index = reset_index)
-    
-    def _convert_bool_list_to_index_list(self, bool_list):
-        return np.where(bool_list)[0]
-
-    def slow_query_first(self, mask):
-        self.refresh_rows()
-        index = None
-        if isinstance(mask, (int, np.integer)):
-            index = int(mask)
-        else:
-            if isinstance(mask, set):
-                if not mask:
-                    return None
-                index = sorted(mask)[0]
-            else:
-                arr = np.asarray(mask)
-                if arr.dtype == bool:
-                    indices = self._convert_bool_list_to_index_list(arr)
-                else:
-                    indices = arr
-                if len(indices) == 0:
-                    return None
-                index = int(indices[0])
-        row = self._rows[index]
-        return Row(row, self._schema, index)
     
     def _get_index_column_positions(self, column_name, value):
         if util.isna(value):
@@ -450,10 +387,6 @@ class DataModel:
             self._indexing_column(column_name)
 
         return self._column_indexer[column_name].get(value, [])
-
-    def query_index_column_value_indices(self, column_name, value) -> list:
-        positions = self._get_index_column_positions(column_name, value)
-        return list(positions) if positions else []
 
     def query_index_column_value(self, column_name, value) -> "DataModel":
         index_list = self._get_index_column_positions(column_name, value)
@@ -568,18 +501,6 @@ class DataModel:
             block.reset_index()
         return block
 
-    def read_block_with_block_stmts(self, block_id, reset_index = False):
-        block_start_end = self.search_block_start_end_indices(block_id)
-        if block_start_end is None:
-            return []
-        if len(block_start_end) < 2:
-            return []
-
-        block = self.slice(block_start_end[0], block_start_end[1] + 1)
-        if reset_index:
-            block.reset_index()
-        return block
-
     def boundary_of_multi_blocks(self, multi_block_ids):
         ids = [-1]
         for block_id in multi_block_ids:
@@ -606,9 +527,6 @@ class DataModel:
                     cleaned_row[key] = value
             cleaned_records.append(cleaned_row)
         return cleaned_records
-
-    def get_schema(self):
-        return self._data.columns
 
     def get_data(self):
         return self._data
@@ -642,13 +560,6 @@ class Row:
         #util.error(f"Failed to obtain key <{item}> from the dataframe row{self._row}")
         return None
     
-    def get_whole_str(self):
-        results = {}
-        for schema_name, pos in self._schema.items():
-            if pos != -1:
-                results[schema_name] = self._row[pos]
-        return str(results)
-
     def to_dict(self):
         row = self._row
         return {key: row[pos] for key, pos in self._schema.items()}
@@ -674,21 +585,6 @@ class Row:
                 object.__setattr__(self, "_schema", new_schema)
                 #raise AttributeError(f"Unable to set properties '{name}'")
             object.__setattr__(self, "_gir_str", None)
-
-    def add_new_column(self, column_name, column_data):
-        if column_name in self._schema:
-            pos = self._schema[column_name]
-            self._row[pos] = column_data
-        else:
-            new_schema = self._schema.copy()
-            new_row = list(self._row)
-            new_row.append(column_data)
-            new_arr = np.empty(len(new_row), dtype=object)
-            new_arr[:] = new_row
-            object.__setattr__(self, "_row", new_arr)
-            new_schema[column_name] = len(new_arr) - 1
-            object.__setattr__(self, "_schema", new_schema)
-        object.__setattr__(self, "_gir_str", None)
 
     def __repr__(self):
         return f"Row({self._row})"
@@ -743,13 +639,3 @@ class Column(pd.Series):
 
     def isin(self, target_list: list):
         return np.isin(self, target_list)
-
-    def bundle_search(self, value):
-        # use it as eq() when the line number exceeds 100,000 lines
-        target = self._parent_data_model._column_indexer
-        if self._column_name not in target:
-            self._parent_data_model._indexing_column(
-                self._column_name, self._column_data
-            )
-
-        return target[self._column_name].get(value, set())
