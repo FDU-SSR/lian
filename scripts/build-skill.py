@@ -12,10 +12,11 @@ Commands:
     build-skill.py install    build (when needed) and run the Skill installer
 
 The build stages a temporary source copy from the committed engine inputs
-(``git archive HEAD``) plus the working-tree README, applies the engine patch
-from ``agent-runtime/engine.patch`` and maps the flattened runtime sources from
-``agent-runtime/`` into the package before calling ``python -m build``.  Only
-Linux x86_64 (including WSL 2 Ubuntu x86_64) is supported.
+(``git archive HEAD``) plus the working-tree README and applies
+``agent-runtime/engine.patch``. It copies ``agent-runtime/overlay/project/`` into
+the build root and ``agent-runtime/overlay/package/`` into ``src/lian/`` before
+calling ``python -m build``. Only Linux x86_64 (including WSL 2 Ubuntu x86_64)
+is supported.
 """
 from __future__ import annotations
 
@@ -34,9 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "agent-runtime"
-RUNTIME_PACKAGE_ITEMS = ("agent", "api.py", "capabilities.json", "capabilities.py",
-                         "entry.py", "platform_rules.py", "schemas", "util")
-RUNTIME_ROOT_ITEMS = ("MANIFEST.in", "THIRD_PARTY_NOTICES.md", "licenses", "pyproject.toml")
+OVERLAY = RUNTIME / "overlay"
 SKILL_DIR = ROOT / "skills" / "lian"
 SETUP_SCRIPT = SKILL_DIR / "setup.py"
 DIST = ROOT / "dist"
@@ -48,7 +47,7 @@ IGNORE_NAMES = ("__pycache__", ".pytest_cache", "*.pyc", "*.pyo", ".DS_Store")
 
 
 def _platform_rules():
-    path = RUNTIME / "platform_rules.py"
+    path = OVERLAY / "package" / "platform_rules.py"
     spec = importlib.util.spec_from_file_location("_lian_platform_rules", path)
     if spec is None or spec.loader is None:
         raise SystemExit(f"cannot load platform rules from {path}")
@@ -103,21 +102,13 @@ def _stage_checkout(stage: Path, scratch: Path) -> None:
 
 
 def _copy_agent_runtime(checkout: Path) -> None:
-    """Map the flattened agent-runtime files into the temporary engine package."""
-    package_target = checkout / "src" / "lian"
-    items = [(name, package_target) for name in RUNTIME_PACKAGE_ITEMS]
-    items += [(name, checkout) for name in RUNTIME_ROOT_ITEMS]
-    for name, target_dir in items:
-        source = RUNTIME / name
-        if not source.exists():
-            raise SystemExit(f"missing agent runtime file: {source}")
-        target = target_dir / name
-        if source.is_dir():
-            shutil.copytree(source, target, dirs_exist_ok=True,
-                            ignore=shutil.ignore_patterns(*IGNORE_NAMES))
-        else:
-            target_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+    """Copy the project files and package modules into the temporary checkout."""
+    ignore = shutil.ignore_patterns(*IGNORE_NAMES)
+    shutil.copytree(OVERLAY / "project", checkout, dirs_exist_ok=True, ignore=ignore)
+    shutil.copytree(OVERLAY / "package", checkout / "src" / "lian",
+                    dirs_exist_ok=True, ignore=ignore)
+    shutil.copy2(RUNTIME / "THIRD_PARTY_NOTICES.md", checkout / "THIRD_PARTY_NOTICES.md")
+    shutil.copytree(RUNTIME / "licenses", checkout / "licenses", dirs_exist_ok=True, ignore=ignore)
 
 
 def build_wheel(outdir: Path, python: str | None = None, log_stream=None) -> Path:
