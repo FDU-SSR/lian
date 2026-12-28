@@ -328,6 +328,7 @@ class TaintRuleApplier:
         self.loader = taint_analysis.loader
         self.sfg = taint_analysis.sfg
         self.rule_manager = taint_analysis.rule_manager
+        self._code_rule_index_cache = {}
 
     def _get_unit_path_and_name(self, stmt_id):
         unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
@@ -521,21 +522,61 @@ class TaintRuleApplier:
                     return True
 
         return False
+    def _get_code_rule_index(self, rules):
+        key = (id(rules), len(rules), id(rules[0]) if rules else 0, id(rules[-1]) if rules else 0)
+        cached = self._code_rule_index_cache.get(key)
+        if cached is not None:
+            return cached
+
+        by_path_map = {}
+        global_map = {}
+        for rule in rules:
+            sym = rule.symbol_name
+            line_num = rule.line_num
+            if not sym or line_num is None:
+                continue
+            target = global_map if not rule.unit_path else by_path_map.setdefault(rule.unit_path, {})
+            syms = target.get(line_num)
+            if syms is None:
+                target[line_num] = [sym]
+            elif sym not in syms:
+                syms.append(sym)
+
+        by_unit_path = tuple(
+            (rule_path, {ln: tuple(syms) for ln, syms in line_map.items()})
+            for rule_path, line_map in by_path_map.items()
+        )
+        global_by_line = {ln: tuple(syms) for ln, syms in global_map.items()}
+        entry = (by_unit_path, global_by_line, {})
+        self._code_rule_index_cache[key] = entry
+        return entry
+
     def apply_rules_from_code(self, node, rules):
-        if node.node_type != SFG_NODE_KIND.STMT:
+        if node.node_type != SFG_NODE_KIND.STMT or not rules:
             return False
         unit_path, _ = self._get_unit_path_and_name(node.def_stmt_id)
         if not unit_path:
             return False
 
-        for rule in rules:
-            if rule.unit_path and rule.unit_path not in unit_path:
-                continue
-            if node.line_no + 1 != rule.line_num:
-                continue
-            if rule.symbol_name and rule.symbol_name in node.operation:
-                return True
-        return False
+        by_unit_path, global_by_line, unit_cache = self._get_code_rule_index(rules)
+        unit_rules = unit_cache.get(unit_path)
+        if unit_rules is None:
+            merged = {ln: list(syms) for ln, syms in global_by_line.items()}
+            for rule_path, line_map in by_unit_path:
+                if rule_path in unit_path:
+                    for ln, syms in line_map.items():
+                        bucket = merged.get(ln)
+                        if bucket is None:
+                            merged[ln] = list(syms)
+                        else:
+                            for sym in syms:
+                                if sym not in bucket:
+                                    bucket.append(sym)
+            unit_rules = {ln: tuple(syms) for ln, syms in merged.items()}
+            unit_cache[unit_path] = unit_rules
+
+        symbols = unit_rules.get(node.line_no + 1)
+        return bool(symbols) and any(sym in node.operation for sym in symbols)
 
     def apply_record_write_sink_rules(self, node):
         if node.node_type != SFG_NODE_KIND.STMT or node.name != "record_write":

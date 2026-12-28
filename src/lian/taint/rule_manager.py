@@ -142,7 +142,94 @@ class RuleManager:
                         kwargs["vuln_type"] = rule.get("vuln_type", None)
                     target_list.append(Rule(**kwargs))
 
+    _YAML_KEYWORDS = frozenset({"null", "~", "true", "false", "yes", "no", "on", "off"})
+
+    @classmethod
+    def _parse_fast_scalar(cls, raw_val):
+        val = raw_val.strip()
+        if not val:
+            return None
+        if val[0] in ('"', "'"):
+            quote = val[0]
+            if len(val) < 2 or val[-1] != quote:
+                return None
+            inner = val[1:-1]
+            if "\\" in inner or quote in inner:
+                return None
+            return inner
+        if "#" in val or ":" in val or val[0] in "[{>|*&!%@`":
+            return None
+        if val.lower() in cls._YAML_KEYWORDS:
+            return None
+        return val
+
+    def _fast_load_source_code_rules(self, path, rule_kind, target_list) -> bool:
+        parsed = []
+        cur_lang = None
+        in_rules = False
+        cur_rule = None
+
+        def _flush_rule():
+            nonlocal cur_rule
+            if cur_rule is not None:
+                parsed.append(SourceCodeRule(
+                    kind=rule_kind,
+                    lang=cur_lang,
+                    unit_path=cur_rule.get("unit_path", None),
+                    line_num=cur_rule.get("line_num", None),
+                    symbol_name=cur_rule.get("symbol_name", None),
+                ))
+                cur_rule = None
+
+        with open(path, 'r', encoding='utf-8') as file:
+            for raw in file:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("- lang:"):
+                    _flush_rule()
+                    lang = self._parse_fast_scalar(line[7:])
+                    if lang is None:
+                        return False
+                    cur_lang = lang
+                    in_rules = False
+                elif line == "rules:":
+                    if cur_lang is None:
+                        return False
+                    _flush_rule()
+                    in_rules = True
+                elif line.startswith("- unit_path:"):
+                    if not in_rules:
+                        return False
+                    _flush_rule()
+                    unit_path = self._parse_fast_scalar(line[12:])
+                    if unit_path is None:
+                        return False
+                    cur_rule = {"unit_path": unit_path}
+                elif line.startswith("line_num:"):
+                    if cur_rule is None:
+                        return False
+                    num_str = line[9:].strip()
+                    if not num_str or not (num_str.isdigit() or (num_str[0] == "-" and len(num_str) > 1 and num_str[1:].isdigit())):
+                        return False
+                    cur_rule["line_num"] = int(num_str)
+                elif line.startswith("symbol_name:"):
+                    if cur_rule is None:
+                        return False
+                    sym = self._parse_fast_scalar(line[12:])
+                    if sym is None:
+                        return False
+                    cur_rule["symbol_name"] = sym
+                else:
+                    return False
+
+        _flush_rule()
+        target_list.extend(parsed)
+        return True
+
     def _load_source_code_rules(self, path, rule_kind, target_list):
+        if self._fast_load_source_code_rules(path, rule_kind, target_list):
+            return
         with open(path, 'r') as file:
             data = util.yaml_safe_load(file)
             for rule_group in (data or []):

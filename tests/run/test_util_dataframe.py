@@ -143,6 +143,38 @@ class TestDataModel(unittest.TestCase):
     def test_df_loop(self):
         compare_dataframe_and_dataframeagent(self.df._data, self.df)
 
+    def test_range_indexer_lazy_streaming_and_tuple_row_ops(self):
+        data = dm.DataModel({
+            "unit_id": [1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 3, 3, 3, 3, 3],
+            "val": list(range(15)),
+        })
+        # Contiguous run stays a compact range; non-contiguous run falls back to list.
+        data._indexing_column("unit_id")
+        self.assertIsInstance(data._column_indexer["unit_id"][2], range)
+        self.assertEqual(list(data._column_indexer["unit_id"][2]), [4, 5, 6, 7])
+        self.assertIsInstance(data._column_indexer["unit_id"][3], range)
+        self.assertEqual(list(data._column_indexer["unit_id"][3]), [10, 11, 12, 13, 14])
+        self.assertIsInstance(data._column_indexer["unit_id"][1], list)
+        self.assertEqual(data._column_indexer["unit_id"][1], [0, 1, 2, 3, 8, 9])
+
+        # Iterating a lazy slice streams tuple-backed Rows without caching _iter_rows.
+        sl = data.query_index_column_value("unit_id", 2)
+        rows = list(sl)
+        self.assertEqual([r.val for r in rows], [4, 5, 6, 7])
+        self.assertIsNone(sl._iter_rows)
+        self.assertIsInstance(rows[0]._row, tuple)
+
+        # query_index_column_value_first returns a tuple-backed Row; mutation, eq, and hash work.
+        first = data.query_index_column_value_first("unit_id", 3)
+        self.assertIsInstance(first._row, tuple)
+        same_list_row = dm.Row(list(first._row), first._schema, first.get_index())
+        self.assertEqual(first, same_list_row)
+        self.assertEqual(hash(first), hash(same_list_row))
+        first.val = 999
+        self.assertEqual(first.val, 999)
+        first.extra = "ok"
+        self.assertEqual(first.extra, "ok")
+
 
 if __name__ == '__main__':
     unittest.main()

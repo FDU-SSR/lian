@@ -140,9 +140,7 @@ class DataModel:
                 if self._slice_len == 0:
                     self._iter_rows = []
                 else:
-                    self._iter_rows = [
-                        list(row) for row in zip(*(col.tolist() for col in self._col_arrays))
-                    ]
+                    self._iter_rows = list(zip(*(col.tolist() for col in self._col_arrays)))
             else:
                 self._iter_rows = self._data.to_numpy(dtype=object)
 
@@ -166,8 +164,25 @@ class DataModel:
     def __iter__(self):
         if len(self) == 0:
             return
-        self._ensure_iter_cache()
         schema = self._schema
+        if self._raw_data is None and self._col_arrays is not None and self._iter_rows is None:
+            if self._lazy_slice is not None:
+                base_df, s, e = self._lazy_slice
+                idx = base_df.index
+                if isinstance(idx, pd.RangeIndex):
+                    indices = range(idx.start + s * idx.step, idx.start + e * idx.step, idx.step)
+                else:
+                    indices = idx[s:e].tolist()
+            else:
+                idx = self._data.index
+                if isinstance(idx, pd.RangeIndex):
+                    indices = range(idx.start, idx.stop, idx.step)
+                else:
+                    indices = idx.tolist()
+            for index, row in zip(indices, zip(*(col.tolist() for col in self._col_arrays))):
+                yield Row(row, schema, index)
+            return
+        self._ensure_iter_cache()
         for index, row in zip(self._iter_indices, self._iter_rows):
             yield Row(row, schema, index)
 
@@ -409,9 +424,7 @@ class DataModel:
             row = self._iter_rows[pos]
         else:
             col_arrays = self._ensure_col_arrays()
-            vals = [col[pos:pos + 1].tolist()[0] for col in col_arrays]
-            row = np.empty(len(vals), dtype=object)
-            row[:] = vals
+            row = tuple(col[pos:pos + 1].tolist()[0] for col in col_arrays)
         return Row(row, self._schema, pos)
 
     def fillna(self, value):
@@ -449,10 +462,14 @@ class DataModel:
                 starts = np.concatenate(([0], splits))
                 ends = np.concatenate((splits, [n]))
                 for val, s, e in zip(arr[starts].tolist(), starts.tolist(), ends.tolist()):
-                    run = list(range(s, e))
+                    run = range(s, e)
                     existing = indexer.get(val)
                     if existing is None:
                         indexer[val] = run
+                    elif isinstance(existing, range):
+                        merged = list(existing)
+                        merged.extend(run)
+                        indexer[val] = merged
                     else:
                         existing.extend(run)
             else:
@@ -568,6 +585,9 @@ class Row:
         if name.startswith("_"):
             object.__setattr__(self, name, value)
         else:
+            if isinstance(self._row, tuple):
+                new_row = list(self._row)
+                object.__setattr__(self, "_row", new_row)
             if name in self._schema:
                 pos = self._schema[name]
                 self._row[pos] = value
@@ -614,12 +634,16 @@ class Row:
             return False
         if isinstance(self._row, np.ndarray) or isinstance(other._row, np.ndarray):
             return np.array_equal(self._row, other._row)
+        if type(self._row) is not type(other._row):
+            return tuple(self._row) == tuple(other._row)
         return self._row == other._row
 
     def __hash__(self) -> int:
         schema_tuple = tuple(sorted(self._schema.items()))
         if isinstance(self._row, np.ndarray):
             row_tuple = tuple(self._row.tolist())
+        elif isinstance(self._row, tuple):
+            row_tuple = self._row
         else:
             row_tuple = tuple(self._row)
         return hash((self._index, schema_tuple, row_tuple))

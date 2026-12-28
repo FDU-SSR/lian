@@ -1642,6 +1642,75 @@ internal static class Program {
         res_state = gss.compute_target_method_states(21, stmt, StmtStatus(stmt_id=21, used_symbols=[st_idx]), {}, {100}, None, args)
         self.assertTrue(res_state.interruption_flag)
 
+    def test_fast_load_source_code_rules_parity_and_fallback(self):
+        from lian.config import config
+        from lian.taint.rule_manager import RuleManager, SourceCodeRule
+        from lian.util import util
+
+        rm = RuleManager.__new__(RuleManager)
+        for path in (config.TAINT_SOURCE_FROM_CODE, config.TAINT_SINK_FROM_CODE):
+            fast_rules = []
+            ok = rm._fast_load_source_code_rules(path, "test", fast_rules)
+            self.assertTrue(ok, f"fast loader unexpectedly fell back on {path}")
+            yaml_rules = []
+            with open(path, "r", encoding="utf-8") as f:
+                data = util.yaml_safe_load(f)
+            for rule_group in (data or []):
+                lang = rule_group["lang"]
+                for rule in (rule_group.get("rules") or []):
+                    yaml_rules.append(SourceCodeRule(
+                        kind="test",
+                        lang=lang,
+                        unit_path=rule.get("unit_path", None),
+                        line_num=rule.get("line_num", None),
+                        symbol_name=rule.get("symbol_name", None),
+                    ))
+            self.assertEqual(fast_rules, yaml_rules, f"mismatch on {path}")
+
+        # Non-standard YAML constructs must cleanly fall back to yaml_safe_load.
+        bad_cases = [
+            '- lang: python\n  rules:\n  - unit_path: "a\\"b.py"\n    line_num: 1\n    symbol_name: x\n',
+            '- lang: python\n  rules:\n  - unit_path: a.py\n    line_num: 1\n    symbol_name: null\n',
+            '- lang: python\n  rules:\n  - unit_path: a.py\n    line_num: 1\n    extra: foo\n',
+            '- lang: python\n  rules:\n  - unit_path: a.py\n    line_num: abc\n    symbol_name: x\n',
+        ]
+        for content in bad_cases:
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, encoding="utf-8") as tf:
+                tf.write(content)
+                tmp_path = tf.name
+            try:
+                out = []
+                self.assertFalse(rm._fast_load_source_code_rules(tmp_path, "test", out))
+                self.assertEqual(out, [])
+            finally:
+                os.unlink(tmp_path)
+
+    def test_apply_rules_from_code_indexed_matching(self):
+        from lian.config.constants import SFG_NODE_KIND
+        from lian.taint.rule_manager import SourceCodeRule
+        from lian.taint.taint_analysis import TaintRuleApplier
+
+        unit_paths = {1: "/repo/pkg/app.py", 2: "/repo/other/lib.py"}
+        fake_loader = SimpleNamespace(
+            convert_stmt_id_to_unit_id=lambda sid: sid,
+            convert_module_id_to_module_info=lambda uid: SimpleNamespace(original_path=unit_paths[uid]) if uid in unit_paths else None,
+        )
+        fake_ta = SimpleNamespace(loader=fake_loader, sfg=None, rule_manager=None)
+        applier = TaintRuleApplier(fake_ta)
+        rules = [
+            SourceCodeRule(kind="source", lang="python", unit_path="pkg/app.py", line_num=10, symbol_name="req"),
+            SourceCodeRule(kind="source", lang="python", unit_path="", line_num=20, symbol_name="input("),
+        ]
+        make_node = lambda sid, line_no, op, ntype=SFG_NODE_KIND.STMT: SimpleNamespace(
+            node_type=ntype, def_stmt_id=sid, line_no=line_no, operation=op
+        )
+        self.assertTrue(applier.apply_rules_from_code(make_node(1, 9, "x = req.args"), rules))
+        self.assertFalse(applier.apply_rules_from_code(make_node(1, 10, "x = req.args"), rules))  # line mismatch
+        self.assertFalse(applier.apply_rules_from_code(make_node(1, 9, "x = other"), rules))  # symbol mismatch
+        self.assertFalse(applier.apply_rules_from_code(make_node(2, 9, "x = req.args"), rules))  # unit_path mismatch
+        self.assertTrue(applier.apply_rules_from_code(make_node(2, 19, "y = input()"), rules))  # empty unit_path rule
+        self.assertFalse(applier.apply_rules_from_code(make_node(1, 9, "x = req.args", SFG_NODE_KIND.SYMBOL), rules))
+
 
 if __name__ == "__main__":
     unittest.main()
