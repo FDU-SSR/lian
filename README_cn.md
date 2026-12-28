@@ -111,11 +111,13 @@ $ ./scripts/lian.sh --enable-context-budget -l <language> <path_to_code>
 
 ## 安装 Lian Agent Skill
 
-在 WSL 2 Ubuntu x86_64 或 Linux x86_64 中进入仓库根目录，然后运行以下命令。
+在 Claude Code 或 Codex 中接入 Lian，用于查询调用关系、数据流向和污点路径，并给出 `文件:行号` 证据（仅支持 Linux x86_64 / WSL 2 Ubuntu x86_64）。
 
 ```bash
 bash scripts/install-skill.sh
 ```
+
+用法、常用命令和排障见 [skills/lian/SKILL.md](skills/lian/SKILL.md) 与 [skills/lian/references/usage.md](skills/lian/references/usage.md)。
 
 ## 文档与支持
 

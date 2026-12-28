@@ -29,7 +29,7 @@ from typing import Any
 from lian_skill_runtime import __version__
 from lian_skill_runtime import capabilities as _capabilities
 from lian_skill_runtime.agent import cli as _cli
-from lian_skill_runtime.agent.errors import EXIT_USAGE, LianError
+from lian_skill_runtime.agent.errors import EXIT_ENV, EXIT_USAGE, LianError
 from lian_skill_runtime.agent.queries import QueryService
 from lian_skill_runtime.agent.workspace import Workspace, normalize_options
 
@@ -66,7 +66,7 @@ def analyze(path: str, language: str | None = None, *, workspace: str | os.PathL
         chosen = _cli.choose_language(full, language, include, respect_gitignore)
         if not _cli.parser_for(chosen).is_file():
             raise LianError(f"Lian has no compiled {chosen} parser on this computer.",
-                            code=3,
+                            code=EXIT_ENV,
                             fix="Install a wheel/checkout that ships the parser for this platform and language.")
         settings: dict[str, str] = {}
         for name, value in (("additional_settings", additional_settings),
@@ -116,6 +116,13 @@ def _require(kwargs: dict, name: str):
     return kwargs[name]
 
 
+def _as_int(value: Any, name: str) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise LianError(f"invalid integer for '{name}': {value!r}", code=EXIT_USAGE) from exc
+
+
 def query(what: str, *, workspace: str | os.PathLike | None = None,
           run_id: str | None = None, project: str | None = None,
           language: str | None = None, **params) -> dict[str, Any]:
@@ -134,7 +141,8 @@ def query(what: str, *, workspace: str | os.PathLike | None = None,
         with ws.lock():
             if kind == "methods":
                 result = service.list_methods(params.get("file", ""), params.get("name_contains", ""),
-                                              int(params.get("offset", 0)), int(params.get("limit", 100)))
+                                              _as_int(params.get("offset", 0), "offset"),
+                                              _as_int(params.get("limit", 100), "limit"))
                 meta = service.active_run()
                 return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
                                                "language": meta.get("language"), **result})
@@ -168,19 +176,19 @@ def query(what: str, *, workspace: str | os.PathLike | None = None,
             if kind == "trace-value":
                 result = service.trace_value(
                     str(_require(params, "path")), str(_require(params, "source_file")),
-                    int(_require(params, "source_line")), str(_require(params, "source_symbol")),
-                    str(_require(params, "use_file")), int(_require(params, "use_line")),
+                    _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")),
+                    str(_require(params, "use_file")), _as_int(_require(params, "use_line"), "use_line"),
                     str(_require(params, "use_symbol")))
                 return _cli.envelope(command, result)
             if kind == "flows-from":
                 result = service.flows_from(
                     str(_require(params, "path")), str(_require(params, "source_file")),
-                    int(_require(params, "source_line")), str(_require(params, "source_symbol")))
+                    _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")))
                 return _cli.envelope(command, result)
             if kind == "flows-to":
                 result = service.flows_to(
                     str(_require(params, "path")), str(_require(params, "use_file")),
-                    int(_require(params, "use_line")), str(_require(params, "use_symbol")))
+                    _as_int(_require(params, "use_line"), "use_line"), str(_require(params, "use_symbol")))
                 return _cli.envelope(command, result)
             if kind == "taint-flows":
                 result = service.list_taint_flows(params.get("file", ""))
@@ -191,12 +199,12 @@ def query(what: str, *, workspace: str | os.PathLike | None = None,
                 meta = service.active_run()
                 annotate_kind = params.get("kind", "flows")
                 if annotate_kind == "flows":
-                    text = service.annotate_flows(int(params.get("flow", 0)), params.get("file", ""),
-                                                  int(params.get("context", 1)))
+                    text = service.annotate_flows(_as_int(params.get("flow", 0), "flow"), params.get("file", ""),
+                                                  _as_int(params.get("context", 1), "context"))
                 elif annotate_kind == "calls":
                     method_name = _require(params, "method_name")
                     text = service.annotate_calls(str(method_name), params.get("file", ""),
-                                                  int(params.get("context", 1)))
+                                                  _as_int(params.get("context", 1), "context"))
                 elif annotate_kind == "all":
                     text = service.annotate_all(params.get("file", ""))
                 else:

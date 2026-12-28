@@ -89,11 +89,21 @@ def _stage_checkout(stage: Path, scratch: Path) -> None:
         shutil.copy2(RUNTIME / name, stage / name)
     shutil.copytree(RUNTIME / "src", stage / "src", ignore=ignore)
     engine = stage / "src" / "lian_skill_runtime" / "engine"
+    dirty = subprocess.run(
+        ["git", "-C", str(ROOT), "status", "--porcelain", "--", "src/lian", "lib/linux_x86_64", "default_settings"],
+        capture_output=True, text=True,
+    )
+    if dirty.returncode == 0 and dirty.stdout.strip():
+        print(
+            "warning: uncommitted changes in src/lian, lib/linux_x86_64, or default_settings "
+            "are not included in the wheel (git archive reads HEAD).",
+            file=sys.stderr,
+        )
     archive = scratch / "source.zip"
     subprocess.run(
         [
             "git", "-C", str(ROOT), "archive", "--format=zip", f"--output={archive}", "HEAD",
-            "src/lian", "lib", "default_settings", "LICENSE.txt",
+            "src/lian", "lib/linux_x86_64", "default_settings", "LICENSE.txt",
         ],
         check=True,
     )

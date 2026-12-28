@@ -74,6 +74,8 @@ def _settings(options: dict, scratch: Path, originals: dict[str, str]) -> tuple[
         base = yaml.safe_load(target.read_text(encoding="utf-8")) if target.is_file() else []
         injected = yaml.safe_load((additional / filename).read_text(encoding="utf-8")) or []
         for group in injected:
+            if not isinstance(group, dict):
+                continue
             for rule in group.get("rules") or []:
                 original = rule.get("unit_path")
                 if original in staged_paths:
@@ -81,7 +83,7 @@ def _settings(options: dict, scratch: Path, originals: dict[str, str]) -> tuple[
         target.write_text(yaml.safe_dump([*(base or []), *injected], sort_keys=False),
                           encoding="utf-8")
 
-    for filename in ("source.yaml", "sink.yaml", "propagation.yaml"):
+    for filename in ("source.yaml", "sink.yaml", "propagation.yaml", "entry.yaml", "icall.yaml"):
         if (additional / filename).is_file():
             merge(filename, settings / filename)
     code_rules = [name for name in ("source_from_code.yaml", "sink_from_code.yaml")
@@ -89,7 +91,17 @@ def _settings(options: dict, scratch: Path, originals: dict[str, str]) -> tuple[
     # The original engine resolves these rules relative to its own checkout.
     root = ENGINE_ROOT
     if code_rules:
-        root = shutil.copytree(ENGINE_ROOT, scratch / "engine")
+        root = scratch / "engine"
+        root.mkdir(parents=True, exist_ok=True)
+        for name in ("src", "lib"):
+            src_dir = ENGINE_ROOT / name
+            dst_dir = root / name
+            if src_dir.exists() and not dst_dir.exists():
+                try:
+                    os.symlink(src_dir, dst_dir, target_is_directory=True)
+                except OSError:
+                    shutil.copytree(src_dir, dst_dir)
+        shutil.copytree(ENGINE_ROOT / "default_settings", root / "default_settings")
         for filename in code_rules:
             merge(filename, root / "default_settings" / filename)
     return root, settings

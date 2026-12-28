@@ -1,7 +1,6 @@
 """Shared path filtering helpers: .gitignore matching and explicit include patterns.
 
-Used by both the agent runtime (source snapshots, language detection) and the engine's
-WorkspaceBuilder so that "what is analyzed" and "what is snapshotted" stay identical.
+Used by the agent runtime for source snapshots, language detection, and input staging.
 """
 from __future__ import annotations
 

@@ -36,6 +36,7 @@ AUTO_DETECT_LANGUAGES = [name for name in LANG_EXTENSIONS if name != "abc"]
 
 DEFAULT_EXCLUDED_DIRS = {
     ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__", "build", "dist",
+    ".agents", ".claude", ".codex",
 }
 
 
