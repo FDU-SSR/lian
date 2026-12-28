@@ -158,7 +158,7 @@ src/lian/
 
 ### 6-3 Configuration Options
 
-Through configuration files under the `default_settings/` directory, users can customize:
+Through configuration files under the `src/lian/default_settings/` directory, users can customize:
 
 * `entry.yaml`: entry point rule configuration
 * `source.yaml`: taint source rule configuration

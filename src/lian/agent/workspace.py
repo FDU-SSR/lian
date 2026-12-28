@@ -1,0 +1,682 @@
+"""Analysis workspace: saved runs, source snapshots, analysis execution and status."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from lian import __version__
+from lian.agent.errors import EXIT_ANALYSIS, EXIT_ENV, EXIT_STATE, EXIT_USAGE, LianError
+from lian.agent.languages import DEFAULT_EXCLUDED_DIRS, extensions_for, scan_files, supported_languages
+from lian.agent.value_trace import project_snapshot
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+DEFAULT_TIMEOUT = 600
+DEFAULT_OPTIONS = {
+    "additional_settings": "",
+    "default_settings": "",
+    "enable_p2": False,
+    "enable_context_budget": False,
+    "cores": 1,
+}
+
+
+def default_workspace_dir() -> Path:
+    fallback = (str(Path(tempfile.gettempdir()) / "lian_workspace") if os.name == "nt" else "/tmp/lian_workspace")
+    value = os.environ.get("LIAN_WORKSPACE") or fallback
+    return Path(os.path.expanduser(value)).resolve()
+
+
+def run_key(path: str, language: str) -> str:
+    """A folder name for one analyzed path, e.g. 'taint.py-python-1a2b3c4d'."""
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(path.rstrip(os.sep)) or "root")
+    digest = hashlib.sha1(f"{path}|{language}".encode()).hexdigest()[:8]
+    return f"{name}-{language}-{digest}"
+
+
+def normalize_options(options: dict | None) -> dict:
+    options = options or {}
+    cores = options.get("cores", 1)
+    try:
+        cores = max(1, int(cores))
+    except (TypeError, ValueError):
+        cores = 1
+    return {
+        "additional_settings": str(options.get("additional_settings") or ""),
+        "default_settings": str(options.get("default_settings") or ""),
+        "enable_p2": bool(options.get("enable_p2", False)),
+        "enable_context_budget": bool(options.get("enable_context_budget", False)),
+        "cores": cores,
+    }
+
+
+def engine_main_path() -> Path:
+    import lian
+    return Path(lian.__file__).resolve().parent / "main.py"
+
+
+def engine_options_args(options: dict) -> list[str]:
+    args = []
+    if options.get("additional_settings"):
+        args += ["--additional-settings", options["additional_settings"]]
+    if options.get("default_settings"):
+        args += ["--default-settings", options["default_settings"]]
+    if options.get("enable_p2"):
+        args.append("--enable-p2")
+    if options.get("enable_context_budget"):
+        args.append("--enable-context-budget")
+    if int(options.get("cores") or 1) != 1:
+        args += ["-c", str(int(options["cores"]))]
+    return args
+
+
+class Workspace:
+    def __init__(self, directory: str | os.PathLike | None = None):
+        self.dir = Path(directory).expanduser().resolve() if directory else default_workspace_dir()
+        self.runs_file = self.dir / "runs.json"
+        self._loaded = {"results": None, "loader": None, "root": None}
+
+    # -- locking and persistence -------------------------------------------------
+    @contextmanager
+    def lock(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        with open(self.dir / ".workspace.lock", "a+b") as handle:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+
+    def load_runs(self) -> dict:
+        if self.runs_file.exists():
+            try:
+                with open(self.runs_file, encoding="utf-8") as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict):
+                    data.setdefault("current", None)
+                    data.setdefault("runs", {})
+                    return data
+            except (OSError, json.JSONDecodeError):
+                pass
+        return {"current": None, "runs": {}}
+
+    def save_runs(self, data: dict):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.runs_file.with_name(self.runs_file.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2)
+        os.replace(tmp, self.runs_file)
+
+    # -- run selection and loader -------------------------------------------------
+    def current_run_info(self) -> dict | None:
+        data = self.load_runs()
+        run = data["runs"].get(data["current"] or "")
+        if run:
+            return run
+        if os.path.isdir(self.dir / "frontend"):
+            langs = (os.environ.get("LIAN_LANGS", "python") or "python").split(",")
+            return {"key": None, "path": "(results made by hand, outside this server)",
+                    "language": langs[0], "results": str(self.dir)}
+        return None
+
+    def select_run(self, run_id: str | None = None, project: str | None = None,
+                   language: str | None = None) -> dict:
+        data = self.load_runs()
+        runs = data.get("runs", {})
+        if run_id:
+            if run_id in runs:
+                return runs[run_id]
+            matches = [key for key in runs if key.startswith(run_id)]
+            if len(matches) == 1:
+                return runs[matches[0]]
+            raise LianError(f"no saved run with id {run_id}" + (f" (matches: {', '.join(matches)})" if matches else ""),
+                            code=EXIT_STATE, fix="Run `lian runs list` to see saved run ids.")
+        if project:
+            full = os.path.abspath(os.path.expanduser(project))
+            matches = [(key, run) for key, run in runs.items()
+                       if os.path.abspath(run.get("path", "")) == full
+                       and (not language or run.get("language") == language)]
+            if not matches:
+                raise LianError(f"no saved analysis for {full}" + (f" ({language})" if language else ""),
+                                code=EXIT_STATE,
+                                fix=f"Run `lian analyze {project} --language {language or 'python'}` first.")
+            if data.get("current") in dict(matches):
+                return dict(matches)[data["current"]]
+            matches.sort(key=lambda item: item[1].get("finished", ""), reverse=True)
+            return matches[0][1]
+        run = runs.get(data.get("current") or "")
+        if not run:
+            raise LianError("There are no lian results yet. Run `lian analyze <path>` (or the run_lian MCP tool) first.",
+                            code=EXIT_STATE)
+        return run
+
+    def get_loader(self, run: dict | None = None):
+        if run is None:
+            run = self.current_run_info()
+        if run is None or not os.path.isdir(os.path.join(run["results"], "frontend")):
+            raise LianError("There are no lian results yet. Run `lian analyze <path>` (or the run_lian MCP tool) first.",
+                            code=EXIT_STATE)
+        if self._loaded["results"] != run["results"]:
+            with contextlib.redirect_stdout(sys.stderr):
+                from lian.args_parser import ArgsParser
+                from lian.util.loader import Loader
+                opts = ArgsParser().obtain_default_options()
+                opts.workspace = run["results"]
+                opts.lang = [run["language"]]
+                opts.lang_extensions = extensions_for(run["language"]) or [".py"]
+                loader = Loader(opts)
+                loader.restore()
+                files = [loader.convert_module_id_to_module_info(u).original_path
+                         for u in loader.get_all_unit_ids()]
+            root = os.path.commonpath(files) if files else ""
+            if len(files) == 1:
+                root = os.path.dirname(files[0])
+            self._loaded.update(results=run["results"], loader=loader, root=root)
+        return self._loaded["loader"]
+
+    @property
+    def root(self) -> str:
+        return self._loaded.get("root") or ""
+
+    def clear_loader_cache(self):
+        self._loaded.update(results=None, loader=None, root=None)
+
+    def ensure_fresh(self, run: dict):
+        """Raise when the analyzed sources changed since this run was published."""
+        if not run.get("snapshot"):
+            return
+        scan = run.get("scan") or {}
+        exts = extensions_for(run.get("language", "python")) or [".py"]
+        try:
+            snapshot = project_snapshot(run["path"], exts, include=scan.get("include") or None,
+                                        respect_gitignore=scan.get("respect_gitignore", True))
+        except OSError as exc:
+            raise LianError(f"Could not read the current source: {exc}", code=EXIT_STATE) from exc
+        if snapshot != run["snapshot"]:
+            prefix = "Python source" if run.get("language") == "python" else "Source"
+            raise LianError(f"{prefix} changed since analysis. Run Lian again on {run['path']}.",
+                            code=EXIT_STATE,
+                            fix=f"Run `lian analyze {run['path']}` and retry the query.")
+
+    # -- engine invocation --------------------------------------------------------
+    def _engine_command(self, path: str, language: str, results: str, options: dict,
+                        scan: dict | None = None) -> list[str]:
+        cmd = [sys.executable, str(engine_main_path()), "run", "-l", language, "--nomock", "-f",
+               "-w", results]
+        cmd += engine_options_args(options)
+        scan = scan or {}
+        engine_builtin = {".git", ".hg", ".svn", "__pycache__"}
+        for name in sorted(DEFAULT_EXCLUDED_DIRS - engine_builtin):
+            cmd += ["--exclude-dir", name]
+        for pattern in scan.get("include") or []:
+            cmd += ["--include-path", pattern]
+        if scan.get("respect_gitignore", True):
+            cmd.append("--respect-gitignore")
+        cmd.append(path)
+        return cmd
+
+    @staticmethod
+    def _engine_error(log: str, returncode: int | None, language: str, path: str, timeout: int) -> str:
+        if returncode is None:
+            return f"Lian did not finish within {timeout} seconds. Try a smaller folder or a single file."
+        if "Failed to load AST parser" in log:
+            return f"Lian has no compiled {language} parser on this computer."
+        if "No target file found" in log:
+            return f"Lian found no {language} files in {path}. Check the path and the language."
+        useful = [line for line in log.splitlines()
+                  if "Pandas4Warning" not in line and "copy_on_write" not in line]
+        return "Lian failed. last lines of its output: \n" + "\n".join(useful[-20:])
+
+    def _publish(self, meta: dict, log: str, started: float, generation: Path | None,
+                 seconds: float | None = None) -> dict:
+        path, language, key, results = meta["path"], meta["language"], meta["key"], meta["results"]
+        with contextlib.redirect_stdout(sys.stderr):
+            snapshot = project_snapshot(path, extensions_for(language) or [".py"],
+                                        include=meta.get("scan", {}).get("include") or None,
+                                        respect_gitignore=meta.get("scan", {}).get("respect_gitignore", True))
+        if snapshot != meta["snapshot"]:
+            prefix = "Python sources" if language == "python" else "Sources"
+            raise LianError(f"The {prefix} changed during analysis. Run Lian again.", code=EXIT_STATE,
+                            fix=f"Run `lian analyze {path}` again when the files are stable.")
+        data = self.load_runs()
+        flows_file = os.path.join(results, "taint", "taint_data_flow.json")
+        flows = 0
+        if os.path.exists(flows_file):
+            with open(flows_file, encoding="utf-8") as handle:
+                flows = len(json.load(handle))
+        info = {
+            "key": key, "path": path, "language": language, "results": results,
+            "snapshot": snapshot, "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "files": log.count("GIR-Parsing:"), "taint_flows": flows,
+            "seconds": round(seconds if seconds is not None else time.time() - started, 1),
+            "engine_version": __version__, "options": normalize_options(meta.get("options")),
+            "scan": {"include": list(meta.get("scan", {}).get("include") or []),
+                     "respect_gitignore": bool(meta.get("scan", {}).get("respect_gitignore", True))},
+        }
+        previous = data["runs"].get(key)
+        data["runs"][key] = info
+        data["current"] = key
+        self.save_runs(data)
+        self.clear_loader_cache()
+        if previous:
+            self._cleanup_generation(previous.get("results", ""), keep=results)
+        return {
+            "analyzed": path, "language": language, "files": info["files"],
+            "taint_flows": flows, "seconds": info["seconds"], "saved_runs": len(data["runs"]),
+            "run_id": key, "status": "analyzed",
+        }
+
+    def _cleanup_generation(self, previous_results: str, keep: str):
+        if not previous_results:
+            return
+        previous_generation = Path(previous_results).parent
+        try:
+            if (previous_generation.parent.parent == self.dir / "runs"
+                    and previous_generation.name.startswith("analysis-")
+                    and Path(previous_results).name == "lian_workspace"
+                    and not previous_generation.is_symlink()
+                    and previous_results != keep):
+                shutil.rmtree(previous_generation, ignore_errors=True)
+        except OSError:
+            pass
+
+    def _existing_reusable(self, path: str, language: str, options: dict, snapshot: str,
+                           include: list, respect_gitignore: bool) -> dict | None:
+        data = self.load_runs()
+        run = data["runs"].get(run_key(path, language))
+        if not run:
+            return None
+        if run.get("snapshot") != snapshot:
+            return None
+        if run.get("engine_version") != __version__:
+            return None
+        if normalize_options(run.get("options")) != options:
+            return None
+        if not os.path.isdir(os.path.join(run.get("results", ""), "frontend")):
+            return None
+        scan = run.get("scan") or {}
+        if list(scan.get("include") or []) != list(include or []):
+            return None
+        if bool(scan.get("respect_gitignore", True)) != bool(respect_gitignore):
+            return None
+        return run
+
+    def analyze(self, path: str, language: str, options: dict | None = None, *,
+                force: bool = False, timeout: int = DEFAULT_TIMEOUT, include: list | None = None,
+                respect_gitignore: bool = True) -> dict:
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.exists(path):
+            raise LianError(f"{path} does not exist", code=EXIT_USAGE)
+        exts = extensions_for(language)
+        if not exts:
+            raise LianError(f"Unsupported language {language}. Use one of: {', '.join(supported_languages())}.",
+                            code=EXIT_USAGE)
+        from lian.config import config
+        from lian.platform_rules import parser_path
+        if not parser_path(Path(config.LANG_SO_DIR), language).is_file():
+            raise LianError(f"Lian has no compiled {language} parser on this computer.", code=EXIT_ENV,
+                            fix="Install a wheel/checkout that ships the parser for this platform and language.")
+        options = normalize_options(options)
+        include = list(include or [])
+        try:
+            snapshot = project_snapshot(path, exts, include=include or None, respect_gitignore=respect_gitignore)
+        except OSError as exc:
+            raise LianError(f"Could not read the source before analysis: {exc}", code=EXIT_USAGE) from exc
+        key = run_key(path, language)
+        if not force:
+            existing = self._existing_reusable(path, language, options, snapshot, include, respect_gitignore)
+            if existing:
+                data = self.load_runs()
+                data["current"] = key
+                self.save_runs(data)
+                self.clear_loader_cache()
+                return {
+                    "analyzed": path, "language": language, "files": existing.get("files", 0),
+                    "taint_flows": existing.get("taint_flows", 0), "seconds": 0,
+                    "saved_runs": len(data["runs"]), "run_id": key, "status": "reused",
+                }
+        slot = self.dir / "runs" / key
+        slot.mkdir(parents=True, exist_ok=True)
+        generation = Path(tempfile.mkdtemp(prefix="analysis-", dir=str(slot)))
+        results = str(generation / "lian_workspace")
+        scan = {"include": include, "respect_gitignore": respect_gitignore}
+        cmd = self._engine_command(path, language, results, options, scan)
+        started = time.time()
+        try:
+            proc = subprocess.run(cmd, cwd=str(Path(engine_main_path()).parent.parent),
+                                  capture_output=True, text=True, timeout=timeout)
+            log, returncode = proc.stdout + proc.stderr, proc.returncode
+        except subprocess.TimeoutExpired:
+            log, returncode = "", None
+        except OSError as exc:
+            log, returncode = str(exc), 1
+        try:
+            if returncode != 0 or returncode is None:
+                raise LianError(self._engine_error(log, returncode, language, path, timeout),
+                                code=EXIT_ANALYSIS,
+                                fix="Try a smaller folder or a single file, or check `lian doctor`.")
+            if not os.path.isdir(os.path.join(results, "frontend")):
+                raise LianError("Lian did not produce a frontend workspace.", code=EXIT_ANALYSIS)
+            meta = {"path": path, "language": language, "key": key, "results": results,
+                    "snapshot": snapshot, "options": options, "scan": scan}
+            return self._publish(meta, log, started, generation)
+        finally:
+            published = self.load_runs()["runs"].get(key)
+            if not published or published.get("results") != results:
+                shutil.rmtree(generation, ignore_errors=True)
+
+    # -- async analysis jobs ------------------------------------------------------
+    def _jobs(self) -> list[dict]:
+        jobs = []
+        base = self.dir / "runs"
+        if not base.is_dir():
+            return jobs
+        for job_file in sorted(base.glob("*/analysis-*/job.json")):
+            try:
+                job = json.loads(job_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            job["_job_file"] = str(job_file)
+            job["_generation"] = str(job_file.parent)
+            done = Path(job.get("done", ""))
+            if done.is_file():
+                try:
+                    job["_done"] = json.loads(done.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    job["_done"] = None
+                job["_state"] = "done"
+            elif self._pid_alive(job.get("pid")):
+                job["_state"] = "running"
+            else:
+                job["_state"] = "lost"
+            jobs.append(job)
+        jobs.sort(key=lambda item: item.get("started", ""), reverse=True)
+        return jobs
+
+    @staticmethod
+    def _pid_alive(pid) -> bool:
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return False
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        # A zombie process still answers kill(pid, 0); treat it as not running.
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+            state = stat.rsplit(")", 1)[1].split()[0]
+            if state == "Z":
+                return False
+        except (OSError, IndexError):
+            pass
+        return True
+
+    def _find_job(self, path: str, language: str | None = None, run_id: str | None = None) -> dict | None:
+        full = os.path.abspath(os.path.expanduser(path)) if path else ""
+        for job in self._jobs():
+            if run_id and job.get("key") != run_id:
+                continue
+            if job.get("path") != full:
+                continue
+            if language and job.get("language") != language:
+                continue
+            return job
+        return None
+
+    def analyze_async(self, path: str, language: str, options: dict | None = None, *,
+                      timeout: int = DEFAULT_TIMEOUT, include: list | None = None,
+                      respect_gitignore: bool = True) -> dict:
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.exists(path):
+            raise LianError(f"{path} does not exist", code=EXIT_USAGE)
+        exts = extensions_for(language)
+        if not exts:
+            raise LianError(f"Unsupported language {language}.", code=EXIT_USAGE)
+        options = normalize_options(options)
+        include = list(include or [])
+        snapshot = project_snapshot(path, exts, include=include or None, respect_gitignore=respect_gitignore)
+        key = run_key(path, language)
+        existing = self._existing_reusable(path, language, options, snapshot, include, respect_gitignore)
+        if existing:
+            data = self.load_runs()
+            data["current"] = key
+            self.save_runs(data)
+            return {"status": "reused", "run_id": key, "analyzed": path, "language": language,
+                    "files": existing.get("files", 0), "taint_flows": existing.get("taint_flows", 0)}
+        slot = self.dir / "runs" / key
+        slot.mkdir(parents=True, exist_ok=True)
+        generation = Path(tempfile.mkdtemp(prefix="analysis-", dir=str(slot)))
+        results = str(generation / "lian_workspace")
+        log = str(generation / "engine.log")
+        done = str(generation / "done.json")
+        job_file = generation / "job.json"
+        scan = {"include": include, "respect_gitignore": respect_gitignore}
+        cmd = [sys.executable, str(Path(__file__).resolve().parent / "job_runner.py"),
+               "--done", done, "--log", log, "--",
+               *self._engine_command(path, language, results, options, scan)]
+        job = {"path": path, "language": language, "key": key, "results": results,
+               "snapshot": snapshot, "options": options, "scan": scan,
+               "started": time.strftime("%Y-%m-%d %H:%M:%S"), "log": log, "done": done,
+               "job_file": str(job_file), "timeout": timeout}
+        job_file.write_text(json.dumps(job, indent=2), encoding="utf-8")
+        with open(generation / "runner.log", "ab") as runner_log:
+            popen_kwargs = {"cwd": str(Path(engine_main_path()).parent.parent),
+                            "stdout": runner_log, "stderr": subprocess.STDOUT}
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            else:
+                popen_kwargs["start_new_session"] = True
+            process = subprocess.Popen(cmd, **popen_kwargs)
+        job["pid"] = process.pid
+        job_file.write_text(json.dumps(job, indent=2), encoding="utf-8")
+        return {"status": "running", "run_id": key, "analyzed": path, "language": language,
+                "pid": process.pid, "log": log, "job_file": str(job_file),
+                "note": "Use `lian status --project <path> --wait` to collect the result."}
+
+    def _finalize_job(self, job: dict) -> dict:
+        done = job.get("_done") or {}
+        log_path = Path(job.get("log", ""))
+        log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+        results = job["results"]
+        generation = Path(job["_generation"])
+        if job.get("_state") == "lost":
+            shutil.rmtree(generation, ignore_errors=True)
+            raise LianError("The background analysis exited without producing a result.",
+                            code=EXIT_ANALYSIS, fix=f"Inspect {log_path} or rerun `lian analyze {job['path']}`.")
+        if done.get("returncode", 1) != 0 or done.get("error"):
+            shutil.rmtree(generation, ignore_errors=True)
+            message = self._engine_error(log, 1, job["language"], job["path"], int(job.get("timeout", DEFAULT_TIMEOUT)))
+            if done.get("error"):
+                message = f"Background analysis failed: {done['error']}\n{message}"
+            raise LianError(message, code=EXIT_ANALYSIS, fix="Check `lian doctor` or rerun with a smaller folder.")
+        if not os.path.isdir(os.path.join(results, "frontend")):
+            shutil.rmtree(generation, ignore_errors=True)
+            raise LianError("Lian did not produce a frontend workspace.", code=EXIT_ANALYSIS)
+        try:
+            result = self._publish(job, log, 0, generation, seconds=done.get("seconds"))
+        except LianError:
+            shutil.rmtree(generation, ignore_errors=True)
+            raise
+        for name in ("job.json", "done.json"):
+            try:
+                (generation / name).unlink()
+            except OSError:
+                pass
+        return result
+
+    # -- status / runs / workspace ------------------------------------------------
+    def status(self, project: str, language: str | None = None, wait: bool = False,
+               timeout: int = DEFAULT_TIMEOUT) -> dict:
+        full = os.path.abspath(os.path.expanduser(project))
+        job = self._find_job(full, language)
+        if job:
+            if job.get("_state") == "done":
+                self._finalize_job(job)
+                job = None
+            elif job.get("_state") == "lost":
+                self._finalize_job(job)
+            elif not wait:
+                return {"project": full, "status": "running", "run_id": job["key"],
+                        "language": job["language"], "pid": job.get("pid"), "log": job.get("log")}
+            if job:
+                deadline = time.time() + timeout
+                while job and job.get("_state") == "running":
+                    if time.time() > deadline:
+                        raise LianError(f"Timed out after {timeout} seconds waiting for the analysis to finish.",
+                                        code=EXIT_ANALYSIS,
+                                        fix=f"Check `lian status --project {project}` again, or inspect {job.get('log')}.")
+                    time.sleep(1)
+                    job = self._find_job(full, language)
+                if job and job.get("_state") == "done":
+                    self._finalize_job(job)
+                elif job and job.get("_state") == "lost":
+                    self._finalize_job(job)
+        data = self.load_runs()
+        runs = [(key, run) for key, run in data["runs"].items()
+                if os.path.abspath(run.get("path", "")) == full
+                and (not language or run.get("language") == language)]
+        if not runs:
+            return {"project": full, "status": "not_analyzed", "run_id": None,
+                    "source_snapshot_valid": False, "last_success": None}
+        if data.get("current") in dict(runs):
+            key, run = data["current"], dict(runs)[data["current"]]
+        else:
+            runs.sort(key=lambda item: item[1].get("finished", ""), reverse=True)
+            key, run = runs[0]
+        scan = run.get("scan") or {}
+        exts = extensions_for(run.get("language", "python")) or [".py"]
+        try:
+            current_snapshot = project_snapshot(run["path"], exts, include=scan.get("include") or None,
+                                                respect_gitignore=scan.get("respect_gitignore", True))
+        except OSError:
+            current_snapshot = None
+        snapshot_valid = current_snapshot == run.get("snapshot") and current_snapshot is not None
+        if not snapshot_valid:
+            state = "stale"
+        elif not os.path.isdir(os.path.join(run.get("results", ""), "frontend")):
+            state = "incompatible"
+        else:
+            state = "valid"
+        return {
+            "project": full, "status": state, "run_id": key, "language": run.get("language"),
+            "source_snapshot_valid": snapshot_valid,
+            "options": normalize_options(run.get("options")),
+            "engine_version": run.get("engine_version"),
+            "results": run.get("results"),
+            "last_success": {k: run.get(k) for k in ("finished", "files", "taint_flows", "seconds")},
+        }
+
+    def current_run_payload(self) -> dict:
+        data = self.load_runs()
+        run = self.current_run_info()
+        saved = [{"run_id": k, "path": r["path"], "language": r["language"],
+                  "finished": r.get("finished"), "files": r.get("files"),
+                  "taint_flows": r.get("taint_flows"), "current": k == data["current"]}
+                 for k, r in sorted(data["runs"].items(),
+                                    key=lambda kv: kv[1].get("finished", ""), reverse=True)]
+        current = None
+        if run:
+            current = {"run_id": run.get("key"), "path": run.get("path"), "language": run.get("language")}
+            current.update({k: run[k] for k in ("finished", "files", "taint_flows") if k in run})
+        return {"current": current, "saved_runs": saved,
+                "note": None if current else "nothing is loaded. Run `lian analyze <path>` first."}
+
+    def use_run(self, target: str, language: str = "python") -> dict:
+        data = self.load_runs()
+        runs = data["runs"]
+        if target in runs:
+            matches = [target]
+        else:
+            prefix = [key for key in runs if key.startswith(target)]
+            if len(prefix) == 1 and len(target) >= 8:
+                matches = prefix
+            else:
+                full = os.path.abspath(os.path.expanduser(target))
+                matches = [k for k, r in runs.items() if r.get("language") == language
+                           and (r.get("path") == full
+                                or os.path.basename(r.get("path", "").rstrip(os.sep)) == target.rstrip(os.sep))]
+        if not matches:
+            known = ", ".join(r.get("path", "") for r in runs.values()) or "none"
+            raise LianError(f"no saved {language} run for {target}. saved runs: {known}. Run `lian analyze` to create one.",
+                            code=EXIT_STATE)
+        if len(matches) > 1:
+            raise LianError(f"{target} matches several saved runs; use the full path: "
+                            + ", ".join(runs[k].get("path", "") for k in matches), code=EXIT_STATE)
+        data["current"] = matches[0]
+        self.save_runs(data)
+        self.clear_loader_cache()
+        run = runs[matches[0]]
+        return {"now_reading": run["path"], "run_id": matches[0], "language": run["language"],
+                "finished": run["finished"], "taint_flows": run["taint_flows"]}
+
+    def workspace_payload(self) -> dict:
+        payload = self.current_run_payload()
+        return {"workspace_dir": str(self.dir), **payload}
+
+    def clean(self, keep: int | None = None, dry_run: bool = False) -> dict:
+        data = self.load_runs()
+        runs = data["runs"]
+        published = {key: run.get("results", "") for key, run in runs.items()}
+        remove_generations = []
+        for slot in sorted((self.dir / "runs").glob("*")) if (self.dir / "runs").is_dir() else []:
+            if not slot.is_dir():
+                continue
+            keep_results = {published[k] for k in published if Path(published[k]).parent.parent == slot}
+            for generation in sorted(slot.glob("analysis-*")):
+                if generation.is_dir() and not any(Path(r).parent == generation for r in keep_results):
+                    remove_generations.append(generation)
+        remove_runs = []
+        if keep is not None and keep >= 0 and len(runs) > keep:
+            ordered = sorted(runs.items(), key=lambda item: item[1].get("finished", ""), reverse=True)
+            for key, run in ordered[keep:]:
+                if key == data.get("current") and keep > 0:
+                    continue
+                remove_runs.append((key, run))
+        removed = []
+        if not dry_run:
+            for generation in remove_generations:
+                shutil.rmtree(generation, ignore_errors=True)
+                removed.append(str(generation))
+            for key, run in remove_runs:
+                runs.pop(key, None)
+                if data.get("current") == key:
+                    data["current"] = None
+                slot = self.dir / "runs" / key
+                shutil.rmtree(slot, ignore_errors=True)
+                removed.append(str(slot))
+            self.save_runs(data)
+            self.clear_loader_cache()
+        return {"workspace_dir": str(self.dir), "dry_run": dry_run,
+                "orphaned_generations": [str(g) for g in remove_generations],
+                "removed_runs": [key for key, _ in remove_runs], "removed": removed}

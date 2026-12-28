@@ -44,18 +44,31 @@ SEMANTIC_P2_DIR                                              = "semantic_p2"
 SEMANTIC_P3_DIR                                              = "semantic_p3"
 TAINT_OUTPUT_DIR                                             = "taint"
 
-ROOT_DIR                                                     = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
+# Runtime resources live inside the `lian` package so an installed wheel works on its own:
+#   <package>/lib/<platform>/*.so      tree-sitter parser binaries
+#   <package>/default_settings/*.yaml  default analysis rules
+# LIAN_HOME can override either directory (for example with an external parser bundle).
+PACKAGE_DIR                                                  = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+ROOT_DIR                                                     = os.path.dirname(PACKAGE_DIR)
 
-LANG_SO_DIR                                                  = os.path.join(ROOT_DIR, "lib")
+def _resource_dir(name: str) -> str:
+    override = os.environ.get("LIAN_HOME", "").strip()
+    if override:
+        candidate = os.path.join(os.path.abspath(os.path.expanduser(override)), name)
+        if os.path.isdir(candidate):
+            return candidate
+    return os.path.join(PACKAGE_DIR, name)
 
-SRC_LIAN_DIR                                                 = os.path.join(ROOT_DIR, "src/lian")
+LANG_SO_DIR                                                  = _resource_dir("lib")
+
+SRC_LIAN_DIR                                                 = PACKAGE_DIR
 EXTERNS_MOCK_CODE_DIR                                        = os.path.join(SRC_LIAN_DIR, "externs/mock")
 EXTERN_RULES_DIR                                             = os.path.join(SRC_LIAN_DIR, "externs/rules")
 EXTERN_MODEL_CODE_DIR                                        = os.path.join(SRC_LIAN_DIR, "externs/modeling")
 MOCK_METHOD_NAME_SEPARATOR                                   = "_1_"
 
-DEFAULT_SETTINGS                                             = os.path.join(ROOT_DIR, "default_settings")
-DEFAULT_SETTINGS_PATH                                        = os.path.join(ROOT_DIR, DEFAULT_SETTINGS)
+DEFAULT_SETTINGS                                             = _resource_dir("default_settings")
+DEFAULT_SETTINGS_PATH                                        = DEFAULT_SETTINGS
 
 BUNDLE_CACHE_CAPACITY                                        = 256
 P1_BUNDLE_CACHE_CAPACITY                                     = 32

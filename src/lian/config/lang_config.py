@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import os
 from lian.config.config import LANG_SO_DIR
+from lian.platform_rules import parser_filename, platform_key
 from lian.lang import (
     abc_parser,
     c_parser,
@@ -45,41 +46,12 @@ LANG_TABLE = [
 ]
 
 def get_platform_key() -> str:
-    system = platform.system().lower()
-    machine = platform.machine().lower()
-
-    # ---------- Linux ----------
-    if system == "linux":
-        if machine in ("x86_64", "amd64"):
-            return "linux_x86_64"
-        if machine in ("i386", "i686"):
-            return "linux_x86_32"
-        # if machine in ("aarch64", "arm64"):
-        #     return "linux_arm64"
-        # if machine in ("armv7l", "armv6l"):
-        #     return "linux_arm32"
-
-    # ---------- Windows ----------
-    if system == "windows":
-        if machine in ("x86_64", "amd64"):
-            return "windows_x86_64"
-        if machine in ("x86", "i386", "i686"):
-            return "windows_x86_32"
-
-    # ---------- macOS ----------
-    if system == "darwin":
-        if machine == "x86_64":
-            return "darwin_x86_64"
-        if machine == "arm64":
-            return "darwin_arm64"
-
-    # ---------- Fallback ----------
-    return "generic"
+    return platform_key()
 
 # 为每种语言设置正确的so文件路径
 for lang in LANG_TABLE:
     # 使用当前系统检测到的目录，如果不存在则回退到默认目录
-    lang.so_path = os.path.join(LANG_SO_DIR, get_platform_key(), f"{lang.name}.so")
+    lang.so_path = os.path.join(LANG_SO_DIR, get_platform_key(), parser_filename(lang.name))
     # 如果so文件不存在，就报错
     # if not os.path.exists(lang.so_path):
     #     util.error_and_quit(f"Failed to initialize the AST parser find so file \"{lang.so_path}\"")

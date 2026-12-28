@@ -401,7 +401,7 @@ class TestTaintUnreadableSFG(unittest.TestCase):
     def _make_analysis(self, loader):
         lian = SimpleNamespace(loader=loader)
         options = SimpleNamespace(
-            default_settings=str(Path(__file__).resolve().parents[2] / "default_settings"),
+            default_settings=str(Path(__file__).resolve().parents[2] / "src" / "lian" / "default_settings"),
             quiet=False,
         )
         return TaintAnalysis(lian, options)

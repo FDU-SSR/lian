@@ -194,7 +194,7 @@ def cut_string(input_string, last_element, max_length=1000):
     return input_string[:max_length]
 
 def count_lines_of_code(code_file, ignore_comments_spaceline=False):
-    with open(code_file, 'r') as file:
+    with open(code_file, 'r', encoding='utf-8', errors='replace') as file:
         lines = file.readlines()
 
     if not ignore_comments_spaceline:
@@ -676,14 +676,14 @@ class FakeSpace:
         return self.space
 
 def replace_weight_to_label_in_dot(file_name):
-    with open(file_name, 'r') as file:
+    with open(file_name, 'r', encoding='utf-8', errors='replace') as file:
         lines = file.readlines()
 
     for i, line in enumerate(lines):
         if ', weight=' in line:
             lines[i] = line.replace(', weight=', ', label=')
 
-    with open(file_name, 'w') as file:
+    with open(file_name, 'w', encoding='utf-8') as file:
         file.writelines(lines)
 
 def access_path_formatter(access_path, skip_temp_call=False):

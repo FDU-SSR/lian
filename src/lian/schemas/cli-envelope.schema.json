@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lian.local/schemas/cli-envelope.schema.json",
+  "title": "Lian CLI JSON envelope",
+  "description": "Common fields of every --json output. Additional command-specific fields are allowed; within schema_version 1 fields are only added, never removed or renamed.",
+  "type": "object",
+  "required": ["schema_version", "command", "status", "version"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command": {"type": "string", "examples": ["doctor", "capabilities", "analyze", "status", "query methods", "query trace-value", "runs list", "workspace clean"]},
+    "status": {"type": "string", "description": "ok, reused, analyzed, running, valid, stale, not_analyzed, incompatible, ambiguous_languages, no_source_files, dry_run, or error"},
+    "version": {"type": "string"},
+    "run_id": {"type": "string"},
+    "project": {"type": "string"},
+    "language": {"type": "string"},
+    "error": {"type": "string"},
+    "message": {"type": "string"},
+    "fix": {"type": "string"},
+    "exit_code": {"type": "integer"}
+  }
+}

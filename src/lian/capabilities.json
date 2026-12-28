@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "package": "lian-analyzer",
+  "platforms": {
+    "linux_x86_64": {
+      "parse": {
+        "python": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "java": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "javascript": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "typescript": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "c": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "cpp": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "csharp": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "go": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "php": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "ruby": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "rust": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "smali": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "llvm": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "abc": {
+          "verified": false,
+          "version": "0.1.0"
+        }
+      },
+      "query": {
+        "python": {
+          "call_graph": {
+            "verified": true,
+            "version": "0.1.0"
+          },
+          "value_trace": {
+            "verified": true,
+            "version": "0.1.0"
+          },
+          "flows_from": {
+            "verified": true,
+            "version": "0.1.0"
+          },
+          "flows_to": {
+            "verified": true,
+            "version": "0.1.0"
+          },
+          "taint_flows": {
+            "verified": true,
+            "version": "0.1.0"
+          }
+        }
+      }
+    },
+    "darwin_arm64": {
+      "parse": {},
+      "query": {}
+    },
+    "darwin_x86_64": {
+      "parse": {},
+      "query": {}
+    },
+    "linux_arm32": {
+      "parse": {},
+      "query": {}
+    },
+    "linux_arm64": {
+      "parse": {},
+      "query": {}
+    },
+    "linux_x86_32": {
+      "parse": {},
+      "query": {}
+    },
+    "windows_x86_32": {
+      "parse": {},
+      "query": {}
+    },
+    "windows_x86_64": {
+      "parse": {
+        "python": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "java": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "javascript": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "typescript": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "c": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "cpp": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "csharp": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "go": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "php": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "ruby": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "rust": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "smali": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "llvm": {
+          "verified": true,
+          "version": "0.1.0"
+        },
+        "abc": {
+          "verified": false,
+          "version": "0.1.0"
+        }
+      },
+      "query": {
+        "python": {
+          "call_graph": {
+            "verified": true,
+            "version": "0.1.0"
+          },
+          "value_trace": {
+            "verified": true,
+            "version": "0.1.0"
+          },
+          "flows_from": {
+            "verified": true,
+            "version": "0.1.0"
+          },
+          "flows_to": {
+            "verified": true,
+            "version": "0.1.0"
+          },
+          "taint_flows": {
+            "verified": true,
+            "version": "0.1.0"
+          }
+        }
+      }
+    }
+  },
+  "notes": [
+    "parse[lang] lists languages whose parser binary loaded and parsed a minimal sample.",
+    "query[lang][query] lists semantic queries verified by a real sample on this version.",
+    "A parse entry with verified=false and available=true (lian capabilities) means the parser binary ships but has no verified smoke sample.",
+    "Entries marked verified=false are not claimed as supported."
+  ]
+}

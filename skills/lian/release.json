@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "package": "lian-analyzer",
+  "version": "0.1.0",
+  "requires_lian": ">=0.1.0",
+  "status": "candidate",
+  "platforms": {
+    "linux_x86_64": {
+      "wheel": "lian_analyzer-0.1.0-py3-none-linux_x86_64.whl",
+      "source": "build-from-checkout"
+    },
+    "windows_x86_64": {
+      "wheel": "lian_analyzer-0.1.0-py3-none-win_amd64.whl",
+      "source": "build-from-checkout"
+    }
+  },
+  "notes": [
+    "Compute the checksum of the locally built candidate wheel. Release artifact URLs and checksums are recorded at publication."
+  ]
+}

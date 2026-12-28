@@ -755,7 +755,8 @@ class TaintAnalysis:
         self.options = options
         self.default_settings = options.default_settings
         self.taint_manager: TaintEnv = None
-        self.rule_manager = RuleManager(options.default_settings)
+        self.rule_manager = RuleManager(options.default_settings,
+                                        getattr(options, "additional_settings", ""))
         self.current_entry_point = -1
         self.sfg = None
         self.rule_applier = TaintRuleApplier(self)

@@ -73,7 +73,7 @@ class EntryPointGenerator:
             return
 
         data = None
-        with open(file_path, "r") as f:
+        with open(file_path, "r", encoding="utf-8") as f:
             data = util.yaml_safe_load(f)
             if data is None:
                 util.error("Failed to load entry point file: " + file_path)

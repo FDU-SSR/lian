@@ -20,8 +20,6 @@ echo "复制文件到目标目录..."
 
 # 复制目录和文件，并检查是否存在
 copy_items=(
-    "default_settings"
-    "lib"
     "scripts"
     "src"
     "CREDITS.txt"

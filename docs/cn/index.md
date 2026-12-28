@@ -168,7 +168,7 @@ src/lian/
 
 ### 6-3 配置选项
 
-通过 `default_settings/` 目录下的配置文件可以自定义：
+通过 `src/lian/default_settings/` 目录下的配置文件可以自定义：
 
 - `entry.yaml`：入口点规则配置
 - `source.yaml`：污点源规则配置

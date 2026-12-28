@@ -169,7 +169,7 @@ class ExternSystem:
     def parse_configuration_rule(self, configuration_file):
         results = []
         data = None
-        with open(configuration_file, 'r') as file:
+        with open(configuration_file, 'r', encoding='utf-8') as file:
             data = util.yaml_safe_load(file)
 
         if self.validate_configuration_data(data) is False:

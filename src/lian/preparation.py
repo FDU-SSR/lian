@@ -9,6 +9,7 @@ import subprocess
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from lian.util import util
+from lian.util.path_filter import is_gitignored, is_included, load_gitignore
 from lian.config import constants, config, lang_config
 import lian.util.data_model as dm
 
@@ -124,8 +125,8 @@ class WorkspaceBuilder:
         new_file_path = f"{file_path_name}_processed{extension}"
 
         # Create a new file to store the modified content
-        with open(new_file_path, 'w') as new_file:
-            with open(file_path, 'r') as f:
+        with open(new_file_path, 'w', encoding='utf-8') as new_file:
+            with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
                 for line in f:
                     # skip the #include <
                     if re.match(r'^\s*#include\s*<', line):
@@ -204,6 +205,10 @@ class WorkspaceBuilder:
             dst_abs = os.path.abspath(dst_path)
             workspace_real = os.path.realpath(self.options.workspace)
             skip_dirs = {".git", ".hg", ".svn", "__pycache__"}
+            exclude_dirs = set(getattr(self.options, "exclude_dirs", []) or [])
+            include_paths = list(getattr(self.options, "include_paths", []) or [])
+            respect_gitignore = bool(getattr(self.options, "respect_gitignore", False))
+            gitignore_patterns = load_gitignore(src_real) if respect_gitignore else []
 
             def _scan_dir(pair):
                 cur_src, cur_dst = pair
@@ -213,12 +218,27 @@ class WorkspaceBuilder:
                     with os.scandir(cur_src) as it:
                         for entry in it:
                             name = entry.name
+                            rel = os.path.relpath(entry.path, src_real).replace(os.sep, "/")
                             if entry.is_dir(follow_symlinks=False):
-                                if name not in skip_dirs and os.path.realpath(entry.path) != workspace_real:
+                                if os.path.realpath(entry.path) == workspace_real:
+                                    continue
+                                if is_included(rel, include_paths):
                                     subdirs.append((name, entry.path, os.path.join(cur_dst, name)))
+                                    continue
+                                if name in skip_dirs or name in exclude_dirs:
+                                    continue
+                                if gitignore_patterns and is_gitignored(rel, gitignore_patterns):
+                                    continue
+                                subdirs.append((name, entry.path, os.path.join(cur_dst, name)))
                             elif entry.is_file(follow_symlinks=False):
-                                if os.path.splitext(name)[1].lower() in lang_exts:
-                                    matched.append((name, entry.path, os.path.join(cur_dst, name)))
+                                if os.path.splitext(name)[1].lower() not in lang_exts:
+                                    continue
+                                if not is_included(rel, include_paths):
+                                    if gitignore_patterns and is_gitignored(rel, gitignore_patterns):
+                                        continue
+                                    if any(part in exclude_dirs for part in rel.split("/")[:-1]):
+                                        continue
+                                matched.append((name, entry.path, os.path.join(cur_dst, name)))
                 except OSError:
                     return cur_dst, [], []
                 subdirs.sort(key=lambda item: item[0])

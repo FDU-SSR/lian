@@ -43,6 +43,7 @@ copyright: <p/>2025 to present, independently developed and maintained by <a hre
 
 nav:
   - Overview: index.md
+  - Use with AI Agents: agents.md
   - Program Analysis Lectures:
       - Fundamentals of Program Analysis: 02.background/2-1.basics.md
       - Dataflow Analysis: 02.background/2-2.dataflow.md

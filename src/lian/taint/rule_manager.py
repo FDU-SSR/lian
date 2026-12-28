@@ -99,7 +99,7 @@ class SourceCodeRule:
 
 
 class RuleManager:
-    def __init__(self, default_settings = None):
+    def __init__(self, default_settings = None, additional_settings = ""):
         self.all_sources = []
         self.all_sinks = []
         self.all_propagations = []
@@ -111,16 +111,19 @@ class RuleManager:
         self.taint_source_from_code = config.TAINT_SOURCE_FROM_CODE
         self.taint_sink_from_code = config.TAINT_SINK_FROM_CODE
         self.default_settings = default_settings
+        self.additional_settings = additional_settings or ""
         if default_settings:
             self.taint_source = os.path.join(default_settings, "source.yaml")
             self.taint_sink = os.path.join(default_settings, "sink.yaml")
             self.taint_prop = os.path.join(default_settings, "propagation.yaml")
 
         self.init()
+        if self.additional_settings and os.path.isdir(self.additional_settings):
+            self._load_additional_settings()
 
     def init(self):
         if self.default_settings:
-            with open(self.taint_source, 'r') as file:
+            with open(self.taint_source, 'r', encoding='utf-8') as file:
                 data = util.yaml_safe_load(file)
                 rule_kind = "source"
                 for rule_group in (data or []):
@@ -148,7 +151,7 @@ class RuleManager:
                         )
                         self.all_sources.append(new_rule)
 
-            with open(self.taint_sink, 'r') as file:
+            with open(self.taint_sink, 'r', encoding='utf-8') as file:
                 data = util.yaml_safe_load(file)
                 rule_kind = "sink"
                 for rule_group in (data or []):
@@ -176,7 +179,7 @@ class RuleManager:
                         )
                         self.all_sinks.append(new_rule)
 
-            with open(self.taint_prop, 'r') as file:
+            with open(self.taint_prop, 'r', encoding='utf-8') as file:
                 data = util.yaml_safe_load(file)
                 rule_kind = "prop"
                 for rule_group in (data or []):
@@ -202,7 +205,7 @@ class RuleManager:
                         )
                         self.all_propagations.append(new_rule)
 
-        with open(self.taint_source_from_code, 'r') as file:
+        with open(self.taint_source_from_code, 'r', encoding='utf-8') as file:
             data = util.yaml_safe_load(file)
             rule_kind = "source"
             for rule_group in (data or []):
@@ -218,7 +221,7 @@ class RuleManager:
                     )
                     self.all_sources_from_code.append(new_rule)
 
-        with open(self.taint_sink_from_code, 'r') as file:
+        with open(self.taint_sink_from_code, 'r', encoding='utf-8') as file:
             data = util.yaml_safe_load(file)
             rule_kind = "sink"
             for rule_group in (data or []):
@@ -233,6 +236,63 @@ class RuleManager:
                         symbol_name=rule.get("symbol_name", None),
                     )
                     self.all_sinks_from_code.append(new_rule)
+
+    def _load_additional_settings(self):
+        """Merge extra source/sink/propagation rules from --additional-settings."""
+        directory = self.additional_settings
+        specs = (
+            ("source.yaml", "source", self.all_sources),
+            ("sink.yaml", "sink", self.all_sinks),
+            ("propagation.yaml", "prop", self.all_propagations),
+        )
+        for filename, kind, target in specs:
+            path = os.path.join(directory, filename)
+            if not os.path.isfile(path):
+                continue
+            with open(path, "r", encoding="utf-8") as file:
+                data = util.yaml_safe_load(file) or []
+            for rule_group in data:
+                lang = rule_group.get("lang", config.ANY_LANG)
+                for rule in rule_group.get("rules") or []:
+                    target.append(Rule(
+                        kind=kind,
+                        lang=lang,
+                        name=rule.get("name", None),
+                        operation=rule.get("operation", None),
+                        receiver=rule.get("receiver", None),
+                        field=rule.get("field", []),
+                        target=rule.get("target", None),
+                        args=rule.get("args", None),
+                        tag=rule.get("tag", None),
+                        src=rule.get("src", None),
+                        dst=rule.get("dst", None),
+                        attr=rule.get("attr", None),
+                        unit_path=rule.get("unit_path", None),
+                        unit_name=rule.get("unit_name", None),
+                        line_num=rule.get("line_num", None),
+                        key=rule.get("key", None),
+                        unset=rule.get("unset", None),
+                        vuln_type=rule.get("vuln_type", None),
+                    ))
+        for filename, kind, target in (
+            ("source_from_code.yaml", "source", self.all_sources_from_code),
+            ("sink_from_code.yaml", "sink", self.all_sinks_from_code),
+        ):
+            path = os.path.join(directory, filename)
+            if not os.path.isfile(path):
+                continue
+            with open(path, "r", encoding="utf-8") as file:
+                data = util.yaml_safe_load(file) or []
+            for rule_group in data:
+                lang = rule_group.get("lang", config.ANY_LANG)
+                for rule in rule_group.get("rules") or []:
+                    target.append(SourceCodeRule(
+                        kind=kind,
+                        lang=lang,
+                        unit_path=rule.get("unit_path", None),
+                        line_num=rule.get("line_num", None),
+                        symbol_name=rule.get("symbol_name", None),
+                    ))
 
     def add_rule(self, rule_type, rule):
         pass

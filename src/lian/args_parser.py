@@ -48,6 +48,12 @@ class ArgsParser:
             parser.add_argument("--enable-context-budget", action="store_true", help="Enable P3 context budget (per-method/per-entry context limits, default off)")
 
             parser.add_argument("--nomock", action="store_true", help="Disable the external processing module")
+            parser.add_argument("--exclude-dir", dest="exclude_dirs", action="append", default=[],
+                                help="Directory name to skip while collecting source files")
+            parser.add_argument("--include-path", dest="include_paths", action="append", default=[],
+                                help="Path or pattern to include even when it would be excluded")
+            parser.add_argument("--respect-gitignore", action="store_true",
+                                help="Skip files matched by the project's .gitignore")
 
         return self
 
@@ -84,6 +90,9 @@ class ArgsParser:
             basic_semantics = False,
             enable_context_budget = False,
             strict_parse_mode = False,
+            exclude_dirs = [],
+            include_paths = [],
+            respect_gitignore = False,
         )
 
     def print_help(self):

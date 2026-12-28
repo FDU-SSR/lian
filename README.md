@@ -1,128 +1,64 @@
-# The Lian Program Analysis Framework
+# 莲花 Lian Skill
 
-**Lian** is a next-generation, high-precision program analysis framework designed for multi-language environments. It aims to deliver unified and powerful program analysis capabilities across diverse programming languages, including pointer analysis, dataflow analysis, and taint analysis.
+[Lian Skill](skills/lian/SKILL.md) 让你用自然语言分析 Python 代码。Agent 调用莲花检查数据流和调用关系，并在回答中引用源码文件和行号。
 
-## News
+## 用途
 
-* 2026/07 The work behind Lian has been accepted by ISSTA 2026 "Fine-Grained Privacy Leakage Detection in OpenHarmony Apps".
+- 追踪用户输入经过哪些函数，最终到达哪里。
+- 判断一个变量在哪里被覆盖，以及后续调用使用的是哪个值。
+- 查询谁调用了某个函数，了解改动可能影响哪些调用方。
 
-## Background
+## 安装指南
 
-Program analysis is a foundational technology in system security. The prior program analysis tools designed for mainstream statically typed languages (such as C/C++ and Java) are already highly mature and robust. However, in today's diverse programming language ecosystem, high-precision program analysis capabilities remain severely lacking, significantly hindering the analysis and enhancement of software security and reliability.
+以下步骤以 WSL 2 Ubuntu x86_64 上的 Claude Code 为例。准备 WSL 原生的 Claude Code、Python 3.10+、`venv`、`npx`，以及能下载依赖的网络。在本分支的仓库根目录执行安装命令。
 
-In past, many programming languages have become extremely popular:
+### 1. 安装 Skill
 
-- **Python** dominates artificial intelligence and data engineering;
-- **TypeScript** became the #1 most-used language on GitHub in 2025. jointly with **JavaScript**, they power web and cross-platform application development;
-- **Go** and **Rust** play critical roles in cloud services and systems programming.
-
-Yet, traditional analysis tools still struggle to support these languages effectively:
-
-- **Tight language binding**: Analysis logic is deeply coupled with the syntax and type systems of specific languages (e.g., C/C++, Java). Supporting a new language often requires rebuilding the entire system from scratch.
-- **Failure under dynamic behavior**: Analysis algorithms heavily rely on stable object layouts and explicit type declarations. When analyzing untyped code or programs with dynamically evolving object structures, they either produce overly coarse approximations or suffer from state explosion.
-
-## Unified Program Analysis
-
-Despite vast syntactic differences across languages, program behaviors at the execution level can all be reduced to a common set of semantic operations, enabling unified analysis.
-
-- **Generic Intermediate Representation (GIR)**: A concise and universal IR that supports both statically and dynamically typed languages. Translating any source language into GIR requires only ~1,600 lines of code.
-  
-- **Unified Analysis Engine**: High-precision pointer analysis, dataflow analysis, and taint analysis are implemented atop GIR. 
-
-- **Support Inconsistency**: The framework provides an extensible plugin architecture to support custom analyses and be compatible with the features in various languages.
-
-## Key Features
-
-* **Source-code input**: Analyzing source code directly. No compiler is required.  
-* **Multi-language support**: Supporting 11 high-level languages (`Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Ruby`) as well as intermediate/bytecode formats (`OpenHarmony ArkTS / ABC bytecode, LLVM IR, Rust MIR, Smali`).  
-* **Pointer-level precision**: Implementing flow-sensitive and context-sensitive pointer analysis.  
-* **Multi-core parallel scalability**: Supporting Linux multiprocessing parallelization (`-c <cores>`) across frontend parsing and P1/P2/P3 semantic phases with low-memory copy-on-write sharing, validated on million-LOC open-source repositories.  
-* **Dynamic semantics modeling**: Accurately handling prototype chains, higher-order functions, and dynamic property resolution.  
-* **Security-oriented**: Providing a powerful taint analysis engine, enabling rapid development of vulnerability discovery tools.
-
-## Usage
-
-### System Requirements
-
-* Linux environment  
-* Python 3.10+
-
-### Download and Install
-
-Clone the repository:
-
-```shell
-$ git clone https://github.com/yang-guangliang/lian.git
-$ cd lian
+```bash
+npx -y skills@1.12.2 add "$PWD" --skill lian -g -a claude-code --copy -y
 ```
 
-Install dependencies:
+安装完成后，Claude Code 用户目录下应出现 `~/.claude/skills/lian/SKILL.md`。Skill 首次使用时会检查已有引擎，兼容则复用。
 
-```shell
-$ pip install -r requirements.txt
+### 2. 缺少引擎时准备候选 wheel
+
+如果已经拿到匹配 Linux x86_64 的候选 wheel，记录它的绝对路径和 SHA-256 即可。如果手头只有源码，从仓库根目录构建一份。
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install build
+.venv/bin/python scripts/build_wheels.py --platform linux_x86_64
+wheel="$(realpath dist/lian_analyzer-0.1.0-py3-none-linux_x86_64.whl)"
+printf '%s\n' "$wheel"
+sha256sum "$wheel"
 ```
 
-### Running Lian
+### 3. 打开 SQLite 样例并提问
 
-Lian supports both a graphical user interface and command-line mode:
-
-**1. Launching the visual analysis tool:**
-
-```shell
-$ ./scripts/lian-ui.sh
+```bash
+cd examples/request_db
+claude
 ```
 
-<kbd>![](docs/cn/img/lian-ui.png)</kbd>
+> 用 Lian 分析 `request_to_db.py`。普通请求和演示请求里的用户名怎样传到 SQLite 写入？请实际查询值流，指出覆盖发生的位置，并给出文件和行号。
 
-**2. Performing analysis via command line:**
+缺少兼容引擎时，Agent 会先征求同意。确认后，提供候选 wheel 的绝对路径和 SHA-256，Agent 将安装引擎并注册 `lian-skill` MCP。注册后如果当前会话需要刷新，在样例目录新开会话，继续提问。
 
-```shell
-$ ./scripts/lian.sh -l <language> <path_to_code>
+### 4. 核对结果
+
+可以用 `claude mcp get lian-skill` 查看连接。验收时，Claude Code 应实际调用 `run_lian` 和 `trace_value`，并给出以下证据。
+
+- 普通请求中，第 17 行读取的用户名传到了第 13 行的 SQLite 写入点。
+- 演示请求中，第 23 行读取的原值在第 25 行被 `"guest"` 覆盖，第 26 行的调用使用覆盖后的值。
+
+## 一键安装
+
+如果已拿到 WSL 一键安装包，可以跳过上面的第 1、2 步。安装包自带 Linux wheel，一次完成引擎安装、Skill 安装和 MCP 注册。
+
+```bash
+bash /实际路径/lian-skill-install.sh
 ```
 
-For ABC bytecode files, use:
+当终端显示 `[ok] mcp_registration` 和 `Lian installer: ok`，继续按第 3、4 步提问和验收。从仓库自行构建该安装包时，在第 2 步构建 wheel 之后执行 `python3 scripts/build-installer.py "$wheel"`，产物位于 `dist/lian-skill-install.sh`。
 
-```shell
-$ ./scripts/lian.sh -l abc <path_to_abc_bytecode.txt>
-```
-
-To enable Phase II interprocedural summary analysis and multi-core multiprocessing on Linux, use:
-
-```shell
-$ ./scripts/lian.sh -l rust --enable-p2 -c 4 -f <path_to_code>
-```
-
-- `-l <lang>`: Target language name(s), comma-separated (supports `python`, `java`, `javascript`, `typescript`, `go`, `rust`, `c`, `cpp`, `csharp`, `php`, `ruby`, `abc`, `llvm`, `smali`).
-- `--enable-p2`: Enables Phase II preliminary interprocedural summary analysis.
-- `-c <cores>`: Sets CPU worker count for parallel frontend parsing and P1/P2/P3 semantic analysis (Linux `fork`).
-
-**3. Bounding context-sensitive analysis with a context budget:**
-
-The P3 top-down analysis is context-sensitive: a method called from different call sites is analyzed in separate contexts, which can lead to context explosion on large code bases. To keep the analysis tractable, Lian provides an optional *context budget*:
-
-```shell
-$ ./scripts/lian.sh --enable-context-budget -l <language> <path_to_code>
-```
-
-When enabled, the P3 analysis bounds call-site expansion and per-entry runtime using the following limits (all defined in `src/lian/config/config.py`):
-
-| Parameter | Default | Meaning |
-|---|---|---|
-| `MAX_METHOD_CONTEXT` | `5` | Maximum number of contexts a single method may be expanded into |
-| `MAX_TOTAL_CONTEXT` | `12000` | Maximum total number of contexts expanded per entry point |
-| `MAX_ENTRY_SECONDS` | `300` | Per-entry wall-clock timeout limit in seconds (`<= 0` to disable) |
-
-Budget-blocked call sites are not expanded inline; instead, the analysis falls back to the callee's existing summary, trading a small amount of precision for bounded analysis time and memory usage.
-
-The context budget is **off by default**. Enable `--enable-context-budget` when analyzing large code bases becomes too slow or consumes too much memory, and tune the constants in `src/lian/config/config.py` to balance precision and performance.
-
-## Documentation and Support
-
-For more technical details, please refer to [Documentation](https://yian-lang.net/lian/en). Also, we provide [Lecture Notes on Program Analysis](https://yian-lang.net/lian/en/02.background/2-1.basics/) (covering fundamentals, dataflow analysis, pointer analysis, and taint analysis), as a reference.
-
-Feel free to submit feedback and suggestions via [Issues](https://github.com/yang-guangliang/lian/issues),[Discussions](https://github.com/yang-guangliang/lian/discussions), and [Pull Requests](https://github.com/yang-guangliang/lian/pulls)!
-
-## Project Status
-
-Lian is an active and research-driven project. Lian is independently developed by the [SSR (System Security and Reliability) research group](https://yian-lang.net/guangliang) at Fudan University. We are committed to building a generic, scalable, and high-precision program security analysis infrastructure.
-
+分开安装引擎和注册 Skill、Windows 原生安装以及排障命令见 [安装参考](skills/lian/references/installation.md)。

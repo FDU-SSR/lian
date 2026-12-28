@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-and-build:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-latest]
+        python-version: ["3.10", "3.12", "3.14"]
+        include:
+          - runner: ubuntu-24.04
+            platform: linux_x86_64
+          - runner: windows-latest
+            platform: windows_x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install runtime dependencies and the package
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[mcp]" build
+      - name: Compile check
+        shell: bash
+        run: python -m compileall -q src/lian
+      - name: Verify Skill and installer
+        if: matrix.platform == 'linux_x86_64'
+        shell: bash
+        run: |
+          python scripts/skill_lint.py
+          python tests/integration/test_runtime_detection.py
+          python tests/integration/test_install.py
+      - name: Build Windows parsers from pinned grammar sources
+        if: matrix.platform == 'windows_x86_64'
+        shell: bash
+        run: |
+          if ls src/lian/lib/windows_x86_64/*.dll >/dev/null 2>&1; then
+            echo "Clean checkout unexpectedly contains Windows DLLs" >&2
+            exit 1
+          fi
+          python -m pip install ziglang
+          python scripts/build_parsers.py --platform windows_x86_64 --record dist/parsers-windows.json
+          python - <<'PY'
+          from pathlib import Path
+          dlls = sorted(p.name for p in Path("src/lian/lib/windows_x86_64").glob("*.dll"))
+          print("built DLLs:", len(dlls), dlls)
+          assert "python.dll" in dlls and len(dlls) >= 13, dlls
+          PY
+      - name: Capability probe (parse + semantic queries for this platform)
+        shell: bash
+        run: python scripts/probe_capabilities.py --verify
+      - name: Build platform wheel
+        shell: bash
+        run: python scripts/build_wheels.py --platform ${{ matrix.platform }} --outdir dist
+      - name: Verify the wheel outside the source tree
+        shell: bash
+        run: |
+          wheel=$(ls dist/lian_analyzer-*-py3-none-*.whl | head -1)
+          python scripts/verify_wheel.py "$wheel"
+      - uses: actions/upload-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name: dist-${{ matrix.platform }}
+          path: dist/*.whl

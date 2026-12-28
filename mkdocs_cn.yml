@@ -43,6 +43,7 @@ copyright: <p/>2025至今，由<a href="https://yang-guangliang.github.io/" styl
 
 nav:
   - 概述: index.md
+  - 与 AI 智能体一起使用: agents.md
   - 程序分析讲义:
       - 程序分析基础 : 02.background/2-1.basics.md
       - 数据流分析 : 02.background/2-2.dataflow.md

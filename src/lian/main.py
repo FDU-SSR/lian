@@ -212,8 +212,25 @@ class Lian:
 
         return self
 
-def main():
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] in ("--version", "-V"):
+        from lian import __version__
+        print(f"lian {__version__}")
+        return 0
+    from lian.agent.cli import COMMANDS, main as agent_main
+    agent_requested = bool(argv) and (
+        argv[0] in COMMANDS
+        or (argv[0] in ("--workspace", "-w") and len(argv) > 2 and argv[2] in COMMANDS)
+    )
+    if not argv or argv[0] in ("-h", "--help"):
+        agent_main(["--help"])
+        return 0
+    if agent_requested:
+        return agent_main(argv)
     Lian().run()
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

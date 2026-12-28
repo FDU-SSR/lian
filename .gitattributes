@@ -1,0 +1,4 @@
+*.sh text eol=lf
+*.cmd text eol=crlf
+*.so binary
+*.dll binary
