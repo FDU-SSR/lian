@@ -197,8 +197,26 @@ class QueryService:
     def list_methods(self, file: str = "", name_contains: str = "", offset: int = 0, limit: int = 100) -> dict:
         loader = self.loader()
         with _quiet():
-            methods = [m for m in self.all_methods(loader)
-                       if self.file_matches(m["file"], file) and name_contains in m["name"]]
+            methods = []
+            for unit_id in loader.get_all_unit_ids():
+                mod = loader.convert_module_id_to_module_info(unit_id)
+                unit_file = mod.original_path if mod is not None else ""
+                if file and not self.file_matches(unit_file, file):
+                    continue
+                for method_id in loader.convert_unit_id_to_method_ids(unit_id):
+                    name = loader.convert_method_id_to_method_name(method_id)
+                    if name_contains and name_contains not in name:
+                        continue
+                    stmt = loader.get_stmt_gir(method_id)
+                    line = to_line(stmt.start_row) if stmt is not None else None
+                    if line is not None:
+                        methods.append({
+                            "method_id": int(method_id),
+                            "name": name,
+                            "file": unit_file,
+                            "line": line,
+                        })
+            methods.sort(key=lambda m: (m["file"], m["line"]))
         limit = max(1, min(limit, 500))
         page = methods[offset:offset + limit]
         more = offset + limit < len(methods)
@@ -251,17 +269,16 @@ class QueryService:
         loader = self.loader()
         with _quiet():
             method_id = self.resolve_method(loader, method_name, file)
-            sites = self.all_call_sites(loader)
+            sites = loader.get_call_sites_by_caller_in_p3(method_id)
             callees = []
             for caller_id, stmt_id, callee_id in sites:
-                if caller_id == method_id:
-                    call_file, line = self.call_line(loader, stmt_id)
-                    callees.append({
-                        "callee": loader.convert_method_id_to_method_name(callee_id),
-                        "file": self.short(call_file),
-                        "line": line,
-                        "callee_definition": self.where(loader, callee_id),
-                    })
+                call_file, line = self.call_line(loader, stmt_id)
+                callees.append({
+                    "callee": loader.convert_method_id_to_method_name(callee_id),
+                    "file": self.short(call_file),
+                    "line": line,
+                    "callee_definition": self.where(loader, callee_id),
+                })
             callees.sort(key=lambda item: (item["file"], item["line"] or 0, item["callee"]))
             result = {"function": method_name, "location": self.where(loader, method_id), "callees": callees}
             if not callees:
@@ -395,25 +412,22 @@ class QueryService:
             if not method_ids:
                 raise LianError(f"there is no function named {method_name}" + (f" in {file}" if file else "")
                                 + ". use list_methods or find_method to check the name.")
-            sites = self.all_call_sites(loader)
             for method_id in method_ids:
                 info = self.method_info(loader, method_id)
                 add_note(notes, info["file"], info["line"], f"{method_name} is defined here")
                 callers = []
-                for caller_id, stmt_id, callee_id in sites:
-                    if callee_id == method_id:
-                        call_file, line = self.call_line(loader, stmt_id)
-                        add_note(notes, call_file, line,
-                                 f"calls {method_name} (from {loader.convert_method_id_to_method_name(caller_id)})")
-                        callers.append(f"{loader.convert_method_id_to_method_name(caller_id)} (line {line})")
+                for caller_id, stmt_id, callee_id in loader.get_call_sites_by_callee_in_p3(method_id):
+                    call_file, line = self.call_line(loader, stmt_id)
+                    add_note(notes, call_file, line,
+                             f"calls {method_name} (from {loader.convert_method_id_to_method_name(caller_id)})")
+                    callers.append(f"{loader.convert_method_id_to_method_name(caller_id)} (line {line})")
                 callees = []
-                for caller_id, stmt_id, callee_id in sites:
-                    if caller_id == method_id:
-                        call_file, line = self.call_line(loader, stmt_id)
-                        callee = loader.convert_method_id_to_method_name(callee_id)
-                        add_note(notes, call_file, line,
-                                 f"{method_name} calls {callee} (defined at {self.where(loader, callee_id)})")
-                        callees.append(f"{callee} (line {line})")
+                for caller_id, stmt_id, callee_id in loader.get_call_sites_by_caller_in_p3(method_id):
+                    call_file, line = self.call_line(loader, stmt_id)
+                    callee = loader.convert_method_id_to_method_name(callee_id)
+                    add_note(notes, call_file, line,
+                             f"{method_name} calls {callee} (defined at {self.where(loader, callee_id)})")
+                    callees.append(f"{callee} (line {line})")
                 summary.append(f"{method_name} at {self.where(loader, method_id)}")
                 summary.append(f"    called by: {', '.join(sorted(callers)) or 'nothing (lian found no calls to it)'}")
                 summary.append(f"    calls:     {', '.join(sorted(callees)) or 'nothing'}")

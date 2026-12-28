@@ -55,6 +55,8 @@ class UnitLevelIncrementalChecker:
             # util.error_and_quit("backup not loaded")
             return None
         unit_hash = unit_info.hash
+        if not unit_hash:
+            return None
         bak_unit_entry = self.module_symbol_backup.query_index_column_value_first("hash", unit_hash)
         # util.debug(unit_hash)
         if bak_unit_entry is None:
@@ -88,10 +90,18 @@ class UnitLevelIncrementalChecker:
 
         method_id_to_method_name = {}
         method_id_to_parameter_ids = {}
+        method_id_to_stmt_ids = {}
         method_stmt_ids = scope_pack["method_stmt_ids"]
         for stmt_id in method_stmt_ids:
             method_id_to_method_name[stmt_id] = self.bak_loader.convert_method_id_to_method_name(stmt_id)
             method_id_to_parameter_ids[stmt_id] = self.bak_loader.convert_method_id_to_parameter_ids(stmt_id)
+            method_id_to_stmt_ids[stmt_id] = self.bak_loader.convert_method_id_to_stmt_ids(stmt_id)
+
+        stmt_id_to_scope_id_cache = {}
+        for sid in self.bak_loader.convert_unit_id_to_stmt_ids(previous_uid):
+            sc = self.bak_loader.convert_stmt_id_to_scope_id(sid)
+            if sc != -1:
+                stmt_id_to_scope_id_cache[sid] = sc
 
         class_id_to_class_name = {}
         class_id_to_class_method_ids = {}
@@ -104,6 +114,8 @@ class UnitLevelIncrementalChecker:
 
         scope_pack["method_id_to_method_name"] = method_id_to_method_name
         scope_pack["method_id_to_parameter_ids"] = method_id_to_parameter_ids
+        scope_pack["method_id_to_stmt_ids"] = method_id_to_stmt_ids
+        scope_pack["stmt_id_to_scope_id_cache"] = stmt_id_to_scope_id_cache
         scope_pack["class_id_to_class_name"] = class_id_to_class_name
         scope_pack["class_id_to_class_method_ids"] = class_id_to_class_method_ids
         scope_pack["class_id_to_class_field_ids"] = class_id_to_class_field_ids

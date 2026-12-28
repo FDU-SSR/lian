@@ -217,6 +217,9 @@ class Workspace:
         return self._loaded.get("root") or ""
 
     def clear_loader_cache(self):
+        old = self._loaded.get("loader")
+        if old is not None and hasattr(old, "close"):
+            old.close()
         self._loaded.update(results=None, loader=None, root=None)
 
     def ensure_fresh(self, run: dict):
