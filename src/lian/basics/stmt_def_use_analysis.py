@@ -490,8 +490,8 @@ class StmtDefUseAnalysis:
         # 2. 构建 used_symbol_list
         used_symbol_list = []
         if is_object_call:
-            receiver = stmt.receiver_object if not util.isna(stmt.receiver_object) else "unknown"
-            field = stmt.field if not util.isna(stmt.field) else ""
+            receiver = stmt.receiver if not util.isna(stmt.receiver) else "unknown"
+            field = stmt.name if not util.isna(stmt.name) else ""
             used_symbol_list.append(self.create_symbol_or_state_and_add_space(stmt_id, receiver))
             used_symbol_list.append(
                 self.create_state_and_add_space(

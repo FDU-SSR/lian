@@ -214,7 +214,7 @@ class GIRProcessing:
 
                 prev_node = frame["last_node"]
                 if (
-                    op in ("assign_stmt", "call_stmt")
+                    op in ("assign_stmt", "call_stmt", "object_call_stmt")
                     and isinstance(prev_node, dict)
                     and prev_node.get("operation") == "variable_decl"
                 ):

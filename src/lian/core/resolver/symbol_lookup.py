@@ -324,8 +324,8 @@ class SymbolLookupMixin:
 
     def recover_callee_name(self, stmt, status, s2space):
         if stmt.operation == "object_call_stmt":
-            field = str(util.read_stmt_field(stmt.field, "None"))
-            recv = stmt.receiver_object
+            field = str(util.read_stmt_field(stmt.name, "None"))
+            recv = stmt.receiver
             if isinstance(recv, str) and recv and not recv.startswith("%vv"):
                 return recv + '.' + field
             return field

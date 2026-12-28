@@ -995,8 +995,8 @@ class CallStmtsMixin:
 
     def object_call_state(self, stmt_id, stmt, status: StmtStatus, in_states):
         """
-        <field_read: target, receiver_object, field>
-        target = receiver_symbol.field
+        <object_call_stmt: target, receiver, name>
+        target = receiver_symbol.name
 
         通过state_bit_vector_manager拿到receiver_states的state id对应的最新的state
         """

@@ -6,7 +6,6 @@ from tree_sitter import Node
 from lian.config.constants import LIAN_INTERNAL
 from lian.lang import common_parser
 
-
 _INT_SUFFIX_RE = re.compile(
     r"(?:u8|i8|u16|i16|u32|i32|u64|i64|u128|i128|isize|usize)$"
 )
@@ -56,7 +55,6 @@ _PAT_UNWRAP_TYPES = frozenset({
     "ref_pattern",
     "reference_pattern",
 })
-
 
 class Parser(common_parser.Parser):
     def init(self):
@@ -144,35 +142,8 @@ class Parser(common_parser.Parser):
 
     # --- Predicate overrides ---
 
-    def is_comment(self, node):
-        return node is not None and node.type in ("line_comment", "block_comment")
-
     def is_identifier(self, node):
         return node is not None and node.type in _IDENTIFIER_TYPES
-
-    def is_literal(self, node):
-        return node is not None and node.type in self._literal_map
-
-    def is_declaration(self, node):
-        return node is not None and node.type in self._declaration_map
-
-    def is_statement(self, node):
-        return node is not None and node.type in self._statement_map
-
-    def is_expression(self, node):
-        return node is not None and node.type in self._expression_map
-
-    def literal(self, node: Node, statements: list, replacement):
-        return self._literal_map[node.type](node, statements, replacement)
-
-    def declaration(self, node: Node, statements: list):
-        return self._declaration_map[node.type](node, statements)
-
-    def statement(self, node: Node, statements: list):
-        return self._statement_map[node.type](node, statements)
-
-    def expression(self, node: Node, statements: list):
-        return self._expression_map[node.type](node, statements)
 
     # --- Helpers ---
 
@@ -382,9 +353,6 @@ class Parser(common_parser.Parser):
         else:
             cleaned = _INT_SUFFIX_RE.sub("", _FLOAT_SUFFIX_RE.sub("", raw))
         return self.common_eval(cleaned)
-
-    def regular_literal(self, node: Node, statements: list, replacement):
-        return self.read_node_text(node)
 
     def string_literal(self, node: Node, statements: list, replacement):
         text = self.read_node_text(node)
@@ -900,17 +868,6 @@ class Parser(common_parser.Parser):
 
     # --- Expressions ---
 
-    def binary_expression(self, node: Node, statements: list):
-        op_node = self.find_child_by_field(node, "operator")
-        left_node = self.find_child_by_field(node, "left")
-        right_node = self.find_child_by_field(node, "right")
-        op = self.read_node_text(op_node)
-        left = self.parse(left_node, statements)
-        right = self.parse(right_node, statements)
-        tmp_var = self.tmp_variable()
-        self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": op, "operand": left, "operand2": right}})
-        return tmp_var
-
     def unary_expression(self, node: Node, statements: list):
         op_text = ""
         for child in node.children:
@@ -1048,7 +1005,7 @@ class Parser(common_parser.Parser):
         if func_node is not None and func_node.type == "field_expression":
             obj = self.parse(self.find_child_by_field(func_node, "value"), statements)
             field = self.read_node_text(self.find_child_by_field(func_node, "field"))
-            self.append_stmts(statements, node, {"object_call_stmt": {"target": tmp_return, "receiver_object": obj, "field": field, "positional_args": args_list}})
+            self.append_stmts(statements, node, {"object_call_stmt": {"target": tmp_return, "receiver": obj, "name": field, "positional_args": args_list}})
             return tmp_return
 
         if func_node is not None and func_node.type in ("scoped_identifier", "scoped_type_identifier"):
@@ -1056,7 +1013,7 @@ class Parser(common_parser.Parser):
             leaf = self.read_node_text(self.find_child_by_field(func_node, "name"))
             if path_node is not None:
                 recv = self.read_node_text(path_node) if path_node.type in ("self", "super", "crate") else self.parse(path_node, statements)
-                self.append_stmts(statements, node, {"object_call_stmt": {"target": tmp_return, "receiver_object": recv, "field": leaf, "positional_args": args_list}})
+                self.append_stmts(statements, node, {"object_call_stmt": {"target": tmp_return, "receiver": recv, "name": leaf, "positional_args": args_list}})
                 return tmp_return
             func_name = leaf
         else:

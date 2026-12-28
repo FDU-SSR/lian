@@ -129,8 +129,6 @@ class Parser(common_parser.Parser):
             print(f"[ERROR]: Unprocessed type_expression type: {node.type}")
             return "unknown_type_expression"
 
-
-
     def variable_declaration(self, node, statements):
         name_node = self.find_child_by_field(node, "name")
         var_name = self.read_node_text(name_node) if name_node else "unknown"
@@ -170,7 +168,6 @@ class Parser(common_parser.Parser):
                 "value": const_value
             }
         })
-
 
     def basic_block(self, node, statements):
         label_node = self.find_child_by_field(node, "label")
@@ -540,7 +537,6 @@ class Parser(common_parser.Parser):
 
         return temp_var
 
-
     def basic_block_label(self, node, statements):
         label = self.read_node_text(node)
         return label
@@ -590,7 +586,6 @@ class Parser(common_parser.Parser):
             targets.append({"key": key, "value": value})
         
         return targets
-
 
     def move_expression(self, node, statements):
         value_node = self.find_child_by_field(node, "value")
@@ -679,7 +674,6 @@ class Parser(common_parser.Parser):
             }
         }
 
-
     def const_expression(self, node, statements):
 
         if len(node.children) < 2 or node.children[0].type != 'const':
@@ -720,7 +714,6 @@ class Parser(common_parser.Parser):
 
         return temp_var
 
-
     def constant_with_type(self, node, statements):
 
         constant_node = self.find_child_by_field(node, "constant")
@@ -746,7 +739,6 @@ class Parser(common_parser.Parser):
         print(f"Parsed path_type: {path}")  # 调试语句
         return path
 
-
     def qualified_path(self, node):
         # 解析 `<Type as Trait>::method`
         type_node = self.find_child_by_field(node, "type")
@@ -758,7 +750,6 @@ class Parser(common_parser.Parser):
         method_str = self.read_node_text(method_node) if method_node else "unknown_method"
         
         return f"<{type_str} as {trait_str}>::{method_str}"
-
 
     def path_segment(self, node):
         identifier_node = self.find_child_by_field(node, "identifier")
@@ -775,7 +766,6 @@ class Parser(common_parser.Parser):
             return f"{identifier}<{', '.join(generic_args)}>"
         else:
             return identifier
-
 
     #lvalue
     def lvalue(self, node, statements):
@@ -870,7 +860,6 @@ class Parser(common_parser.Parser):
         tuple_str = f"({', '.join(elements)})"
         print(f"Generated tuple string: {tuple_str}")  # 调试语句
         return tuple_str
-
 
     def annotated_lvalue(self, node, statements):
         lvalue_node = self.find_child_by_field(node, "lvalue")
@@ -980,31 +969,6 @@ class Parser(common_parser.Parser):
         lvalue = self.lvalue(node, statements)
         return lvalue
 
-    def is_comment(self, node):
-        return node.type in ["line_comment", "block_comment"]
-
-    def is_identifier(self, node):
-        return node.type == "identifier"
-
-    def is_literal(self, node):
-        return self.obtain_literal_handler(node) is not None
-
-    def is_expression(self, node):
-        return self.check_expression_handler(node) is not None
-
-    def is_statement(self, node):
-        return self.check_statement_handler(node) is not None
-
-    def is_declaration(self, node):
-        return self.check_declaration_handler(node) is not None
-
-
-    def obtain_literal_handler(self, node):
-        LITERAL_MAP = {
-        }
-
-        return LITERAL_MAP.get(node.type, None)
-
     def check_expression_handler(self, node):
         EXPRESSION_HANDLER_MAP = {
         "function_call_expression": self.function_call_expression,
@@ -1058,10 +1022,6 @@ class Parser(common_parser.Parser):
 
         return STATEMENT_HANDLER_MAP.get(node.type, None)
 
-    def literal(self, node, statements, replacement):
-        handler = self.obtain_literal_handler(node)
-        return handler(node, statements, replacement)
-
     def expression(self, node, statements):
         handler = self.check_expression_handler(node)
         if handler:
@@ -1069,14 +1029,6 @@ class Parser(common_parser.Parser):
         else:
             print(f"Unprocessed expression type: {node.type}")
             return {"unknown_expression": self.read_node_text(node)}
-
-    def declaration(self, node, statements):
-        handler = self.check_declaration_handler(node)
-        return handler(node, statements)
-
-    def statement(self, node, statements):
-        handler = self.check_statement_handler(node)
-        return handler(node, statements)
 
     def constant(self, node, statements):
         if node.type == "constant":

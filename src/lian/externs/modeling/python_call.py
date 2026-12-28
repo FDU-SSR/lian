@@ -23,7 +23,7 @@ def dispatch(data: EventData):
     stmt = getattr(in_data, "stmt", None)
     op = getattr(stmt, "operation", None)
     if op == "object_call_stmt":
-        if getattr(stmt, "field", None) not in _DISPATCH_CALL_NAMES:
+        if getattr(stmt, "name", None) not in _DISPATCH_CALL_NAMES:
             return er.config_continue_event_processing(app_return)
     elif op == "call_stmt":
         name = getattr(stmt, "name", None)

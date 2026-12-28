@@ -204,7 +204,7 @@ class PathFinder:
                                 # 仍需入队一次以触发其后继 STMT 的分析（否则可能“永远不入队”）。
                                 if getattr(self, "_processed_nodes", None) is not None and v not in self._processed_nodes:
                                     self._enqueue(worklist, in_worklist, v)
-            # object_call_stmt: target = receiver.field(args)
+            # object_call_stmt: target = receiver.name(args)
             # 当 args 携带污点时，receiver 也可能被副作用污染（常见于可变对象的 method call）。
             # 在 SFG 中 receiver_symbol 是该 STMT 的前驱（SYMBOL_IS_USED, pos==0），这里将 u_tag 回写到 receiver。
             if getattr(u, "name", None) == "object_call_stmt":
@@ -431,10 +431,10 @@ class TaintRuleApplier:
         names = []
         if method_state_nodes and len(method_state_nodes) > 0:
             for state in method_state_nodes:
-                if util.is_available(stmt.field):
-                    names.append(util.access_path_formatter(state.access_path) + '.' + str(stmt.field))
-        if util.is_available(stmt.receiver_object) and util.is_available(stmt.field):
-            names.append(str(stmt.receiver_object) + '.' + str(stmt.field))
+                if util.is_available(stmt.name):
+                    names.append(util.access_path_formatter(state.access_path) + '.' + str(stmt.name))
+        if util.is_available(stmt.receiver) and util.is_available(stmt.name):
+            names.append(str(stmt.receiver) + '.' + str(stmt.name))
         for rule in self.rule_manager.all_sources:
             if rule.unit_path and rule.unit_path != unit_path:
                 continue
@@ -457,12 +457,12 @@ class TaintRuleApplier:
         names = []
         if method_state_nodes and len(method_state_nodes) > 0:
             for state in method_state_nodes:
-                if util.is_available(stmt.field):
-                    names.append(util.access_path_formatter(state.access_path) + '.' + str(stmt.field))
+                if util.is_available(stmt.name):
+                    names.append(util.access_path_formatter(state.access_path) + '.' + str(stmt.name))
 
-        if util.is_available(stmt.receiver_object) and util.is_available(stmt.field):
-            names.append(str(stmt.receiver_object) + '.' + str(stmt.field))
-        if stmt.field == "__init__":
+        if util.is_available(stmt.receiver) and util.is_available(stmt.name):
+            names.append(str(stmt.receiver) + '.' + str(stmt.name))
+        if stmt.name == "__init__":
             names.append("__init__")
         for rule in self.rule_manager.all_sinks:
             if rule.unit_path and rule.unit_path != unit_path:
@@ -666,14 +666,14 @@ class TaintRuleApplier:
         elif operation == "object_call_stmt":
             method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
             name = None
-            if method_state_nodes and len(method_state_nodes) > 0 and util.is_available(stmt.field):
-                name = util.access_path_formatter(method_state_nodes[0].access_path) + '.' + str(stmt.field)
+            if method_state_nodes and len(method_state_nodes) > 0 and util.is_available(stmt.name):
+                name = util.access_path_formatter(method_state_nodes[0].access_path) + '.' + str(stmt.name)
 
             name1 = None
-            if util.is_available(stmt.receiver_object) and util.is_available(stmt.field):
-                name1 = str(stmt.receiver_object) + '.' + str(stmt.field)
+            if util.is_available(stmt.receiver) and util.is_available(stmt.name):
+                name1 = str(stmt.receiver) + '.' + str(stmt.name)
             for rule in self.rule_manager.all_sinks:
-                if rule.name is not None and rule.name in (name, name1, stmt.field):
+                if rule.name is not None and rule.name in (name, name1, stmt.name):
                     matching_rules.append(rule)
         elif operation == "new_object":
             data_type = util.read_stmt_field(stmt.data_type)

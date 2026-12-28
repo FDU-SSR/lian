@@ -3,7 +3,6 @@
 from lian.config.constants import LIAN_INTERNAL
 from lian.lang import common_parser
 
-
 class Parser(common_parser.Parser):
     def init(self):
         self.known_type_names = {
@@ -97,52 +96,6 @@ class Parser(common_parser.Parser):
             "type_elem":                        self.type_elem,
         }
 
-    def is_comment(self, node):
-        return node.type in ["comment", "line_comment", "block_comment"]
-
-    def is_identifier(self, node):
-        return node.type == "identifier"
-
-    def obtain_literal_handler(self, node):
-        return self.LITERAL_MAP.get(node.type, None)
-
-    def is_literal(self, node):
-        return self.obtain_literal_handler(node) is not None
-
-    def literal(self, node, statements, replacement):
-        handler = self.obtain_literal_handler(node)
-        return handler(node, statements, replacement)
-
-    def check_declaration_handler(self, node):
-        return self.DECLARATION_HANDLER_MAP.get(node.type, None)
-
-    def is_declaration(self, node):
-        return self.check_declaration_handler(node) is not None
-
-    def declaration(self, node, statements):
-        handler = self.check_declaration_handler(node)
-        return handler(node, statements)
-
-    def check_expression_handler(self, node):
-        return self.EXPRESSION_HANDLER_MAP.get(node.type, None)
-
-    def is_expression(self, node):
-        return self.check_expression_handler(node) is not None
-
-    def expression(self, node, statements):
-        handler = self.check_expression_handler(node)
-        return handler(node, statements)
-
-    def check_statement_handler(self, node):
-        return self.STATEMENT_HANDLER_MAP.get(node.type, None)
-
-    def is_statement(self, node):
-        return self.check_statement_handler(node) is not None
-
-    def statement(self, node, statements):
-        handler = self.check_statement_handler(node)
-        return handler(node, statements)
-
     def check_type_handler(self, node):
         return self.TYPE_HANDLER_MAP.get(node.type, None)
 
@@ -174,11 +127,6 @@ class Parser(common_parser.Parser):
 
     def raw_string_literal(self, node, statements, replacement):
         return self.read_node_text(node)
-
-    def regular_number_literal(self, node, statements, replacement):
-        value = self.read_node_text(node)
-        value = self.common_eval(value)
-        return str(value)
 
     def hex_float_literal(self, node, statements, replacement):
         value = self.read_node_text(node)
@@ -410,9 +358,6 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node,
             {"method_decl": {"attrs": str(receiver_parameter), "name": name,
                              "parameters": new_parameters, "data_type": str(new_parameters1), "body": new_body}})
-
-    def regular_literal(self, node, statements, replacement):
-        return self.read_node_text(node)
 
     def parse_array(self, node, statements):
         array = self.find_child_by_field(node, "operand")
@@ -832,22 +777,6 @@ class Parser(common_parser.Parser):
                 tmp_var_list.append(self.parse(child, statements))
         return tmp_var_list
 
-    def binary_expression(self, node, statements):
-        left = self.find_child_by_field(node, "left")
-        right = self.find_child_by_field(node, "right")
-        operator = self.find_child_by_field(node, "operator")
-
-        shadow_operator = self.read_node_text(operator)
-
-        shadow_left = self.parse(left, statements)
-        shadow_right = self.parse(right, statements)
-
-        tmp_var = self.tmp_variable()
-        self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": shadow_operator, "operand": shadow_left,
-                                           "operand2": shadow_right}})
-
-        return tmp_var
-
     def unary_expression(self, node, statements):
         operand = self.find_child_by_field(node, "operand")
         shadow_operand = self.parse(operand, statements)
@@ -1003,9 +932,9 @@ class Parser(common_parser.Parser):
         attrs = []
         if function.type == "selector_expression":
             self.append_stmts(statements, node, {"object_call_stmt": {
-                "receiver_object":receiver_name,
+                "receiver": receiver_name,
                 "target": tmp_var,
-                "field": field_name,
+                "name": field_name,
                 "attrs": attrs,
                 "type_parameters": type_arguments,
                 "positional_args": args_list,}
@@ -1294,20 +1223,7 @@ class Parser(common_parser.Parser):
     def if_statement(self, node, statements):
         initializer = self.find_child_by_field(node, "initializer")
         self.parse(initializer, statements)
-        condition_part = self.find_child_by_field(node, "condition")
-        true_part = self.find_child_by_field(node, "consequence")
-        false_part = self.find_child_by_field(node, "alternative")
-
-        true_body = []
-
-        shadow_condition = self.parse(condition_part, statements)
-        self.parse(true_part, true_body)
-        if false_part:
-            false_body = []
-            self.parse(false_part, false_body)
-            self.append_stmts(statements, node, {"if_stmt": {"condition": shadow_condition, "then_body": true_body, "else_body": false_body}})
-        else:
-            self.append_stmts(statements, node, {"if_stmt": {"condition": shadow_condition, "then_body": true_body}})
+        super().if_statement(node, statements)
 
     def goto_statement(self, node, statements):
         name = next((c for c in node.named_children if not self.is_comment(c)), None)
@@ -1474,22 +1390,6 @@ class Parser(common_parser.Parser):
 
     def fallthrough_statement(self, node, statments):
         statments.append({"fallthrough_stmt": {}})
-
-    def break_statement(self, node, statements):
-        shadow_name = ""
-        target = next((c for c in node.named_children if not self.is_comment(c)), None)
-        if target is not None:
-            shadow_name = self.read_node_text(target)
-
-        self.append_stmts(statements, node, {"break_stmt": {"name": shadow_name}})
-
-    def continue_statement(self, node, statements):
-        shadow_name = ""
-        target = next((c for c in node.named_children if not self.is_comment(c)), None)
-        if target is not None:
-            shadow_name = self.read_node_text(target)
-
-        self.append_stmts(statements, node, {"continue_stmt": {"name": shadow_name}})
 
     def expression_switch_statement(self, node, statements):
         initializer = self.find_child_by_field(node, "initializer")

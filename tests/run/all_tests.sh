@@ -12,20 +12,23 @@ fi
 
 TESTS=()
 
-if [ "$TARGET" == "cfg" ]; then
+if [ "$TARGET" == "gir" ]; then
+    TESTS=("tests.run.test_langparser")
+elif [ "$TARGET" == "cfg" ]; then
     TESTS=("tests.run.test_cfg")
 elif [ "$TARGET" == "sfg" ]; then
     TESTS=("tests.run.test_sfg")
 elif [ "$TARGET" == "sdg" ]; then
     TESTS=("tests.run.test_sdg")
 elif [ -z "$TARGET" ] || [ "$TARGET" == "all" ]; then
-    TESTS=("tests.run.test_util_dataframe" "tests.run.test_cfg" "tests.run.test_sfg" "tests.run.test_sdg")
+    TESTS=("tests.run.test_langparser" "tests.run.test_util_dataframe" "tests.run.test_cfg" "tests.run.test_sfg" "tests.run.test_sdg")
 else
-    echo "Usage: $0 [cfg|sfg|sdg|all] [--update]"
+    echo "Usage: $0 [gir|cfg|sfg|sdg|all] [--update]"
     exit 1
 fi
 
 cd ../../
+export PYTHONPATH="src:tests/run${PYTHONPATH:+:$PYTHONPATH}"
 
 for test in "${TESTS[@]}"
 do
