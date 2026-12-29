@@ -711,9 +711,15 @@ class Parser(common_parser.Parser):
 
     def _is_statement_position(self, node: Node) -> bool:
         parent = node.parent
-        if parent is None or parent.type == "expression_statement":
+        if parent is None or parent.type == "source_file":
             return True
-        if parent.type == "source_file":
+        if parent.type == "expression_statement":
+            if self._is_non_value_block_child(parent):
+                return True
+            grand = parent.parent
+            if grand is not None and grand.type == "block":
+                children = [c for c in grand.named_children if not self.is_comment(c)]
+                return not children or parent != children[-1]
             return True
         if parent.type == "block":
             children = [c for c in parent.named_children if not self.is_comment(c)]
