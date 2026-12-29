@@ -48,12 +48,7 @@ def _parse_ts(code: str):
 
 
 def _make_ts_parser(lang_name):
-    lang = next(item for item in lang_config.LANG_TABLE if item.name == lang_name)
-    lib = cdll.LoadLibrary(lang.so_path)
-    ts_name = "c_sharp" if lang_name == "csharp" else lang_name
-    lang_fn = getattr(lib, f"tree_sitter_{ts_name}")
-    lang_fn.restype = c_void_p
-    return tree_sitter.Parser(tree_sitter.Language(lang_fn()))
+    return tree_sitter.Parser(lang_config.load_tree_sitter_language(lang_name))
 
 
 def _make_c_ts_parser():
@@ -74,12 +69,7 @@ def _parse_lang_gir(lang_name, parser_cls, code, filename):
 
 class TestCParserArrayDataType(unittest.TestCase):
     def parse_c_gir(self, code: str):
-        lang = next(item for item in lang_config.LANG_TABLE if item.name == "c")
-        lib = cdll.LoadLibrary(lang.so_path)
-        lang_fn = getattr(lib, "tree_sitter_c")
-        lang_fn.restype = c_void_p
-
-        language = tree_sitter.Language(lang_fn())
+        language = lang_config.load_tree_sitter_language("c")
         parser = tree_sitter.Parser(language)
         tree = parser.parse(code.encode("utf8"))
 
@@ -157,11 +147,7 @@ class TestCParserArrayDataType(unittest.TestCase):
 class TestCppParserEntrypoints(unittest.TestCase):
     def test_cpp_qualified_method_is_available_for_entry_point_selection(self):
         lang = next(item for item in lang_config.LANG_TABLE if item.name == "cpp")
-        lib = cdll.LoadLibrary(lang.so_path)
-        lang_fn = getattr(lib, "tree_sitter_cpp")
-        lang_fn.restype = c_void_p
-
-        parser = tree_sitter.Parser(tree_sitter.Language(lang_fn()))
+        parser = tree_sitter.Parser(lang_config.load_tree_sitter_language("cpp"))
         tree = parser.parse(b"int ProfileModel::importProfilesFromZip() { return 0; }")
         options = type("Options", (), {
             "debug": False,
@@ -180,11 +166,7 @@ class TestCppParserEntrypoints(unittest.TestCase):
 
     def test_cpp_constructor_declaration_without_a_type_does_not_abort_parsing(self):
         lang = next(item for item in lang_config.LANG_TABLE if item.name == "cpp")
-        lib = cdll.LoadLibrary(lang.so_path)
-        lang_fn = getattr(lib, "tree_sitter_cpp")
-        lang_fn.restype = c_void_p
-
-        parser = tree_sitter.Parser(tree_sitter.Language(lang_fn()))
+        parser = tree_sitter.Parser(lang_config.load_tree_sitter_language("cpp"))
         tree = parser.parse(
             b"class ProfileModel { public: ProfileModel(int value); };"
             b"int parseable_function() { return 0; }"
@@ -304,19 +286,65 @@ class TestParallelFrontendParsing(unittest.TestCase):
         c_lang = next(l for l in lang_config.LANG_TABLE if l.name == "c")
         gir_parser = GIRParser(SimpleNamespace(quiet=True, debug=False), None, None, "")
         call_count = 0
-        orig_load = sys.modules["lian.lang.lang_analysis"].cdll.LoadLibrary
+        orig_load = lang_config.load_tree_sitter_language
 
-        def counted_load(path):
+        def counted_load(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            return orig_load(path)
+            return orig_load(*args, **kwargs)
 
-        with patch("lian.lang.lang_analysis.cdll.LoadLibrary", side_effect=counted_load):
+        with patch("lian.config.lang_config.load_tree_sitter_language", side_effect=counted_load):
             p1 = gir_parser.obtain_ast_parser(c_lang)
             p2 = gir_parser.obtain_ast_parser(c_lang)
 
         self.assertIs(p1, p2)
         self.assertEqual(call_count, 1)
+
+    def test_load_tree_sitter_language_pypi_priority_fallback_and_zero_warnings(self):
+        import types
+        import warnings
+        from unittest.mock import patch
+
+        # 1. PyPI package takes priority over .so without invoking load_library
+        real_so = next(l for l in lang_config.LANG_TABLE if l.name == "python").so_path
+        lib = cdll.LoadLibrary(real_so)
+        fn = lib.tree_sitter_python
+        fn.restype = c_void_p
+        fake_mod = types.SimpleNamespace(language=lambda: lang_config._wrap_language_ptr(fn()))
+        so_called = False
+
+        def fail_load(_path):
+            nonlocal so_called
+            so_called = True
+            raise AssertionError("should not fall back to .so when PyPI grammar is available")
+
+        with patch.dict(sys.modules, {"tree_sitter_python": fake_mod}):
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LIAN_PARSER_BACKEND", None)
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always", DeprecationWarning)
+                    lang_obj = lang_config.load_tree_sitter_language("python", load_library=fail_load)
+                    self.assertIsInstance(lang_obj, tree_sitter.Language)
+                    self.assertFalse(so_called)
+                    dep_msgs = [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)]
+                    self.assertEqual(dep_msgs, [])
+
+        # 2. LIAN_PARSER_BACKEND=so forces .so fallback via PyCapsule with zero DeprecationWarnings
+        with patch.dict(os.environ, {"LIAN_PARSER_BACKEND": "so"}):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", DeprecationWarning)
+                lang_obj = lang_config.load_tree_sitter_language("python")
+                self.assertIsInstance(lang_obj, tree_sitter.Language)
+                dep_msgs = [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)]
+                self.assertEqual(dep_msgs, [])
+
+        # 3. Missing PyPI package + missing .so raises actionable FileNotFoundError
+        with patch.dict(os.environ, {"LIAN_PARSER_BACKEND": "so"}):
+            with self.assertRaises(FileNotFoundError) as ctx:
+                lang_config.load_tree_sitter_language("python", so_path="/nonexistent/python.so")
+            self.assertIn("pip install tree-sitter-python", str(ctx.exception))
+            self.assertFalse(lang_config.is_language_available("python", so_path="/nonexistent/python.so"))
+            self.assertTrue(lang_config.is_language_available("python"))
 
 
     def test_resolve_parallel_workers_guards(self):
@@ -728,11 +756,7 @@ internal static class Program {
                 self.assertEqual(p.string_substitution(empty_sub, [], []), "")
 
     def test_rust_use_wildcard_emits_dotted_source(self):
-        lang = next(item for item in lang_config.LANG_TABLE if item.name == "rust")
-        lib = cdll.LoadLibrary(lang.so_path)
-        lang_fn = getattr(lib, "tree_sitter_rust")
-        lang_fn.restype = c_void_p
-        parser = tree_sitter.Parser(tree_sitter.Language(lang_fn()))
+        parser = tree_sitter.Parser(lang_config.load_tree_sitter_language("rust"))
         code = "use super::*;\nuse self::DirEntryInner::*;\nuse a::b::{c::*, *};\nuse ::*;\n"
         tree = parser.parse(code.encode("utf-8"))
         options = SimpleNamespace(debug=False, print_stmts=False, strict_parse_mode=False)
@@ -752,11 +776,7 @@ internal static class Program {
             ("javascript", javascript_parser, "tree_sitter_javascript"),
             ("typescript", typescript_parser, "tree_sitter_typescript"),
         ):
-            lang = next(item for item in lang_config.LANG_TABLE if item.name == lang_name)
-            lib = cdll.LoadLibrary(lang.so_path)
-            lang_fn = getattr(lib, fn_name)
-            lang_fn.restype = c_void_p
-            parser = tree_sitter.Parser(tree_sitter.Language(lang_fn()))
+            parser = tree_sitter.Parser(lang_config.load_tree_sitter_language(lang_name))
             tree = parser.parse(b'export * as from "mod";\n')
             options = SimpleNamespace(debug=False, print_stmts=False, strict_parse_mode=False)
             statements = []
@@ -767,11 +787,7 @@ internal static class Program {
         from lian.lang import go_parser
         from lian.lang.lang_analysis import GIRProcessing
 
-        lang = next(item for item in lang_config.LANG_TABLE if item.name == "go")
-        lib = cdll.LoadLibrary(lang.so_path)
-        fn = lib.tree_sitter_go
-        fn.restype = c_void_p
-        parser = tree_sitter.Parser(tree_sitter.Language(fn()))
+        parser = tree_sitter.Parser(lang_config.load_tree_sitter_language("go"))
         code = b'package p\ntype S struct{ A int }\nfunc f() S { return S{A: 1} }\n'
         tree = parser.parse(code)
         options = SimpleNamespace(debug=False, print_stmts=False, strict_parse_mode=False)
@@ -805,11 +821,7 @@ internal static class Program {
     def test_csharp_tuple_switch_member_and_interpolated_string(self):
         from lian.lang.lang_analysis import GIRProcessing
 
-        lang = next(item for item in lang_config.LANG_TABLE if item.name == "csharp")
-        lib = cdll.LoadLibrary(lang.so_path)
-        fn = lib.tree_sitter_c_sharp
-        fn.restype = c_void_p
-        parser = tree_sitter.Parser(tree_sitter.Language(fn()))
+        parser = tree_sitter.Parser(lang_config.load_tree_sitter_language("csharp"))
         code = (
             b'class C {\n'
             b'  ~C() { }\n'
@@ -839,11 +851,7 @@ internal static class Program {
     def test_php_closure_multiple_use_vars_emit_nonlocal_name(self):
         from lian.lang import php_parser
 
-        lang = next(item for item in lang_config.LANG_TABLE if item.name == "php")
-        lib = cdll.LoadLibrary(lang.so_path)
-        fn = lib.tree_sitter_php
-        fn.restype = c_void_p
-        parser = tree_sitter.Parser(tree_sitter.Language(fn()))
+        parser = tree_sitter.Parser(lang_config.load_tree_sitter_language("php"))
         code = b'<?php\n$f = function () use ($a, $b) { return $a; };\n'
         tree = parser.parse(code)
         options = SimpleNamespace(debug=False, print_stmts=False, strict_parse_mode=False)
@@ -859,11 +867,7 @@ internal static class Program {
         from lian.lang import ruby_parser
         from lian.lang.lang_analysis import GIRProcessing
 
-        lang = next(item for item in lang_config.LANG_TABLE if item.name == "ruby")
-        lib = cdll.LoadLibrary(lang.so_path)
-        fn = lib.tree_sitter_ruby
-        fn.restype = c_void_p
-        parser = tree_sitter.Parser(tree_sitter.Language(fn()))
+        parser = tree_sitter.Parser(lang_config.load_tree_sitter_language("ruby"))
         code = (
             b'module M\n'
             b'  class EmptyErr < StandardError; end\n'
@@ -905,11 +909,7 @@ internal static class Program {
         )
         self.assertGreater(len(cs_stmts), 0)
 
-        php_lang = next(item for item in lang_config.LANG_TABLE if item.name == "php")
-        lib = cdll.LoadLibrary(php_lang.so_path)
-        fn = lib.tree_sitter_php
-        fn.restype = c_void_p
-        parser = tree_sitter.Parser(tree_sitter.Language(fn()))
+        parser = tree_sitter.Parser(lang_config.load_tree_sitter_language("php"))
         tree = parser.parse(
             b"<?php\nprint 'hello';\n$v = match ($x) { default => 1, , };\n$v2 = match ($x) { ; };\n"
         )

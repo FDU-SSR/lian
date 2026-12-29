@@ -38,7 +38,7 @@
 
 ### 系统要求
 
-* Linux 环境
+* Linux、macOS 或 Windows（11 门主流语言默认通过官方 PyPI `tree-sitter-*` 包自动跨平台加载；`abc`、`smali`、`llvm` 及离线回退继续使用随仓库自带的 `linux_x86_64` `.so`；多核 `-c` 并行基于 Linux `fork`）
 * Python 3.10+
 
 ### 安装

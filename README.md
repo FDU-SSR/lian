@@ -44,7 +44,7 @@ Despite vast syntactic differences across languages, program behaviors at the ex
 
 ### System Requirements
 
-* Linux environment  
+* Linux, macOS, or Windows (11 mainstream languages use official PyPI `tree-sitter-*` packages automatically; prebuilt `linux_x86_64` `.so` libraries remain bundled for `abc`, `smali`, `llvm`, and offline fallback; multi-core `-c` uses Linux `fork`)
 * Python 3.10+
 
 ### Download and Install

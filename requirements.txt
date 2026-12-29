@@ -4,6 +4,17 @@
 #   pip install -e ".[ui]"    # CLI + Streamlit Web UI
 #   pip install -e ".[mcp]"   # CLI + MCP agent support
 tree-sitter==0.25.2
+tree-sitter-python
+tree-sitter-javascript
+tree-sitter-typescript
+tree-sitter-java
+tree-sitter-go
+tree-sitter-rust
+tree-sitter-c
+tree-sitter-cpp
+tree-sitter-c-sharp
+tree-sitter-php
+tree-sitter-ruby
 pandas
 pyarrow
 networkx

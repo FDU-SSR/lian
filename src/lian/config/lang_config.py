@@ -1,4 +1,7 @@
 from dataclasses import dataclass
+import ctypes
+import importlib
+import importlib.util
 import os
 from lian.config.config import LANG_SO_DIR
 from lian.lang import (
@@ -54,10 +57,10 @@ def get_platform_key() -> str:
             return "linux_x86_64"
         if machine in ("i386", "i686"):
             return "linux_x86_32"
-        # if machine in ("aarch64", "arm64"):
-        #     return "linux_arm64"
-        # if machine in ("armv7l", "armv6l"):
-        #     return "linux_arm32"
+        if machine in ("aarch64", "arm64"):
+            return "linux_arm64"
+        if machine in ("armv7l", "armv6l"):
+            return "linux_arm32"
 
     # ---------- Windows ----------
     if system == "windows":
@@ -76,13 +79,86 @@ def get_platform_key() -> str:
     # ---------- Fallback ----------
     return "generic"
 
+PYPI_GRAMMAR_SPECS = {
+    "python": ("tree_sitter_python", "language"),
+    "javascript": ("tree_sitter_javascript", "language"),
+    "typescript": ("tree_sitter_typescript", "language_typescript"),
+    "java": ("tree_sitter_java", "language"),
+    "go": ("tree_sitter_go", "language"),
+    "rust": ("tree_sitter_rust", "language"),
+    "c": ("tree_sitter_c", "language"),
+    "cpp": ("tree_sitter_cpp", "language"),
+    "csharp": ("tree_sitter_c_sharp", "language"),
+    "php": ("tree_sitter_php", "language_php"),
+    "ruby": ("tree_sitter_ruby", "language"),
+}
+
+PYPI_GRAMMAR_PACKAGES = {
+    name: ("tree-sitter-c-sharp" if name == "csharp" else f"tree-sitter-{name}")
+    for name in PYPI_GRAMMAR_SPECS
+}
+
+_PYCAPSULE_NEW = ctypes.pythonapi.PyCapsule_New
+_PYCAPSULE_NEW.restype = ctypes.py_object
+_PYCAPSULE_NEW.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+
+
+def _wrap_language_ptr(ptr):
+    if isinstance(ptr, int):
+        return _PYCAPSULE_NEW(ptr, b"tree_sitter.Language", None)
+    return ptr
+
+
+def _resolve_so_path(lang_name: str, so_path: str = "") -> str:
+    if so_path:
+        return so_path
+    for entry in LANG_TABLE:
+        if entry.name == lang_name:
+            return entry.so_path
+    return os.path.join(LANG_SO_DIR, get_platform_key(), f"{lang_name}.so")
+
+
+def is_language_available(lang_name: str, so_path: str = "") -> bool:
+    if os.environ.get("LIAN_PARSER_BACKEND") != "so" and lang_name in PYPI_GRAMMAR_SPECS:
+        mod_name = PYPI_GRAMMAR_SPECS[lang_name][0]
+        if importlib.util.find_spec(mod_name) is not None:
+            return True
+    resolved = _resolve_so_path(lang_name, so_path)
+    return bool(resolved and os.path.isfile(resolved))
+
+
+def load_tree_sitter_language(lang_name: str, so_path: str = "", load_library=None):
+    import tree_sitter
+
+    if os.environ.get("LIAN_PARSER_BACKEND") != "so" and lang_name in PYPI_GRAMMAR_SPECS:
+        mod_name, attr_name = PYPI_GRAMMAR_SPECS[lang_name]
+        try:
+            mod = importlib.import_module(mod_name)
+            lang_ptr = getattr(mod, attr_name)()
+            return tree_sitter.Language(_wrap_language_ptr(lang_ptr))
+        except (ImportError, ModuleNotFoundError):
+            pass
+
+    resolved = _resolve_so_path(lang_name, so_path)
+    if not resolved or not os.path.isfile(resolved):
+        hint = ""
+        if lang_name in PYPI_GRAMMAR_PACKAGES:
+            pkg = PYPI_GRAMMAR_PACKAGES[lang_name]
+            hint = f" Install '{pkg}' (e.g. `pip install {pkg}` or `pip install -e .`)."
+        raise FileNotFoundError(
+            f"Parser library not found for language '{lang_name}': {resolved}.{hint}"
+        )
+
+    lib = (load_library or ctypes.cdll.LoadLibrary)(resolved)
+    sym_name = "tree_sitter_c_sharp" if lang_name == "csharp" else f"tree_sitter_{lang_name}"
+    lang_fn = getattr(lib, sym_name)
+    lang_fn.restype = ctypes.c_void_p
+    return tree_sitter.Language(_wrap_language_ptr(lang_fn()))
+
+
 # 为每种语言设置正确的so文件路径
 for lang in LANG_TABLE:
-    # 使用当前系统检测到的目录，如果不存在则回退到默认目录
     lang.so_path = os.path.join(LANG_SO_DIR, get_platform_key(), f"{lang.name}.so")
-    # 如果so文件不存在，就报错
-    # if not os.path.exists(lang.so_path):
-    #     util.error_and_quit(f"Failed to initialize the AST parser find so file \"{lang.so_path}\"")
 
 LANG_EXTENSIONS = {}
 EXTENSIONS_LANG = {}

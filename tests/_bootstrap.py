@@ -60,12 +60,7 @@ def parse_lang(lang_name: str, code: str, path: str = "test_file", parser_overri
         "typescript": typescript_parser.Parser,
     }
     if lang_name not in _LANG_CACHE:
-        lang = next(item for item in lang_config.LANG_TABLE if item.name == lang_name)
-        lib = cdll.LoadLibrary(lang.so_path)
-        sym = _TS_SYMBOL.get(lang_name, f"tree_sitter_{lang_name}")
-        fn = getattr(lib, sym)
-        fn.restype = c_void_p
-        _LANG_CACHE[lang_name] = tree_sitter.Language(fn())
+        _LANG_CACHE[lang_name] = lang_config.load_tree_sitter_language(lang_name)
     ts_parser = tree_sitter.Parser(_LANG_CACHE[lang_name])
     tree = ts_parser.parse(code.encode("utf-8"))
     options = SimpleNamespace(debug=False, print_stmts=False, strict_parse_mode=False)

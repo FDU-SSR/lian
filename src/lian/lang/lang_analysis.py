@@ -260,12 +260,9 @@ class GIRParser:
         if cached is not None:
             return cached
         try:
-            lib = cdll.LoadLibrary(lang.so_path)
-            function_name = lang.name if lang.name != "csharp" else "c_sharp"
-            lang_function = getattr(lib, f"tree_sitter_{function_name}")
-            lang_function.restype = c_void_p
-            lang_id = lang_function()
-            lang_inter = tree_sitter.Language(lang_id)
+            lang_inter = lang_config.load_tree_sitter_language(
+                lang.name, lang.so_path, load_library=cdll.LoadLibrary
+            )
             tree_sitter_parser = tree_sitter.Parser(lang_inter)
             self._ast_parser_cache[cache_key] = tree_sitter_parser
             return tree_sitter_parser
@@ -274,7 +271,7 @@ class GIRParser:
                 util.error_and_quit(
                     f"Error: {e}\n"
                     f"❌ The dependency 'tree-sitter' is not corrent. Please upgrade the 'tree-sitter' Python package:\n"
-                    f"      pip install -r requirements.txt\n"
+                    f"      pip install -e .\n"
                 )
                 sys.exit(-1)
             else:
