@@ -80,7 +80,7 @@ class TestSkillRuntimeEngine(unittest.TestCase):
                 encoding="utf-8",
             )
             (extra / "source_from_code.yaml").write_text(
-                yaml.safe_dump([{"lang": "python", "rules": [{"operation": "call_stmt", "name": "custom_src"}]}]),
+                yaml.safe_dump([{"lang": "python", "rules": [{"unit_path": orig_file, "line_num": 5, "symbol_name": "custom_src"}]}]),
                 encoding="utf-8",
             )
 
@@ -93,9 +93,7 @@ class TestSkillRuntimeEngine(unittest.TestCase):
                     {staged_file: orig_file},
                 )
 
-            self.assertNotEqual(out_root, fake_engine)
-            self.assertTrue((out_root / "src").is_symlink())
-            self.assertTrue((out_root / "lib").is_symlink())
+            self.assertEqual(out_root, fake_engine)
 
             merged_source = yaml.safe_load((out_settings / "source.yaml").read_text(encoding="utf-8"))
             self.assertEqual(merged_source[0]["rules"][0]["unit_path"], staged_file)
@@ -103,8 +101,23 @@ class TestSkillRuntimeEngine(unittest.TestCase):
             self.assertEqual(merged_entry[0]["method_list"], ["main"])
             merged_icall = yaml.safe_load((out_settings / "icall.yaml").read_text(encoding="utf-8"))
             self.assertEqual(merged_icall[0]["method"], "then")
-            merged_code_src = yaml.safe_load((out_root / "default_settings" / "source_from_code.yaml").read_text(encoding="utf-8"))
-            self.assertEqual(merged_code_src[0]["rules"][0]["name"], "custom_src")
+            merged_code_src = yaml.safe_load((out_settings / "source_from_code.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(merged_code_src[0]["rules"][0]["unit_path"], staged_file)
+            self.assertEqual(merged_code_src[0]["rules"][0]["symbol_name"], "custom_src")
+
+            try:
+                from lian.taint.rule_manager import RuleManager
+            except ImportError:
+                RuleManager = None
+            if RuleManager is not None:
+                manager = RuleManager(str(out_settings))
+                self.assertTrue(
+                    any(
+                        r.symbol_name == "custom_src" and r.unit_path == staged_file
+                        for r in manager.all_sources_from_code
+                    ),
+                    f"RuleManager did not load source_from_code.yaml: {manager.all_sources_from_code}",
+                )
 
 
 class TestSkillWorkspaceAndFixes(unittest.TestCase):
@@ -176,6 +189,169 @@ class TestSkillWorkspaceAndFixes(unittest.TestCase):
             self.assertFalse(orphan_gen.exists())
             self.assertIn(str(orphan_gen), report["removed"])
             self.assertNotIn(str(running_gen), report["removed"])
+
+    def test_clean_preserves_active_sync_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = workspace.Workspace(Path(tmp) / "ws")
+            slot = ws.dir / "runs" / "sync123"
+            live_gen = slot / "analysis-live"
+            dead_gen = slot / "analysis-dead"
+            live_gen.mkdir(parents=True)
+            dead_gen.mkdir(parents=True)
+            (live_gen / ".active.pid").write_text(str(os.getpid()), encoding="utf-8")
+            (dead_gen / ".active.pid").write_text("99999999", encoding="utf-8")
+
+            report = ws.clean()
+            self.assertTrue(live_gen.is_dir())
+            self.assertFalse(dead_gen.exists())
+            self.assertIn(str(dead_gen), report["removed"])
+            self.assertNotIn(str(live_gen), report["removed"])
+
+    def test_finalize_job_revalidates_live_pid_without_deleting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = workspace.Workspace(Path(tmp) / "ws")
+            proj = Path(tmp) / "proj"
+            proj.mkdir()
+            slot = ws.dir / "runs" / "job123"
+            gen = slot / "analysis-livejob"
+            gen.mkdir(parents=True)
+            job_file = gen / "job.json"
+            job_data = {
+                "key": "job123", "path": str(proj), "language": "python",
+                "results": str(gen / "lian_workspace"),
+                "done": str(gen / "done.json"), "log": str(gen / "engine.log"),
+                "pid": os.getpid(),
+            }
+            job_file.write_text(json.dumps(job_data), encoding="utf-8")
+
+            stale = {**job_data, "_job_file": str(job_file), "_generation": str(gen), "_state": "lost"}
+            res = ws._finalize_job(stale)
+            self.assertIsInstance(res, dict)
+            self.assertTrue(res.get("_still_running"))
+            self.assertTrue(gen.is_dir())
+
+            st = ws.status(str(proj), "python", wait=False)
+            self.assertEqual(st["status"], "running")
+
+    def test_query_trace_and_flows_forward_language_on_multilang_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_dir = Path(tmp) / "ws"
+            ws = workspace.Workspace(ws_dir)
+            ws.save_runs({"current": "py-run", "runs": {
+                "py-run": {
+                    "key": "py-run", "path": tmp, "language": "python",
+                    "results": tmp, "snapshot": "s1", "finished": "2026-01-01",
+                },
+                "js-run": {
+                    "key": "js-run", "path": tmp, "language": "javascript",
+                    "results": tmp, "snapshot": "s2", "finished": "2026-01-02",
+                },
+            }})
+            calls = []
+
+            def fake_trace(self, path, sf, sl, ss, uf, ul, us, language=None):
+                calls.append(("trace_value", language))
+                return {"status": "observed", "source": {"file": sf, "line": sl, "symbol": ss},
+                        "use": {"file": uf, "line": ul, "symbol": us},
+                        "paths": [], "paths_omitted": 0, "reaching_definitions": []}
+
+            def fake_from(self, path, sf, sl, ss, language=None):
+                calls.append(("flows_from", language))
+                return {"status": "observed", "source": {"file": sf, "line": sl, "symbol": ss},
+                        "uses": [], "uses_omitted": 0, "paths": []}
+
+            def fake_to(self, path, uf, ul, us, language=None):
+                calls.append(("flows_to", language))
+                return {"status": "observed", "use": {"file": uf, "line": ul, "symbol": us},
+                        "sources": [], "sources_omitted": 0, "paths": []}
+
+            with patch.object(queries.QueryService, "trace_value", fake_trace), \
+                 patch.object(queries.QueryService, "flows_from", fake_from), \
+                 patch.object(queries.QueryService, "flows_to", fake_to):
+                for kind, extra_args, kw in (
+                    ("trace-value", dict(source_file="a.js", source_line=1, source_symbol="x",
+                                         use_file="a.js", use_line=2, use_symbol="y"),
+                     dict(source_file="a.js", source_line=1, source_symbol="x",
+                          use_file="a.js", use_line=2, use_symbol="y")),
+                    ("flows-from", dict(source_file="a.js", source_line=1, source_symbol="x"),
+                     dict(source_file="a.js", source_line=1, source_symbol="x")),
+                    ("flows-to", dict(use_file="a.js", use_line=2, use_symbol="y"),
+                     dict(use_file="a.js", use_line=2, use_symbol="y")),
+                ):
+                    ns = SimpleNamespace(
+                        query_command=kind, json=True, workspace=str(ws_dir),
+                        run_id=None, project=tmp, language="javascript", path=tmp, **extra_args,
+                    )
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(cli.run_query(ns), errors.EXIT_OK)
+                    res = api.query(kind, workspace=ws_dir, project=tmp, language="javascript", path=tmp, **kw)
+                    self.assertEqual(res["status"], "observed")
+
+            self.assertEqual(
+                calls,
+                [
+                    ("trace_value", "javascript"), ("trace_value", "javascript"),
+                    ("flows_from", "javascript"), ("flows_from", "javascript"),
+                    ("flows_to", "javascript"), ("flows_to", "javascript"),
+                ],
+            )
+            try:
+                from lian_skill_runtime.agent import mcp_server
+            except ImportError:
+                mcp_server = None
+            if mcp_server is not None:
+                for fn in (mcp_server.trace_value, mcp_server.flows_from, mcp_server.flows_to):
+                    self.assertIn("language", inspect.signature(fn).parameters)
+
+    def test_project_snapshot_does_not_cache_within_racy_window(self):
+        from lian_skill_runtime.agent import value_trace
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fresh = root / "fresh.py"
+            fresh.write_text("x = 1\n", encoding="utf-8")
+            old = root / "old.py"
+            old.write_text("y = 2\n", encoding="utf-8")
+            past = time.time() - 10.0
+            os.utime(old, (past, past))
+
+            fresh_key = str(fresh.resolve())
+            old_key = str(old.resolve())
+            value_trace._STAT_HASH_CACHE.pop(fresh_key, None)
+            value_trace._STAT_HASH_CACHE.pop(old_key, None)
+            try:
+                value_trace.project_snapshot(str(fresh), [".py"])
+                self.assertNotIn(fresh_key, value_trace._STAT_HASH_CACHE)
+                value_trace.project_snapshot(str(old), [".py"])
+                self.assertIn(old_key, value_trace._STAT_HASH_CACHE)
+            finally:
+                value_trace._STAT_HASH_CACHE.pop(fresh_key, None)
+                value_trace._STAT_HASH_CACHE.pop(old_key, None)
+
+    def test_is_parser_available_supports_pypi_grammars_without_so(self):
+        from lian_skill_runtime import capabilities as caps_mod
+        from lian.config import config
+
+        def fake_find_spec(name, *args, **kwargs):
+            return object() if name == "tree_sitter_python" else None
+
+        with tempfile.TemporaryDirectory() as empty_so_dir:
+            with patch.object(engine, "load_engine", return_value=None), \
+                 patch.object(caps_mod, "load_engine", return_value=None), \
+                 patch.object(config, "LANG_SO_DIR", empty_so_dir), \
+                 patch.object(importlib.util, "find_spec", side_effect=fake_find_spec), \
+                 patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LIAN_PARSER_BACKEND", None)
+                self.assertTrue(engine.is_parser_available("python"))
+                caps = caps_mod.current_capabilities()
+                self.assertTrue(caps["parse"]["python"]["available"])
+            with patch.object(engine, "load_engine", return_value=None), \
+                 patch.object(caps_mod, "load_engine", return_value=None), \
+                 patch.object(config, "LANG_SO_DIR", empty_so_dir), \
+                 patch.object(importlib.util, "find_spec", side_effect=fake_find_spec), \
+                 patch.dict(os.environ, {"LIAN_PARSER_BACKEND": "so"}, clear=False):
+                self.assertFalse(engine.is_parser_available("python"))
 
     def test_cli_query_error_uses_subcommand_name(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -532,8 +708,18 @@ class TestSkillEndToEnd(unittest.TestCase):
                 flows = svc.list_taint_flows()
                 self.assertGreaterEqual(flows["total_flows"], 1)
                 trace = svc.trace_value(str(proj), "app.py", 9, "user", "app.py", 6, "y")
-                self.assertIn(trace["status"], ("observed", "no_path_observed", "insufficient_evidence"))
+                self.assertEqual(trace["status"], "observed")
                 self.assertTrue(svc.annotate_flows(1))
+
+                expected_app = str((proj / "app.py").resolve())
+                taint_json = Path(ws.current_run_info()["results"]) / "taint" / "taint_data_flow.json"
+                saved_flows = json.loads(taint_json.read_text(encoding="utf-8"))
+                self.assertTrue(saved_flows)
+                for flow in saved_flows:
+                    self.assertEqual(flow["source_file_path"], expected_app)
+                    self.assertEqual(flow["sink_file_path"], expected_app)
+                    for step in flow.get("data_flow") or ():
+                        self.assertEqual(step["file_path"], expected_app)
 
     def test_value_trace_cross_file_expr_and_ordered_flows_to(self):
         try:
@@ -779,6 +965,13 @@ class TestSkillEndToEnd(unittest.TestCase):
                 self.assertNotEqual(t_drop["status"], "observed")
 
     def test_value_trace_flow_sensitivity_sibling_isolation_and_lock_guard(self):
+        try:
+            import networkx  # noqa: F401
+            import pandas  # noqa: F401
+            import tree_sitter  # noqa: F401
+            import yaml  # noqa: F401
+        except ImportError:
+            self.skipTest("Lian engine dependencies not installed in this Python interpreter")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ws = workspace.Workspace(root / "ws_lock")

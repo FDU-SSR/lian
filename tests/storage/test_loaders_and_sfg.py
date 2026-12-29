@@ -155,9 +155,6 @@ class TestSearchGraph(unittest.TestCase):
         search.graph = self.graph
         self.assertEqual(search.backward_search(3, Test().test), {11, 12, 211, 212})
 
-    def test_pre_process_graph(self):
-        pass
-
 
 class TestLoaderCachingAndIsolation(unittest.TestCase):
     def test_general_loader_cache_on_export_false_does_not_retain_bundle(self):

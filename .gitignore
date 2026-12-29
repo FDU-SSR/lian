@@ -319,7 +319,6 @@ results/
 
 /tests/tmp/
 /tests/inc/
-/tests/incremental/
 /tests/benchmark_results/
 .cache
 

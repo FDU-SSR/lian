@@ -41,6 +41,15 @@ def engine_environment(root: Path = ENGINE_ROOT) -> dict[str, str]:
     return dict(os.environ, PYTHONPATH=str(root / "src"), PYTHONUTF8="1")
 
 
+def is_parser_available(language: str, key: str | None = None) -> bool:
+    load_engine()
+    from lian.config import config, lang_config
+    from lian_skill_runtime.platform_rules import parser_path
+
+    so_file = str(parser_path(Path(config.LANG_SO_DIR), language, key))
+    return bool(lang_config.is_language_available(language, so_path=so_file))
+
+
 def _stage_input(path: Path, directory: Path, language: str, scan: dict) -> dict[str, str]:
     from lian_skill_runtime.agent.languages import extensions_for, scan_files
 
@@ -83,28 +92,18 @@ def _settings(options: dict, scratch: Path, originals: dict[str, str]) -> tuple[
         target.write_text(yaml.safe_dump([*(base or []), *injected], sort_keys=False),
                           encoding="utf-8")
 
-    for filename in ("source.yaml", "sink.yaml", "propagation.yaml", "entry.yaml", "icall.yaml"):
+    for filename in (
+        "source.yaml",
+        "sink.yaml",
+        "propagation.yaml",
+        "entry.yaml",
+        "icall.yaml",
+        "source_from_code.yaml",
+        "sink_from_code.yaml",
+    ):
         if (additional / filename).is_file():
             merge(filename, settings / filename)
-    code_rules = [name for name in ("source_from_code.yaml", "sink_from_code.yaml")
-                  if (additional / name).is_file()]
-    # The original engine resolves these rules relative to its own checkout.
-    root = ENGINE_ROOT
-    if code_rules:
-        root = scratch / "engine"
-        root.mkdir(parents=True, exist_ok=True)
-        for name in ("src", "lib"):
-            src_dir = ENGINE_ROOT / name
-            dst_dir = root / name
-            if src_dir.exists() and not dst_dir.exists():
-                try:
-                    os.symlink(src_dir, dst_dir, target_is_directory=True)
-                except OSError:
-                    shutil.copytree(src_dir, dst_dir)
-        shutil.copytree(ENGINE_ROOT / "default_settings", root / "default_settings")
-        for filename in code_rules:
-            merge(filename, root / "default_settings" / filename)
-    return root, settings
+    return ENGINE_ROOT, settings
 
 
 def _restore_original_paths(results: Path, originals: dict[str, str]) -> None:
@@ -112,6 +111,24 @@ def _restore_original_paths(results: Path, originals: dict[str, str]) -> None:
     import sqlite3
     load_engine()
     from lian.config.config import FRONTEND_DIR, METADATA_DB_PATH, MODULE_SYMBOLS_PATH
+
+    path_map = dict(originals)
+
+    def _resolve_original(value):
+        if not isinstance(value, str) or not value:
+            return value
+        if value in originals:
+            return originals[value]
+        return originals.get(str(Path(value).resolve()), value)
+
+    def _record_alias(alias_path, target_path) -> None:
+        if (
+            isinstance(alias_path, str) and alias_path
+            and isinstance(target_path, str) and target_path
+            and alias_path != target_path
+        ):
+            path_map[alias_path] = target_path
+            path_map[str(Path(alias_path).resolve())] = target_path
 
     db_path = results / METADATA_DB_PATH
     if db_path.is_file():
@@ -122,8 +139,10 @@ def _restore_original_paths(results: Path, originals: dict[str, str]) -> None:
             ).fetchall()
             updates = []
             for module_id, orig_path, unit_path in rows:
-                new_orig = originals.get(orig_path, orig_path) if isinstance(orig_path, str) else orig_path
-                new_unit = originals.get(unit_path, unit_path) if isinstance(unit_path, str) else unit_path
+                new_orig = _resolve_original(orig_path)
+                new_unit = _resolve_original(unit_path)
+                _record_alias(orig_path, new_orig)
+                _record_alias(unit_path, new_orig)
                 if new_orig != orig_path or new_unit != unit_path:
                     updates.append((new_orig, new_unit, module_id))
             if updates:
@@ -138,11 +157,15 @@ def _restore_original_paths(results: Path, originals: dict[str, str]) -> None:
         import pandas as pd
         table = results / FRONTEND_DIR / MODULE_SYMBOLS_PATH
         frame = pd.read_feather(table)
+        orig_col = frame["original_path"] if "original_path" in frame else ()
+        unit_col = frame["unit_path"] if "unit_path" in frame else ()
+        for orig_path, unit_path in zip(orig_col, unit_col):
+            new_orig = _resolve_original(orig_path)
+            _record_alias(orig_path, new_orig)
+            _record_alias(unit_path, new_orig)
         for column in ("original_path", "unit_path"):
             if column in frame:
-                frame[column] = frame[column].map(
-                    lambda path: originals.get(path, path) if isinstance(path, str) else path
-                )
+                frame[column] = frame[column].map(_resolve_original)
         frame.to_feather(table)
 
     taint_json = results / "taint" / "taint_data_flow.json"
@@ -152,10 +175,10 @@ def _restore_original_paths(results: Path, originals: dict[str, str]) -> None:
         def _map_path(value):
             if not isinstance(value, str) or not value:
                 return value
-            if value in originals:
-                return originals[value]
+            if value in path_map:
+                return path_map[value]
             resolved = str(Path(value).resolve())
-            return originals.get(resolved, value)
+            return path_map.get(resolved, value)
 
         flows = json.loads(taint_json.read_text(encoding="utf-8"))
         changed = False

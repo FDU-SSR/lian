@@ -56,9 +56,10 @@ def project_snapshot(path, extensions, *, include=None, respect_gitignore=True):
                 for chunk in iter(lambda: stream.read(128 * 1024), b""):
                     contents.update(chunk)
             file_digest = contents.hexdigest()
-            if len(_STAT_HASH_CACHE) >= _STAT_HASH_CACHE_MAX:
-                _STAT_HASH_CACHE.clear()
-            _STAT_HASH_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, file_digest)
+            if now_ns - st.st_mtime_ns > _RACY_WINDOW_NS:
+                if len(_STAT_HASH_CACHE) >= _STAT_HASH_CACHE_MAX:
+                    _STAT_HASH_CACHE.clear()
+                _STAT_HASH_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, file_digest)
         name = file.name if file == root else file.relative_to(root).as_posix()
         snapshot.update(json.dumps([name, file_digest]).encode("utf-8"))
     return snapshot.hexdigest()

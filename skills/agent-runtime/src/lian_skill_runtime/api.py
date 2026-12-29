@@ -32,6 +32,7 @@ from lian_skill_runtime.agent import cli as _cli
 from lian_skill_runtime.agent.errors import EXIT_ENV, EXIT_USAGE, LianError
 from lian_skill_runtime.agent.queries import QueryService
 from lian_skill_runtime.agent.workspace import Workspace, normalize_options
+from lian_skill_runtime.engine import is_parser_available
 
 __all__ = ["analyze", "status", "query", "capabilities", "__version__"]
 
@@ -64,7 +65,7 @@ def analyze(path: str, language: str | None = None, *, workspace: str | os.PathL
         if not os.path.exists(full):
             raise LianError(f"{full} does not exist", code=EXIT_USAGE)
         chosen = _cli.choose_language(full, language, include, respect_gitignore)
-        if not _cli.parser_for(chosen).is_file():
+        if not is_parser_available(chosen):
             raise LianError(f"Lian has no compiled {chosen} parser on this computer.",
                             code=EXIT_ENV,
                             fix="Install a wheel/checkout that ships the parser for this platform and language.")
@@ -92,6 +93,8 @@ def analyze(path: str, language: str | None = None, *, workspace: str | os.PathL
         return _cli.envelope("analyze", {**result, "workspace": str(ws.dir)})
     except LianError as error:
         return _error(command, error)
+    finally:
+        ws.clear_loader_cache()
 
 
 def status(project: str, language: str | None = None, *, workspace: str | os.PathLike | None = None,
@@ -104,6 +107,8 @@ def status(project: str, language: str | None = None, *, workspace: str | os.Pat
         return _cli.envelope("status", {**result, "workspace": str(ws.dir)})
     except LianError as error:
         return _error(command, error)
+    finally:
+        ws.clear_loader_cache()
 
 
 def _require(kwargs: dict, name: str):
@@ -130,11 +135,11 @@ def query(what: str, *, workspace: str | os.PathLike | None = None,
     """
     kind = str(what).replace("_", "-")
     command = f"query {kind}"
+    ws = Workspace(workspace)
     try:
-        ws = Workspace(workspace)
-        run = ws.select_run(run_id, project, language) if (run_id or project) else None
-        service = QueryService(ws, run)
         with ws.lock(exclusive=False):
+            run = ws.select_run(run_id, project, language) if (run_id or project) else None
+            service = QueryService(ws, run)
             if kind == "methods":
                 result = service.list_methods(params.get("file", ""), params.get("name_contains", ""),
                                               _as_int(params.get("offset", 0), "offset"),
@@ -174,17 +179,19 @@ def query(what: str, *, workspace: str | os.PathLike | None = None,
                     str(_require(params, "path")), str(_require(params, "source_file")),
                     _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")),
                     str(_require(params, "use_file")), _as_int(_require(params, "use_line"), "use_line"),
-                    str(_require(params, "use_symbol")))
+                    str(_require(params, "use_symbol")), language=language)
                 return _cli.envelope(command, result)
             if kind == "flows-from":
                 result = service.flows_from(
                     str(_require(params, "path")), str(_require(params, "source_file")),
-                    _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")))
+                    _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")),
+                    language=language)
                 return _cli.envelope(command, result)
             if kind == "flows-to":
                 result = service.flows_to(
                     str(_require(params, "path")), str(_require(params, "use_file")),
-                    _as_int(_require(params, "use_line"), "use_line"), str(_require(params, "use_symbol")))
+                    _as_int(_require(params, "use_line"), "use_line"), str(_require(params, "use_symbol")),
+                    language=language)
                 return _cli.envelope(command, result)
             if kind == "taint-flows":
                 result = service.list_taint_flows(params.get("file", ""))
@@ -211,3 +218,5 @@ def query(what: str, *, workspace: str | os.PathLike | None = None,
             raise LianError(f"unknown query command: {kind}", code=EXIT_USAGE)
     except LianError as error:
         return _error(command, error)
+    finally:
+        ws.clear_loader_cache()

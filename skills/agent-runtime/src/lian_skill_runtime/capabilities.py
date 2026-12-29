@@ -15,8 +15,8 @@ from importlib import resources
 from pathlib import Path
 
 from lian_skill_runtime import __version__
-from lian_skill_runtime.engine import load_engine
-from lian_skill_runtime.platform_rules import parser_path, platform_key
+from lian_skill_runtime.engine import is_parser_available, load_engine
+from lian_skill_runtime.platform_rules import platform_key
 
 
 def load_capabilities() -> dict:
@@ -44,7 +44,7 @@ def current_capabilities() -> dict:
     missing = []
     for language, meta in raw_parse.items():
         meta = meta if isinstance(meta, dict) else {"verified": bool(meta), "version": ""}
-        exists = parser_path(parser_dir, language, key).is_file()
+        exists = is_parser_available(language, key)
         if exists:
             available.append(language)
         elif meta.get("verified"):

@@ -27,7 +27,9 @@ from lian_skill_runtime.agent.languages import (
 )
 from lian_skill_runtime.agent.queries import QueryService
 from lian_skill_runtime.agent.workspace import DEFAULT_TIMEOUT, Workspace, normalize_options, run_key
-from lian_skill_runtime.engine import ENGINE_ROOT, engine_environment, engine_main_path, load_engine
+from lian_skill_runtime.engine import (
+    ENGINE_ROOT, engine_environment, engine_main_path, is_parser_available, load_engine,
+)
 
 COMMANDS = {"doctor", "capabilities", "analyze", "status", "query", "runs", "workspace", "mcp"}
 
@@ -259,7 +261,7 @@ def run_analyze(args) -> int:
     if not os.path.exists(path):
         raise LianError(f"{path} does not exist", code=EXIT_USAGE)
     language = choose_language(path, args.language, include, respect)
-    if not parser_for(language).is_file():
+    if not is_parser_available(language):
         from lian_skill_runtime.platform_rules import platform_label
         raise LianError(f"Lian has no compiled {language} parser on this computer.",
                         code=EXIT_ENV,
@@ -325,8 +327,8 @@ def run_status(args) -> int:
 # query
 # ---------------------------------------------------------------------------
 
-def _service(args) -> QueryService:
-    ws = workspace_for(args)
+def _service(args, ws: Workspace | None = None) -> QueryService:
+    ws = ws if ws is not None else workspace_for(args)
     run = None
     if getattr(args, "run_id", None) or getattr(args, "project", None):
         run = ws.select_run(getattr(args, "run_id", None), getattr(args, "project", None),
@@ -336,12 +338,15 @@ def _service(args) -> QueryService:
 
 def run_query(args) -> int:
     command = f"query {args.query_command}"
+    ws = workspace_for(args)
     try:
-        service = _service(args)
-        with service.ws.lock(exclusive=False):
+        with ws.lock(exclusive=False):
+            service = _service(args, ws)
             return _dispatch_query(args, service, command)
     except LianError as error:
         return fail(args, command, error)
+    finally:
+        ws.clear_loader_cache()
 
 
 def _dispatch_query(args, service: QueryService, command: str) -> int:
@@ -407,7 +412,8 @@ def _dispatch_query(args, service: QueryService, command: str) -> int:
         return EXIT_OK
     if kind == "trace-value":
         result = service.trace_value(args.path, args.source_file, args.source_line, args.source_symbol,
-                                     args.use_file, args.use_line, args.use_symbol)
+                                     args.use_file, args.use_line, args.use_symbol,
+                                     language=getattr(args, "language", None))
         payload = envelope(command, result)
         lines = [f"status: {result['status']}",
                  f"source: {result['source']['file']}:{result['source']['line']}  {result['source']['symbol']}",
@@ -421,7 +427,8 @@ def _dispatch_query(args, service: QueryService, command: str) -> int:
         emit(args, payload, "\n".join(lines))
         return EXIT_OK
     if kind == "flows-from":
-        result = service.flows_from(args.path, args.source_file, args.source_line, args.source_symbol)
+        result = service.flows_from(args.path, args.source_file, args.source_line, args.source_symbol,
+                                    language=getattr(args, "language", None))
         payload = envelope(command, result)
         lines = [f"status: {result['status']}",
                  f"source: {result['source']['file']}:{result['source']['line']}  {result['source']['symbol']}",
@@ -434,7 +441,8 @@ def _dispatch_query(args, service: QueryService, command: str) -> int:
         emit(args, payload, "\n".join(lines))
         return EXIT_OK
     if kind == "flows-to":
-        result = service.flows_to(args.path, args.use_file, args.use_line, args.use_symbol)
+        result = service.flows_to(args.path, args.use_file, args.use_line, args.use_symbol,
+                                  language=getattr(args, "language", None))
         payload = envelope(command, result)
         lines = [f"status: {result['status']}",
                  f"use: {result['use']['file']}:{result['use']['line']}  {result['use']['symbol']}",

@@ -216,6 +216,7 @@ class Workspace:
             raise LianError("There are no lian results yet. Run `lian analyze <path>` (or the run_lian MCP tool) first.",
                             code=EXIT_STATE)
         if self._loaded["results"] != run["results"]:
+            self.clear_loader_cache()
             with contextlib.redirect_stdout(sys.stderr):
                 load_engine()
                 from lian.args_parser import ArgsParser
@@ -384,10 +385,8 @@ class Workspace:
         if not exts:
             raise LianError(f"Unsupported language {language}. Use one of: {', '.join(supported_languages())}.",
                             code=EXIT_USAGE)
-        load_engine()
-        from lian.config import config
-        from lian_skill_runtime.platform_rules import parser_path
-        if not parser_path(Path(config.LANG_SO_DIR), language).is_file():
+        from lian_skill_runtime.engine import is_parser_available
+        if not is_parser_available(language):
             raise LianError(f"Lian has no compiled {language} parser on this computer.", code=EXIT_ENV,
                             fix="Install a wheel/checkout that ships the parser for this platform and language.")
         options = normalize_options(options)
@@ -410,9 +409,12 @@ class Workspace:
                         "taint_flows": existing.get("taint_flows", 0), "seconds": 0,
                         "saved_runs": len(data["runs"]), "run_id": key, "status": "reused",
                     }
-        slot = self.dir / "runs" / key
-        slot.mkdir(parents=True, exist_ok=True)
-        generation = Path(tempfile.mkdtemp(prefix="analysis-", dir=str(slot)))
+        with self.lock(exclusive=True):
+            slot = self.dir / "runs" / key
+            slot.mkdir(parents=True, exist_ok=True)
+            generation = Path(tempfile.mkdtemp(prefix="analysis-", dir=str(slot)))
+            active_marker = generation / ".active.pid"
+            active_marker.write_text(str(os.getpid()), encoding="utf-8")
         results = str(generation / "lian_workspace")
         scan = {"include": include, "respect_gitignore": respect_gitignore}
         started = time.time()
@@ -433,12 +435,14 @@ class Workspace:
             meta = {"path": path, "language": language, "key": key, "results": results,
                     "snapshot": snapshot, "options": options, "scan": scan}
             with self.lock(exclusive=True):
+                active_marker.unlink(missing_ok=True)
                 return self._publish(meta, log, started, generation)
         finally:
             with self.lock(exclusive=True):
+                active_marker.unlink(missing_ok=True)
                 published = self.load_runs()["runs"].get(key)
-            if not published or published.get("results") != results:
-                shutil.rmtree(generation, ignore_errors=True)
+                if not published or published.get("results") != results:
+                    shutil.rmtree(generation, ignore_errors=True)
 
     # -- async analysis jobs ------------------------------------------------------
     def _jobs(self) -> list[dict]:
@@ -555,21 +559,48 @@ class Workspace:
                 "pid": process.pid, "log": log, "job_file": str(job_file),
                 "note": "Use `lian status --project <path> --wait` to collect the result."}
 
+    def _is_active_sync_generation(self, generation: Path) -> bool:
+        marker = generation / ".active.pid"
+        if not marker.is_file():
+            return False
+        try:
+            return self._pid_alive(marker.read_text(encoding="utf-8").strip())
+        except OSError:
+            return False
+
     def _finalize_job(self, job: dict) -> dict | None:
-        if not Path(job["_job_file"]).is_file():
+        job_file = Path(job["_job_file"])
+        if not job_file.is_file():
             return None
-        done = job.get("_done") or {}
-        log_path = Path(job.get("log", ""))
+        try:
+            fresh = json.loads(job_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        fresh["_job_file"] = str(job_file)
+        fresh["_generation"] = str(job_file.parent)
+        done_path = Path(fresh.get("done", ""))
+        if done_path.is_file():
+            try:
+                done = json.loads(done_path.read_text(encoding="utf-8")) or {}
+            except (OSError, json.JSONDecodeError):
+                done = {}
+            state = "done"
+        elif self._pid_alive(fresh.get("pid")):
+            return {"_still_running": True, "pid": fresh.get("pid")}
+        else:
+            done = {}
+            state = "lost"
+        log_path = Path(fresh.get("log", ""))
         log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
-        results = job["results"]
-        generation = Path(job["_generation"])
-        if job.get("_state") == "lost":
+        results = fresh["results"]
+        generation = Path(fresh["_generation"])
+        if state == "lost":
             shutil.rmtree(generation, ignore_errors=True)
             raise LianError("The background analysis exited without producing a result.",
-                            code=EXIT_ANALYSIS, fix=f"Inspect {log_path} or rerun `lian analyze {job['path']}`.")
+                            code=EXIT_ANALYSIS, fix=f"Inspect {log_path} or rerun `lian analyze {fresh['path']}`.")
         if done.get("returncode", 1) != 0 or done.get("error"):
             shutil.rmtree(generation, ignore_errors=True)
-            message = self._engine_error(log, 1, job["language"], job["path"], int(job.get("timeout", DEFAULT_TIMEOUT)))
+            message = self._engine_error(log, 1, fresh["language"], fresh["path"], int(fresh.get("timeout", DEFAULT_TIMEOUT)))
             if done.get("error"):
                 message = f"Background analysis failed: {done['error']}\n{message}"
             raise LianError(message, code=EXIT_ANALYSIS, fix="Check `lian doctor` or rerun with a smaller folder.")
@@ -577,7 +608,7 @@ class Workspace:
             shutil.rmtree(generation, ignore_errors=True)
             raise LianError("Lian did not produce a frontend workspace.", code=EXIT_ANALYSIS)
         try:
-            result = self._publish(job, log, 0, generation, seconds=done.get("seconds"))
+            result = self._publish(fresh, log, 0, generation, seconds=done.get("seconds"))
         except LianError:
             shutil.rmtree(generation, ignore_errors=True)
             raise
@@ -592,14 +623,18 @@ class Workspace:
     def status(self, project: str, language: str | None = None, wait: bool = False,
                timeout: int = DEFAULT_TIMEOUT) -> dict:
         full = os.path.abspath(os.path.expanduser(project))
-        job = self._find_job(full, language)
+        with self.lock(exclusive=False):
+            job = self._find_job(full, language)
         if job:
             if job.get("_state") in ("done", "lost"):
                 with self.lock(exclusive=True):
-                    self._finalize_job(job)
-                if job.get("_state") == "done":
+                    finalized = self._finalize_job(job)
+                if isinstance(finalized, dict) and finalized.get("_still_running"):
+                    job["_state"] = "running"
+                    job["pid"] = finalized.get("pid")
+                else:
                     job = None
-            elif not wait:
+            if job and job.get("_state") == "running" and not wait:
                 return {"project": full, "status": "running", "run_id": job["key"],
                         "language": job["language"], "pid": job.get("pid"), "log": job.get("log")}
             if job:
@@ -610,10 +645,14 @@ class Workspace:
                                         code=EXIT_ANALYSIS,
                                         fix=f"Check `lian status --project {project}` again, or inspect {job.get('log')}.")
                     time.sleep(1)
-                    job = self._find_job(full, language)
+                    with self.lock(exclusive=False):
+                        job = self._find_job(full, language)
                 if job and job.get("_state") in ("done", "lost"):
                     with self.lock(exclusive=True):
-                        self._finalize_job(job)
+                        finalized = self._finalize_job(job)
+                    if isinstance(finalized, dict) and finalized.get("_still_running"):
+                        return {"project": full, "status": "running", "run_id": job["key"],
+                                "language": job["language"], "pid": finalized.get("pid"), "log": job.get("log")}
         with self.lock(exclusive=False):
             data = self.load_runs()
         runs = [(key, run) for key, run in data["runs"].items()
@@ -708,6 +747,7 @@ class Workspace:
             for generation in sorted(slot.glob("analysis-*")):
                 if (generation.is_dir()
                         and generation.resolve() not in active_gens
+                        and not self._is_active_sync_generation(generation)
                         and not any(Path(r).parent == generation for r in keep_results)):
                     remove_generations.append(generation)
         remove_runs = []
@@ -715,6 +755,12 @@ class Workspace:
             ordered = sorted(runs.items(), key=lambda item: item[1].get("finished", ""), reverse=True)
             for key, run in ordered[keep:]:
                 if key == data.get("current") and keep > 0:
+                    continue
+                slot = self.dir / "runs" / key
+                if slot.is_dir() and any(
+                    g.is_dir() and (g.resolve() in active_gens or self._is_active_sync_generation(g))
+                    for g in slot.glob("analysis-*")
+                ):
                     continue
                 remove_runs.append((key, run))
         removed = []

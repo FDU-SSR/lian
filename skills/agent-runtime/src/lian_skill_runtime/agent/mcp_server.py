@@ -175,7 +175,7 @@ def call_path(from_function: str, to_function: str, from_file: str = "", to_file
 
 @mcp.tool(annotations=_READ_ONLY)
 def trace_value(path: str, source_file: str, source_line: int, source_symbol: str,
-                use_file: str, use_line: int, use_symbol: str) -> dict:
+                use_file: str, use_line: int, use_symbol: str, language: str = "") -> dict:
     """Trace a named Python value from a definition to a use in a saved analysis.
 
     `path` is the full file or project path passed to run_lian. The endpoint files
@@ -186,12 +186,14 @@ def trace_value(path: str, source_file: str, source_line: int, source_symbol: st
     def call():
         with WORKSPACE.lock(exclusive=False):
             return QueryService(WORKSPACE).trace_value(
-                path, source_file, source_line, source_symbol, use_file, use_line, use_symbol)
+                path, source_file, source_line, source_symbol, use_file, use_line, use_symbol,
+                language=language or None)
     return _run(call)
 
 
 @mcp.tool(annotations=_READ_ONLY)
-def flows_from(path: str, source_file: str, source_line: int, source_symbol: str) -> dict:
+def flows_from(path: str, source_file: str, source_line: int, source_symbol: str,
+               language: str = "") -> dict:
     """List every read site reachable from a named Python value definition in a saved analysis.
 
     `path` is the full file or project path passed to run_lian; files are absolute or
@@ -200,12 +202,14 @@ def flows_from(path: str, source_file: str, source_line: int, source_symbol: str
     """
     def call():
         with WORKSPACE.lock(exclusive=False):
-            return QueryService(WORKSPACE).flows_from(path, source_file, source_line, source_symbol)
+            return QueryService(WORKSPACE).flows_from(
+                path, source_file, source_line, source_symbol, language=language or None)
     return _run(call)
 
 
 @mcp.tool(annotations=_READ_ONLY)
-def flows_to(path: str, use_file: str, use_line: int, use_symbol: str) -> dict:
+def flows_to(path: str, use_file: str, use_line: int, use_symbol: str,
+             language: str = "") -> dict:
     """List definition sites that can reach a named Python value use in a saved analysis.
 
     `path` is the full file or project path passed to run_lian; files are absolute or
@@ -215,7 +219,8 @@ def flows_to(path: str, use_file: str, use_line: int, use_symbol: str) -> dict:
     """
     def call():
         with WORKSPACE.lock(exclusive=False):
-            return QueryService(WORKSPACE).flows_to(path, use_file, use_line, use_symbol)
+            return QueryService(WORKSPACE).flows_to(
+                path, use_file, use_line, use_symbol, language=language or None)
     return _run(call)
 
 
