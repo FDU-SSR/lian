@@ -12,8 +12,15 @@ fi
 export PYTHONPATH="$ROOT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
 if [[ $# -eq 0 ]]; then
-    "$PYTHON" "$ROOT_DIR/src/lian/main.py" run --help
+    "$PYTHON" -m lian.main --help
     exit 1
 fi
 
-exec "$PYTHON" "$ROOT_DIR/src/lian/main.py" run "$@"
+case "$1" in
+    run|semantic|taint|lang|-h|--help)
+        exec "$PYTHON" -m lian.main "$@"
+        ;;
+    *)
+        exec "$PYTHON" -m lian.main run "$@"
+        ;;
+esac

@@ -42,17 +42,26 @@ SEMANTIC_P2_DIR                                              = "semantic_p2"
 SEMANTIC_P3_DIR                                              = "semantic_p3"
 TAINT_OUTPUT_DIR                                             = "taint"
 
-ROOT_DIR                                                     = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
-
-LANG_SO_DIR                                                  = os.path.join(ROOT_DIR, "lib")
-
-SRC_LIAN_DIR                                                 = os.path.join(ROOT_DIR, "src/lian")
-EXTERNS_MOCK_CODE_DIR                                        = os.path.join(SRC_LIAN_DIR, "externs/mock")
-EXTERN_RULES_DIR                                             = os.path.join(SRC_LIAN_DIR, "externs/rules")
-MOCK_METHOD_NAME_SEPARATOR                                   = "_1_"
-
-DEFAULT_SETTINGS                                             = os.path.join(ROOT_DIR, "default_settings")
-DEFAULT_SETTINGS_PATH                                        = DEFAULT_SETTINGS
+SRC_LIAN_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+ROOT_DIR = (
+    os.path.dirname(os.path.dirname(SRC_LIAN_DIR))
+    if os.path.basename(os.path.dirname(SRC_LIAN_DIR)) == "src"
+    else SRC_LIAN_DIR
+)
+LANG_SO_DIR = os.environ.get("LIAN_LIB_DIR") or (
+    os.path.join(ROOT_DIR, "lib")
+    if os.path.isdir(os.path.join(ROOT_DIR, "lib"))
+    else os.path.join(SRC_LIAN_DIR, "lib")
+)
+EXTERNS_MOCK_CODE_DIR = os.path.join(SRC_LIAN_DIR, "externs", "mock")
+EXTERN_RULES_DIR = os.path.join(SRC_LIAN_DIR, "externs", "rules")
+MOCK_METHOD_NAME_SEPARATOR = "_1_"
+DEFAULT_SETTINGS = os.environ.get("LIAN_DEFAULT_SETTINGS") or (
+    os.path.join(ROOT_DIR, "default_settings")
+    if os.path.isdir(os.path.join(ROOT_DIR, "default_settings"))
+    else os.path.join(SRC_LIAN_DIR, "default_settings")
+)
+DEFAULT_SETTINGS_PATH = DEFAULT_SETTINGS
 
 BUNDLE_CACHE_CAPACITY                                        = 256
 P1_BUNDLE_CACHE_CAPACITY                                     = 32

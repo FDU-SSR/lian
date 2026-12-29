@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lian"
+version = "0.1.0"
+description = "Unified multi-language program analysis and taint analysis framework"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = [
+    "tree-sitter==0.25.2",
+    "pandas",
+    "pyarrow",
+    "networkx",
+    "numpy",
+    "PyYAML",
+]
+
+[project.optional-dependencies]
+ui = ["streamlit", "matplotlib"]
+mcp = ["mcp>=1.0"]
+dev = ["line_profiler"]
+all = ["streamlit", "matplotlib", "mcp>=1.0"]
+
+[project.scripts]
+lian = "lian.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["lian*"]
+
+[tool.setuptools.package-data]
+lian = ["externs/**/*", "events/**/*"]

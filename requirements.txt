@@ -1,18 +1,11 @@
-setuptools
-# profiling for testing
-line_profiler
-# the frontend for code parsing
+# Core CLI dependencies.
+# Recommended install:
+#   pip install -e .          # CLI only
+#   pip install -e ".[ui]"    # CLI + Streamlit Web UI
+#   pip install -e ".[mcp]"   # CLI + MCP agent support
 tree-sitter==0.25.2
-# for data storage and manipulation
 pandas
 pyarrow
-# graph visualization
 networkx
-# for math
 numpy
-# for plotting
-matplotlib
-# for configuration
 PyYAML
-# for web app UI
-streamlit
