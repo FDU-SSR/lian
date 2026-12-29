@@ -420,9 +420,10 @@ internal static class Program {
         go_parser.Parser(options, SimpleNamespace(original_path="a.go")).parse_gir(tree.root_node, stmts)
         _, flattened = GIRProcessing(10).flatten(stmts)
         ops = [row.get("operation") for row in flattened]
-        self.assertIn("composite_literal", ops)
-        comp = next(row for row in flattened if row.get("operation") == "composite_literal")
-        self.assertIsInstance(comp.get("composite_body"), str)
+        self.assertIn("new_object", ops)
+        self.assertIn("field_write", ops)
+        fw = next(row for row in flattened if row.get("operation") == "field_write")
+        self.assertEqual(fw.get("field"), "A")
 
     def test_namespace_decl_and_new_set_constants_defined(self):
         self.assertEqual(LIAN_INTERNAL.NAMESPACE_DECL, "%namespace_decl")

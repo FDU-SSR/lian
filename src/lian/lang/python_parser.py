@@ -107,6 +107,8 @@ class Parser(common_parser.Parser):
                 tmp_var = self.tmp_variable()
                 self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": last_assign_result, "operand2": shadow_operand}})
                 last_assign_result = tmp_var
+        if first_part:
+            return '""'
         return last_assign_result
 
     def concatenated_string(self, node: Node, statements: list, replacement):
@@ -518,6 +520,8 @@ class Parser(common_parser.Parser):
 
             else:
                 for child in args.named_children:
+                    if self.is_comment(child):
+                        continue
                     if child.type not in ["list_splat", "dictionary_splat", "keyword_argument"]:
                         shadow_expr = self.parse(child, statements)
                         if shadow_expr:

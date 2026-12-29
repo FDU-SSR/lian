@@ -970,7 +970,16 @@ class Parser(common_parser.Parser):
                     shadow_decl_type_copy = shadow_decl_type
                     attr_copy = attrs.copy()
 
-                    while child_declarator := self.find_child_by_field(declarator, "declarator"):
+                    while True:
+                        if declarator.type == "parenthesized_declarator":
+                            inner = next((c for c in declarator.named_children if not self.is_comment(c)), None)
+                            if inner is None:
+                                break
+                            declarator = inner
+                            continue
+                        child_declarator = self.find_child_by_field(declarator, "declarator")
+                        if child_declarator is None:
+                            break
                         if declarator.type == "pointer_declarator":
                             shadow_decl_type_copy += "*"
                             # 和函数形参中的处理逻辑一样，只保留最内层的type_attr，比如指针数组就是一个数组
@@ -1443,6 +1452,9 @@ class Parser(common_parser.Parser):
             for item in nodes:
                 if item.type == "case_statement" and item.child_count > 0:
                     yield item
+                    nested = [c for c in item.named_children if c.type == "case_statement"]
+                    if nested:
+                        yield from _iter_switch_cases(nested)
                 elif item.type in ("preproc_ifdef", "preproc_if", "preproc_else", "preproc_elif"):
                     yield from _iter_switch_cases(item.named_children)
 
@@ -1455,7 +1467,7 @@ class Parser(common_parser.Parser):
                 if case_init != []:
                     statements[-1:-1] = case_init
 
-                body_stmts = [c for c in case.named_children if c != label and not self.is_comment(c)]
+                body_stmts = [c for c in case.named_children if c != label and c.type != "case_statement" and not self.is_comment(c)]
                 if not body_stmts:
                     case_stmt_list.append({"case_stmt": {"condition": shadow_label}})
                 else:
@@ -1468,7 +1480,7 @@ class Parser(common_parser.Parser):
             elif self.read_node_text(case.children[0]) == "default":
                 new_body = []
                 for stmt in case.named_children:
-                    if not self.is_comment(stmt):
+                    if stmt.type != "case_statement" and not self.is_comment(stmt):
                         yield _ParseCall(stmt, new_body)
                 case_stmt_list.append({"default_stmt": {"body": new_body}})
 

@@ -232,7 +232,7 @@ class Parser(common_parser.Parser):
                 for stmt in statements:
                     if "variable_decl" in stmt:
                         gir_node["fields"].append(stmt)
-                    elif "assign_stmt" in stmt:
+                    elif "assign_stmt" in stmt and "operator" not in stmt["assign_stmt"]:
                         field = stmt["assign_stmt"]
                         target_body.append({
                             "field_write": {

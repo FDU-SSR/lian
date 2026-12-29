@@ -3,6 +3,7 @@
 from tree_sitter import Node
 from lian.lang import common_parser
 from lian.config import config
+from lian.config.constants import LIAN_INTERNAL
 class Parser(common_parser.Parser):
     IDENTIFIER_NODE_TYPES = frozenset({"identifier", "statement_identifier"})
     UPDATE_FIELD_NODE_TYPES = frozenset({"member_expression"})
@@ -16,7 +17,7 @@ class Parser(common_parser.Parser):
             "identifier": self.regular_literal,
             "number": self.regular_number_literal,
             "string": self.string_literal,
-            "template_string": self.string_literal,
+            "template_string": self.template_string,
             "template_substitution": self.string_substitution,
             "this": self.this_literal,
             "super": self.super_literal,
@@ -68,7 +69,7 @@ class Parser(common_parser.Parser):
             "object_assignment_pattern": self.assignment_expression,
             "pair_pattern": self.parse_pair_pattern,
             "object_pattern": self.parse_object,
-            "object": self.parse_object,
+            "object": self.new_object,
             "pair": self.parse_pair_pattern,
             "spread_element": self.pattern,
             "arrow_function": self.arrow_function,
@@ -111,6 +112,35 @@ class Parser(common_parser.Parser):
         if getattr(node, "type", None) == "template_string" and len(ret) >= 2 and ret[0] == "`" and ret[-1] == "`":
             ret = f'"{ret[1:-1]}"'
         return self.escape_string(ret)
+
+    def template_string(self, node: Node, statements: list, replacement: list):
+        named_children = [c for c in node.named_children if not self.is_comment(c)]
+        if not any(c.type == "template_substitution" for c in named_children):
+            return self.string_literal(node, statements, replacement)
+
+        parts = []
+        for child in named_children:
+            if child.type == "template_substitution":
+                part = self.string_substitution(child, statements, [])
+            else:
+                raw = self.handle_hex_string(self.read_node_text(child))
+                part = self.escape_string('"' + raw + '"')
+            if part:
+                parts.append(part)
+
+        if not parts:
+            return '""'
+        if len(parts) == 1:
+            tmp_var = self.tmp_variable()
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": parts[0]}})
+            return tmp_var
+
+        acc = parts[0]
+        for part in parts[1:]:
+            tmp_var = self.tmp_variable()
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": acc, "operand2": part}})
+            acc = tmp_var
+        return acc
 
     def string_substitution(self, node: Node, statements: list, replacement: list):
         expr = next((c for c in node.named_children if not self.is_comment(c)), None)
@@ -487,6 +517,44 @@ class Parser(common_parser.Parser):
         tmp_var = self.tmp_variable()
         self.append_stmts(statements, node, {"new_record": {"target": tmp_var}})
         self.append_stmts(statements, node, {"record_write": {"receiver_record": tmp_var, "key": key, "value": value}})
+        return tmp_var
+
+    def new_object(self, node: Node, statements: list):
+        tmp_var = self.tmp_variable()
+        self.append_stmts(statements, node, {"new_object": {"data_type": LIAN_INTERNAL.OBJECT, "target": tmp_var}})
+        pair_count = 0
+        for child in node.named_children:
+            if self.is_comment(child):
+                continue
+            if child.type == "pair":
+                if (
+                    pair_count >= config.MAX_STATE_FIELDS
+                    and self.is_pure_literal_initializer_node(child)
+                ):
+                    continue
+                pair_count += 1
+                key_node = self.find_child_by_field(child, "key") or (child.named_children[0] if child.named_child_count > 0 else None)
+                val_node = self.find_child_by_field(child, "value") or (child.named_children[1] if child.named_child_count > 1 else None)
+                if key_node is None:
+                    shadow_key = ""
+                elif key_node.type == "property_identifier":
+                    shadow_key = self.read_node_text(key_node)
+                else:
+                    shadow_key = self.property_name(key_node, statements)
+                shadow_value = self.parse(val_node, statements) if val_node else ""
+                self.append_stmts(statements, node, {"field_write": {"receiver_object": tmp_var, "field": shadow_key, "source": shadow_value}})
+            elif child.type == "shorthand_property_identifier":
+                name = self.read_node_text(child)
+                self.append_stmts(statements, node, {"field_write": {"receiver_object": tmp_var, "field": name, "source": name}})
+            elif child.type == "method_definition":
+                name_node = self.find_child_by_field(child, "name")
+                shadow_key = self.property_name(name_node, statements) if name_node else ""
+                shadow_val = self.method_declaration(child, statements)
+                self.append_stmts(statements, node, {"field_write": {"receiver_object": tmp_var, "field": shadow_key, "source": shadow_val}})
+            elif child.type == "spread_element":
+                inner = next((c for c in child.named_children if not self.is_comment(c)), None)
+                if inner is not None:
+                    self.append_stmts(statements, node, {"record_extend": {"record": tmp_var, "source": self.parse(inner, statements)}})
         return tmp_var
 
     def parse_object(self, node: Node, statements: list):

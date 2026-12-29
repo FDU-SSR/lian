@@ -95,9 +95,9 @@ class Parser(common_parser.Parser):
         elif re.compile(r'^move.*').match(shadow_opcode):
             v0 = self.read_node_text(regs[0]) if regs else ""
             if "result" in shadow_opcode:
-                self.append_stmts(statements, node, {"assign_stmt": {"target": v0, "operand": self.tmp_return, "operator": "result"}})
+                self.append_stmts(statements, node, {"assign_stmt": {"target": v0, "operand": self.tmp_return}})
             elif "exception" in shadow_opcode:
-                self.append_stmts(statements, node, {"assign_stmt": {"target": v0, "operand": self.tmp_exception, "operator": "exception"}})
+                self.append_stmts(statements, node, {"assign_stmt": {"target": v0, "operand": self.tmp_exception}})
             else:
                 v1 = self.read_node_text(regs[1]) if len(regs) > 1 else ""
                 self.append_stmts(statements, node, {"assign_stmt": {"target": v0, "operand": v1}})
@@ -286,7 +286,7 @@ class Parser(common_parser.Parser):
                 prototype = self.read_node_text(node.named_children[3])
             else:
                 prototype = ""
-            self.append_stmts(statements, node, {"call_stmt": {"target": ret_var, "name": method_name, "args": args_list, "data_type": data_type, "prototype": prototype}})
+            self.append_stmts(statements, node, {"call_stmt": {"target": ret_var, "name": method_name, "positional_args": args_list, "data_type": data_type, "prototype": prototype}})
 
         elif re.compile(r'^rsub.*').match(shadow_opcode):
             dest = self.parse(node.named_children[1], statements)
@@ -404,9 +404,6 @@ class Parser(common_parser.Parser):
         if len(annotation_list):
             for annotation in annotation_list:
                 self.annotation_directive(annotation, statements)
-        elif len(node.named_children) > 1:
-            shadow_value = self.read_node_text(node.named_children[1])
-            self.append_stmts(statements, node, {"assign_stmt": {"target": name, "operand": shadow_value}})
         return name
 
     def parameter_directive(self, node, statements):
@@ -547,7 +544,7 @@ class Parser(common_parser.Parser):
         if exception:
             catch_body = [{"catch_clause": {"exception": exception, "body": [{"goto_stmt": {"name": handler_label}}]}}]
         else:
-            catch_body = [{"catch_stmt": {"body": [{"goto_stmt": {"name": handler_label}}]}}]
+            catch_body = [{"catch_clause": {"body": [{"goto_stmt": {"name": handler_label}}]}}]
         self.append_stmts(statements, node, {"try_stmt": {"body": body, "catch_body": catch_body}})
         removed = len(body)
         if removed > 0:

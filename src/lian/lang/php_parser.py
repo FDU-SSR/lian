@@ -424,7 +424,7 @@ class Parser(common_parser.Parser):
 
             if is_ref:
                 tmp_var2 = self.tmp_variable()
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operand": "&" + shadow_right}})
+                self.append_stmts(statements, node, {"addr_of": {"target": tmp_var2, "source": shadow_right}})
                 self.append_stmts(statements, node, {"field_write": {"receiver_object": shadow_object, "field": field, "source": tmp_var2}})
                 return tmp_var2
 
@@ -451,7 +451,7 @@ class Parser(common_parser.Parser):
 
             if is_ref:
                 tmp_var2 = self.tmp_variable()
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operand": "&" + shadow_right}})
+                self.append_stmts(statements, node, {"addr_of": {"target": tmp_var2, "source": shadow_right}})
                 self.append_stmts(statements, node, {"array_write": {"array": shadow_array, "index": shadow_index, "source": tmp_var2}})
                 return tmp_var2
 
@@ -487,7 +487,7 @@ class Parser(common_parser.Parser):
         shadow_left = self.read_node_text(left)
         if is_ref:
             self.append_stmts(statements, node, {"variable_decl": {"name": shadow_left, "attrs": []}})
-            self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left, "operand": "&" + shadow_right}})
+            self.append_stmts(statements, node, {"addr_of": {"target": shadow_left, "source": shadow_right}})
         elif not shadow_operator:
             self.append_stmts(statements, node, {"variable_decl": {"name": shadow_left, "attrs": []}})
             self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left, "operand": shadow_right}})
@@ -683,12 +683,12 @@ class Parser(common_parser.Parser):
                 shadow_key = self.read_node_text(key)
             elif len(elem_children) == 1:
                 value = elem_children[0]
-                shadow_key = index
+                shadow_key = str(index)
             else:
                 continue
 
             shadow_child = self.parse(value, statements)
-            self.append_stmts(statements, node, {"field_write": {"receiver_object": tmp_var, "field": str(shadow_key), "source": shadow_child}})
+            self.append_stmts(statements, node, {"array_write": {"array": tmp_var, "index": shadow_key, "source": shadow_child}})
             index += 1
 
         return tmp_var
@@ -1050,7 +1050,7 @@ class Parser(common_parser.Parser):
             self.parse(except_clause_body, shadow_except_clause_body)
 
             except_clause["body"] = shadow_except_clause_body
-            catch_body.append({"catch_stmt": except_clause})
+            catch_body.append({"catch_clause": except_clause})
 
         try_op["catch_body"] = catch_body
 

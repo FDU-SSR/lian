@@ -17,6 +17,11 @@ class Parser(common_parser.Parser):
             "array": self.array,
             "hash": self.hash,
             "hash_key_symbol": self.regular_literal,
+            "simple_symbol": self.regular_literal,
+            "delimited_symbol": self.regular_literal,
+            "nil": self.regular_literal,
+            "class_variable": self.regular_literal,
+            "global_variable": self.regular_literal,
         }
         self._declaration_map = {
             "method": self.method_declaration,
@@ -72,12 +77,33 @@ class Parser(common_parser.Parser):
         return value
 
     def string_literal(self, node, statements, replacement):
-        replacement = []
-        for child in node.named_children:
-            self.parse(child, statements, replacement)
+        named_children = [c for c in node.named_children if not self.is_comment(c)]
+        if not any(c.type == "interpolation" for c in named_children):
+            return self.escape_string(self.read_node_text(node))
 
-        ret = self.read_node_text(node)
-        return self.escape_string(ret)
+        parts = []
+        for child in named_children:
+            if child.type == "interpolation":
+                inner = next((c for c in child.named_children if not self.is_comment(c)), None)
+                part = self.parse(inner, statements) if inner is not None else ""
+            else:
+                part = self.escape_string('"' + self.read_node_text(child) + '"')
+            if part:
+                parts.append(part)
+
+        if not parts:
+            return '""'
+        if len(parts) == 1:
+            tmp_var = self.tmp_variable()
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": parts[0]}})
+            return tmp_var
+
+        acc = parts[0]
+        for part in parts[1:]:
+            tmp_var = self.tmp_variable()
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": acc, "operand2": part}})
+            acc = tmp_var
+        return acc
 
     def array(self, node, statements, replacement):
         tmp_var = self.tmp_variable()
@@ -165,9 +191,23 @@ class Parser(common_parser.Parser):
         child = self.find_child_by_field(node, "body")
         if child:
             if child.type == "body_statement":
-                for stmt in child.named_children:
-                    if not self.is_comment(stmt):
-                        self.parse(stmt, new_body)
+                body_children = [c for c in child.named_children if not self.is_comment(c)]
+                non_return_types = (
+                    "return", "if", "unless", "case", "while", "until", "for",
+                    "begin", "method", "singleton_method", "class", "module",
+                    "break", "next", "undef", "yield",
+                )
+                last_val = ""
+                for stmt in body_children:
+                    last_val = self.parse(stmt, new_body)
+                if (
+                    body_children
+                    and body_children[-1].type not in non_return_types
+                    and isinstance(last_val, str)
+                    and last_val
+                    and (not new_body or "return_stmt" not in new_body[-1])
+                ):
+                    new_body.append({"return_stmt": {"name": last_val}})
             else:
                 shadow_expr = self.parse(child, new_body)
                 new_body.append({"return_stmt": {"name": shadow_expr}})

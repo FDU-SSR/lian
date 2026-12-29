@@ -128,14 +128,14 @@ class TestTypeScriptNoMaxIndexTruncation(unittest.TestCase):
         props = [f"d{i}: foo()" for i in range(15)]
         code = "const o = { " + ", ".join(props) + " };\n"
         stmts = _parse_ts(code)
-        writes = [s["array_write"] for s in stmts if "array_write" in s]
+        writes = [s["field_write"] for s in stmts if "field_write" in s]
         self.assertEqual(len(writes), 15)
 
         many_literals = [f"k{i}: {i}" for i in range(config.MAX_STATE_FIELDS + 10)]
         many_literals.append("tailDyn: foo()")
         code2 = "const big = { " + ", ".join(many_literals) + " };\n"
         stmts2 = _parse_ts(code2)
-        writes2 = [s["array_write"] for s in stmts2 if "array_write" in s]
+        writes2 = [s["field_write"] for s in stmts2 if "field_write" in s]
         self.assertEqual(len(writes2), config.MAX_STATE_FIELDS + 1)
 
 

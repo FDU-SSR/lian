@@ -620,6 +620,175 @@ class TestCommonParserSharedHandlers(unittest.TestCase):
         for op in ("class_decl", "method_decl", "field_write", "array_read", "object_call_stmt", "return_stmt"):
             self.assertIn(op, ops)
 
+    def test_batch2a_multilang_gir_fixes(self):
+        # 1. JS template string interpolation + plain template + non-global reassignment
+        js_rows = parse_stage1("javascript", "let x = 0; x = `hi ${a} and ${b}`; let p = `plain`;")
+        assert_valid_gir_invariants(self, js_rows, "js-2a")
+        self.assertTrue(any(r.get("operator") == "+" for r in _ops(js_rows, "assign_stmt")))
+        plain_assigns = [r for r in _ops(js_rows, "assign_stmt") if r.get("target") == "p"]
+        self.assertTrue(any(r.get("operand") == '"plain"' for r in plain_assigns), plain_assigns)
+        x_decls = [r for r in _ops(js_rows, "variable_decl") if r.get("name") == "x"]
+        self.assertFalse(any("global" in str(r.get("attrs", "")) for r in x_decls), x_decls)
+
+        # 2. TS template string interpolation + object literal as new_object + field_write
+        ts_rows = parse_stage1("typescript", "const s = `hi ${a}`; const o = { a: x, b, m() {}, ...rest };")
+        assert_valid_gir_invariants(self, ts_rows, "ts-2a")
+        self.assertTrue(any(r.get("operator") == "+" for r in _ops(ts_rows, "assign_stmt")))
+        self.assertTrue(_ops(ts_rows, "new_object"))
+        ts_fws = {r.get("field") for r in _ops(ts_rows, "field_write")}
+        self.assertTrue({"a", "b", "m"}.issubset(ts_fws), ts_fws)
+        self.assertTrue(_ops(ts_rows, "record_extend"))
+
+        # 3. Java expression field initializer keeps operator assign_stmt in init body
+        java_rows = parse_stage1("java", "class C { int x = a + b; }")
+        assert_valid_gir_invariants(self, java_rows, "java-2a")
+        self.assertTrue(any(r.get("operator") == "+" for r in _ops(java_rows, "assign_stmt")))
+        self.assertFalse(any(str(r.get("field", "")).startswith("%v") for r in _ops(java_rows, "field_write")))
+
+        # 4. Python empty string argument preserved (does not shift subsequent args)
+        py_rows = parse_stage1("python", 'f("", x)')
+        assert_valid_gir_invariants(self, py_rows, "py-2a")
+        py_calls = _ops(py_rows, "call_stmt")
+        self.assertEqual(len(py_calls), 1)
+        self.assertEqual(py_calls[0].get("positional_args"), '[\'""\', \'x\']')
+
+        # 5. Go slice_read, type_cast_stmt, addr_of, switch break, multi-return, composite literal, struct_decl
+        go_code = """package p
+type S struct { A int; B string }
+type I interface { M() }
+func f(x any, arr []int) (int, int) {
+    s := arr[1:2]
+    _ = s
+    p := &arr
+    _ = p
+    t := x.(int)
+    _ = t
+    st := S{A: 1, B: "ok"}
+    _ = st
+    m := map[string]int{"k": 2}
+    _ = m
+    switch 1 {
+    case 1:
+        g()
+    default:
+        h()
+    }
+    return 1, 2
+}
+"""
+        go_rows = parse_stage1("go", go_code)
+        assert_valid_gir_invariants(self, go_rows, "go-2a")
+        self.assertTrue(_ops(go_rows, "slice_read"))
+        self.assertTrue(_ops(go_rows, "type_cast_stmt"))
+        self.assertTrue(_ops(go_rows, "addr_of"))
+        self.assertTrue(_ops(go_rows, "struct_decl"))
+        self.assertTrue(_ops(go_rows, "interface_decl"))
+        self.assertTrue(_ops(go_rows, "new_record"))
+        self.assertTrue(_ops(go_rows, "record_write"))
+        self.assertTrue(_ops(go_rows, "new_object"))
+        self.assertTrue(len(_ops(go_rows, "break_stmt")) >= 2)
+        self.assertEqual(len(_ops(go_rows, "return_stmt")), 1)
+        self.assertTrue(_ops(go_rows, "new_array"))
+
+        # 6. Rust let x = if/match/loop captures value + self_parameter skipped
+        rs_code = """
+struct S;
+impl S {
+    fn m(&self, a: i32) -> i32 {
+        let x = if a > 0 { 1 } else { 2 };
+        let y = match x { 1 => 10, _ => 20 };
+        let z = loop { break y; };
+        z
+    }
+}
+"""
+        rs_rows = parse_stage1("rust", rs_code)
+        assert_valid_gir_invariants(self, rs_rows, "rust-2a")
+        params = [r.get("name") for r in _ops(rs_rows, "parameter_decl")]
+        self.assertEqual(params, ["a"], params)
+        for target in ("x", "y", "z"):
+            assigns = [r for r in _ops(rs_rows, "assign_stmt") if r.get("target") == target]
+            self.assertTrue(assigns and assigns[0].get("operand"), f"missing value for {target}: {assigns}")
+
+        # 7. PHP catch_clause, addr_of, array_write
+        php_rows = parse_stage1("php", "<?php $r =& $a; $arr = [1, 2]; try {} catch (E $e) {}")
+        assert_valid_gir_invariants(self, php_rows, "php-2a")
+        self.assertTrue(_ops(php_rows, "addr_of"))
+        self.assertTrue(_ops(php_rows, "array_write"))
+        self.assertTrue(_ops(php_rows, "catch_clause"))
+
+        # 8. Smali positional_args, catch_clause, .param doesn't overwrite p1, move-result has no bogus operator
+        smali_code = """
+.class public LC;
+.super Ljava/lang/Object;
+.method public f(I)I
+    .locals 1
+    .param p1, "arg"
+    :try_start
+    invoke-virtual {p0, p1}, LC;->g(I)I
+    move-result v0
+    :try_end
+    .catchall {:try_start .. :try_end} :handler
+    return v0
+    :handler
+    return p1
+.end method
+"""
+        smali_rows = parse_stage1("smali", smali_code)
+        assert_valid_gir_invariants(self, smali_rows, "smali-2a")
+        calls = _ops(smali_rows, "call_stmt")
+        self.assertTrue(calls and calls[0].get("positional_args"), calls)
+        self.assertFalse(any(r.get("target") == "p1" for r in _ops(smali_rows, "assign_stmt")))
+        self.assertFalse(any(r.get("operator") in ("result", "exception") for r in _ops(smali_rows, "assign_stmt")))
+        self.assertTrue(_ops(smali_rows, "catch_clause"))
+
+        # 9. LLVM positional_args + extractvalue index matches insertvalue
+        llvm_code = """
+define i32 @f(i32 %x) {
+entry:
+    %a = insertvalue { i32, i32 } undef, i32 %x, 0
+    %b = extractvalue { i32, i32 } %a, 0
+    %c = call i32 @g(i32 %b)
+    ret i32 %c
+}
+"""
+        llvm_rows = parse_stage1("llvm", llvm_code)
+        assert_valid_gir_invariants(self, llvm_rows, "llvm-2a")
+        llvm_calls = _ops(llvm_rows, "call_stmt")
+        self.assertTrue(llvm_calls and llvm_calls[0].get("positional_args"), llvm_calls)
+        ext = _ops(llvm_rows, "array_read")
+        self.assertTrue(ext and str(ext[0].get("index")) == "0", ext)
+
+        # 10. ABC stownbyname receiver/key order + callthis*withname -> object_call_stmt
+        abc_code = """
+.function any &m&.f(any a0, any a1, any a2) <static> {
+    stownbyname 0x0, "k", v0
+    callthis1withname 0x1, "foo", v0, v1
+    return
+}
+"""
+        abc_rows = parse_stage1("abc", abc_code)
+        assert_valid_gir_invariants(self, abc_rows, "abc-2a")
+        rws = _ops(abc_rows, "record_write")
+        self.assertTrue(rws and rws[0].get("receiver_record") == "v0" and rws[0].get("key") == '"k"', rws)
+        ocalls = _ops(abc_rows, "object_call_stmt")
+        self.assertTrue(ocalls and ocalls[0].get("receiver") == "v0", ocalls)
+
+        # 11. C struct fn-ptr field name + stacked switch case
+        c_rows = parse_stage1("c", "struct S { int (*read)(int); }; void f(int x) { switch(x) { case 1: case 2: g(); break; } }")
+        assert_valid_gir_invariants(self, c_rows, "c-2a")
+        self.assertTrue(any(r.get("name") == "read" for r in _ops(c_rows, "variable_decl")))
+        cases = _ops(c_rows, "case_stmt")
+        self.assertEqual([str(c.get("condition")) for c in cases], ["1", "2"], cases)
+
+        # 12. Ruby symbols, nil, string interpolation, implicit return
+        rb_rows = parse_stage1("ruby", 'def f(a)\n  x = :sym\n  y = nil\n  s = "hi #{a}!"\n  s\nend\n')
+        assert_valid_gir_invariants(self, rb_rows, "ruby-2a")
+        self.assertTrue(any(r.get("operator") == "+" for r in _ops(rb_rows, "assign_stmt")))
+        self.assertTrue(any(r.get("target") == "x" and r.get("operand") == ":sym" for r in _ops(rb_rows, "assign_stmt")))
+        self.assertTrue(any(r.get("target") == "y" and r.get("operand") == "nil" for r in _ops(rb_rows, "assign_stmt")))
+        self.assertTrue(any(r.get("name") == "s" for r in _ops(rb_rows, "return_stmt")))
+
 
 class TestLangParserCorpus(unittest.TestCase):
     def test_corpus_stage1_invariants(self):

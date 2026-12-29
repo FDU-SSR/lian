@@ -308,7 +308,7 @@ class TestFullAuditFixes(unittest.TestCase):
         all_d = list(walk_dicts(stmts))
         self.assertTrue(any("from_import_stmt" in d and d["from_import_stmt"].get("alias") == "C" for d in all_d))
         self.assertTrue(any("new_object" in d and d["new_object"].get("positional_args") == ["1"] for d in all_d))
-        self.assertTrue(any("catch_stmt" in d and "exception" in d["catch_stmt"] for d in all_d))
+        self.assertTrue(any("catch_clause" in d and "exception" in d["catch_clause"] for d in all_d))
         # Verify &= uses bitwise '&' and =& uses ref assign
         self.assertTrue(any("assign_stmt" in d and d["assign_stmt"].get("operator") == "&" for d in all_d))
 

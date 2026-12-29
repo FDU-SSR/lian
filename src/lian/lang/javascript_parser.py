@@ -29,7 +29,7 @@ class Parser(common_parser.Parser):
             "string"                            : self.string_literal,
             "string_fragment"                   : self.string_literal,
             "escape_sequence"                   : self.string_literal,
-            "template_string"                   : self.string_literal,
+            "template_string"                   : self.template_string,
             "template_substitution"             : self.template_substitution,
             "this"                              : self.this_literal,
             "super"                             : self.super_literal,
@@ -129,24 +129,33 @@ class Parser(common_parser.Parser):
         return self.escape_string(ret)
 
     def template_string(self, node: Node, statements: list, replacement: list):
-        last_assign_result = ""
-        if node.named_child_count >= 2:
-            for index in range(len(node.named_children)):
-                tmp_var = self.tmp_variable()
-                shadow_operand = self.parse(node.named_children[index], statements)
-                if index == 0:
-                    last_assign_result = shadow_operand
-                    continue
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": last_assign_result, "operand2": shadow_operand}})
-                last_assign_result = tmp_var
+        named_children = [c for c in node.named_children if not self.is_comment(c)]
+        if not any(c.type == "template_substitution" for c in named_children):
+            return self.string_literal(node, statements, replacement)
+
+        parts = []
+        for child in named_children:
+            if child.type == "template_substitution":
+                part = self.template_substitution(child, statements, [])
+            else:
+                raw = self.handle_hex_string(self.read_node_text(child))
+                part = self.escape_string('"' + raw + '"')
+            if part:
+                parts.append(part)
+
+        if not parts:
+            return '""'
+        if len(parts) == 1:
+            tmp_var = self.tmp_variable()
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": parts[0]}})
             return tmp_var
 
-        else:
-            for child in node.named_children:
-                tmp_var = self.tmp_variable()
-                shadow_operand = self.parse(child, statements)
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_operand}})
-                return tmp_var
+        acc = parts[0]
+        for part in parts[1:]:
+            tmp_var = self.tmp_variable()
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": acc, "operand2": part}})
+            acc = tmp_var
+        return acc
 
     def template_substitution(self, node: Node, statements: list, replacement: list):
         expr = next((c for c in node.named_children if not self.is_comment(c)), None)
@@ -322,7 +331,6 @@ class Parser(common_parser.Parser):
 
         shadow_left = self.read_node_text(left)
         if not shadow_operator:
-            self.append_stmts(statements, node, {"variable_decl": {"name": shadow_left, "attrs": ["global"]}})
             self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left, "operand": shadow_right}})
         else:
             self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left, "operator": shadow_operator,
