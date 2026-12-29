@@ -85,18 +85,27 @@ class EntryPointGenerator:
                 cur.append(line)
         if cur:
             blocks.append("".join(cur))
+        if not blocks:
+            return raw_text
         kept = []
         for block in blocks:
             lang_val = None
             for line in block.splitlines():
                 stripped = line.strip()
                 if stripped.startswith("- lang:"):
-                    lang_val = stripped.split(":", 1)[1].strip().strip("\"'")
-                    break
-                if stripped.startswith("lang:"):
-                    lang_val = stripped.split(":", 1)[1].strip().strip("\"'")
-                    break
-            if lang_val is None or lang_val in active_langs:
+                    raw_val = stripped.split(":", 1)[1].strip()
+                elif stripped.startswith("lang:"):
+                    raw_val = stripped.split(":", 1)[1].strip()
+                else:
+                    continue
+                if raw_val and raw_val[0] in ("'", '"'):
+                    quote = raw_val[0]
+                    end_idx = raw_val.find(quote, 1)
+                    lang_val = raw_val[1:end_idx] if end_idx > 0 else raw_val.strip("\"'")
+                else:
+                    lang_val = raw_val.split("#", 1)[0].strip()
+                break
+            if lang_val is None or lang_val == "" or lang_val == config.ANY_LANG or lang_val in active_langs:
                 kept.append(block)
         return "".join(kept)
 

@@ -181,6 +181,8 @@ class ExternSystem:
 
             src_results = self.parse_configuration_src_and_dst_item(src)
             dst_results = self.parse_configuration_src_and_dst_item(dst)
+            if unset and not dst_results:
+                dst_results = [ConfigurationItem(kind=CONFIG_ITEM_Kind.RETURN)]
 
             a_rule = Rule(
                 kind = RULE_KIND.RULE,

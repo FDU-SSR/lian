@@ -110,13 +110,14 @@ class Workspace:
     @contextmanager
     def lock(self, exclusive: bool = True):
         if self._lock_depth > 0:
-            if not exclusive or self._lock_exclusive:
-                self._lock_depth += 1
-                try:
-                    yield
-                finally:
-                    self._lock_depth -= 1
-                return
+            if exclusive and not self._lock_exclusive:
+                raise RuntimeError("Cannot upgrade shared workspace lock to exclusive lock in the same process.")
+            self._lock_depth += 1
+            try:
+                yield
+            finally:
+                self._lock_depth -= 1
+            return
         self.dir.mkdir(parents=True, exist_ok=True)
         with open(self.dir / ".workspace.lock", "a+b") as handle:
             if os.name == "nt":

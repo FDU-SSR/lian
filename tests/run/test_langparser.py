@@ -789,6 +789,21 @@ entry:
         self.assertTrue(any(r.get("target") == "y" and r.get("operand") == "nil" for r in _ops(rb_rows, "assign_stmt")))
         self.assertTrue(any(r.get("name") == "s" for r in _ops(rb_rows, "return_stmt")))
 
+    def test_go_composite_literal_no_double_parse(self):
+        go_struct = parse_stage1(
+            "go",
+            "package main\nfunc f() { s := User{Name: getUser()}; _ = s }\n",
+        )
+        struct_calls = [r.get("name") for r in _ops(go_struct, "call_stmt")]
+        self.assertEqual(struct_calls, ["getUser"])
+
+        go_map = parse_stage1(
+            "go",
+            "package main\nfunc f() { m := map[string]int{getKey(): getVal()}; _ = m }\n",
+        )
+        map_calls = [r.get("name") for r in _ops(go_map, "call_stmt")]
+        self.assertEqual(sorted(map_calls), ["getKey", "getVal"])
+
 
 class TestLangParserCorpus(unittest.TestCase):
     def test_corpus_stage1_invariants(self):

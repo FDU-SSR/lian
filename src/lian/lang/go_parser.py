@@ -125,9 +125,6 @@ class Parser(common_parser.Parser):
         type_node = self.find_child_by_field(node, "type")
         body_node = self.find_child_by_field(node, "body")
         type_info = self.parse_type(type_node, statements) if type_node else ""
-        body_content = []
-        if body_node:
-            self.literal_value(body_node, body_content, statements)
         tmp_var = self.tmp_variable()
 
         def _unwrap_lit_elem(elem):
@@ -138,6 +135,9 @@ class Parser(common_parser.Parser):
             return elem
 
         if type_node and type_node.type in ["array_type", "slice_type", "implicit_length_array_type"]:
+            body_content = []
+            if body_node:
+                self.literal_value(body_node, body_content, statements)
             self.append_stmts(statements, node, {"new_array": {"target": tmp_var}})
             if len(body_content) > 0:
                 for index, item in enumerate(body_content):

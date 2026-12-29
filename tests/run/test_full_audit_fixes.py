@@ -1079,6 +1079,76 @@ class TestFullAuditFixes(unittest.TestCase):
         self.assertNotEqual(clean_idx, taint_st_idx)
         self.assertEqual(r_space[clean_idx].value, "clean")
 
+    def test_review_remediation_fixes(self):
+        import os
+        import tempfile
+        from lian.basics.entry_points import EntryPointGenerator
+        from lian.config.constants import CONFIG_ITEM_Kind
+        from lian.events.default_event_handlers import add_var_decl
+        from lian.events.handler_template import EventData
+        from lian.externs.extern_system import ExternSystem
+
+        # 1. entry_points._filter_yaml_by_active_langs: %, inline comment, indented fallback
+        epg = EntryPointGenerator.__new__(EntryPointGenerator)
+        epg.options = SimpleNamespace(lang=["python"])
+        sample = (
+            '- lang: "%"\n'
+            '  method_name: global_main\n'
+            '- lang: python # inline comment\n'
+            '  method_name: py_run\n'
+            '- lang: java\n'
+            '  method_name: java_skip\n'
+        )
+        filtered = epg._filter_yaml_by_active_langs(sample)
+        self.assertIn("global_main", filtered)
+        self.assertIn("py_run", filtered)
+        self.assertNotIn("java_skip", filtered)
+        indented = "  - lang: python\n    method_name: ind_run\n"
+        self.assertEqual(epg._filter_yaml_by_active_langs(indented), indented)
+
+        # 2. ExternSystem.parse_configuration_rule: unset=true with empty dst defaults to %return
+        es = ExternSystem(SimpleNamespace(debug=False), SimpleNamespace(), SimpleNamespace())
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tf:
+            tf.write(
+                "lang: python\n"
+                "rules:\n"
+                "  - name: sanitize\n"
+                "    unset: true\n"
+            )
+            rule_path = tf.name
+        try:
+            rules = es.parse_configuration_rule(rule_path)
+            self.assertEqual(len(rules), 1)
+            self.assertTrue(rules[0].unset)
+            self.assertEqual([d.kind for d in rules[0].dst], [CONFIG_ITEM_Kind.RETURN])
+        finally:
+            os.unlink(rule_path)
+
+        # 3. add_var_decl.adjust_variable_decls for JS: closure mutation stays local, undeclared assigns hoist
+        gir = [
+            {"variable_decl": {"name": "x", "attrs": ["let"]}},
+            {"assign_stmt": {"target": "x", "operand": "1"}},
+            {
+                "method_decl": {
+                    "name": "inner",
+                    "parameters": [],
+                    "body": [
+                        {"assign_stmt": {"target": "x", "operand": "2"}},
+                        {"assign_stmt": {"target": "g", "operand": "3"}},
+                    ],
+                }
+            },
+        ]
+        ev = EventData("javascript", 0, gir)
+        add_var_decl.adjust_variable_decls(ev)
+        top_global_names = {
+            s["variable_decl"]["name"]
+            for s in ev.out_data
+            if isinstance(s, dict) and "variable_decl" in s and "global" in s["variable_decl"].get("attrs", [])
+        }
+        self.assertNotIn("x", top_global_names)
+        self.assertIn("g", top_global_names)
+
 
 if __name__ == "__main__":
     unittest.main()

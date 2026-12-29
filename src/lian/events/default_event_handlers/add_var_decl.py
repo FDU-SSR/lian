@@ -14,6 +14,30 @@ class StackFrame:
     hoist_collector: list = dataclasses.field(default_factory=list) # Collect variable declarations that need hoisting. Insert them at the beginning after level traversal operations.
     index: int = 0
     to_delete_indices: list = dataclasses.field(default_factory=list) 
+    visible_vars: frozenset = dataclasses.field(default_factory=frozenset)
+
+
+def _collect_scope_declared_names(stmts):
+    names = set()
+    for stmt in stmts or ():
+        if not isinstance(stmt, dict) or not stmt:
+            continue
+        key = next(iter(stmt))
+        value = stmt[key]
+        if not isinstance(value, dict):
+            continue
+        if key in ("variable_decl", "parameter_decl", "method_decl", "class_decl", "global_stmt", "nonlocal_stmt"):
+            name = value.get("name") or value.get("target")
+            if isinstance(name, str) and name:
+                names.add(name)
+        elif key in ("import_stmt", "from_import_stmt"):
+            alias = value.get("alias")
+            name = value.get("name")
+            if isinstance(alias, str) and alias:
+                names.add(alias)
+            elif isinstance(name, str) and name:
+                names.add(name.split(".")[0])
+    return frozenset(names)
 
 def remove_unnecessary_tmp_variables(data: EventData):
     """
@@ -139,9 +163,11 @@ def adjust_variable_decls(data: EventData):
     
     out_data = data.in_data
     is_python_like = data.lang in ["python", "abc"] # Special handling for Python and ABC languages
+    is_javascript = data.lang == "javascript"
     global_stmts_to_insert = []
+    global_declared = set(_collect_scope_declared_names(out_data)) if is_javascript else set()
 
-    stack = [StackFrame(stmts=out_data)]
+    stack = [StackFrame(stmts=out_data, visible_vars=frozenset(global_declared))]
 
     while stack:
         frame = stack[-1] 
@@ -172,9 +198,11 @@ def adjust_variable_decls(data: EventData):
          这段代码的目的就是：把这些子列表变成新的 StackFrame(stmts=...) 压栈。
          '''
         if key in ("class_decl", "interface_decl", "record_decl", "annotation_type_decl", "enum_decl", "struct_decl"):
+            parent_visible = frame.visible_vars | frozenset(frame.variables.keys())
             for sub_key in ["methods", "fields", "nested"]:
                 if sub_key in value and value[sub_key]:
-                    sub_frames.append(StackFrame(stmts=value[sub_key]))
+                    sub_visible = parent_visible | _collect_scope_declared_names(value[sub_key]) if is_javascript else parent_visible
+                    sub_frames.append(StackFrame(stmts=value[sub_key], visible_vars=sub_visible))
 
         elif key == "method_decl":
             # method_vars Used to treat parameters as declared variables, avoiding duplicate declarations in the function body.
@@ -187,10 +215,29 @@ def adjust_variable_decls(data: EventData):
                             method_vars[param[p_key]["name"]] = True
             
             if "body" in value and value["body"]:
-                sub_frames.append(StackFrame(stmts=value["body"], variables=method_vars))
+                parent_visible = frame.visible_vars | frozenset(frame.variables.keys())
+                if is_javascript:
+                    sub_visible = parent_visible | frozenset(method_vars.keys()) | _collect_scope_declared_names(value["body"])
+                else:
+                    sub_visible = parent_visible
+                sub_frames.append(StackFrame(stmts=value["body"], variables=method_vars, visible_vars=sub_visible))
  
         elif key == "variable_decl":
             process_variable_decl(frame, value, current_stmt_index, is_python_like, global_stmts_to_insert)
+
+        elif is_javascript and key == "assign_stmt":
+            target = value.get("target")
+            if (
+                isinstance(target, str)
+                and not target.startswith("%")
+                and target not in ("this", "super")
+                and util.is_variable(target, "javascript")
+                and target not in frame.variables
+                and target not in frame.visible_vars
+                and target not in global_declared
+            ):
+                global_declared.add(target)
+                global_stmts_to_insert.append({"variable_decl": {"name": target, "attrs": ["global"]}})
 
         elif key in ("global_stmt", "nonlocal_stmt"):
             name = value.get("name") or value.get("target")
@@ -202,16 +249,19 @@ def adjust_variable_decls(data: EventData):
                 frame.variables[name] = True
 
         elif key.endswith("_stmt"):
+            parent_visible = frame.visible_vars | frozenset(frame.variables.keys())
             for sub_key, sub_val in value.items():
                 if sub_key.endswith("body") and isinstance(sub_val, list) and sub_val:
                     # Python/ABC: Declarations within blocks are ultimately hoisted to the top level of the function/class, sharing the same collector.
                     # Other languages: Each block is hoisted to its own beginning, requiring a new collector.
                     next_collector = frame.hoist_collector if is_python_like else []
+                    sub_visible = parent_visible | _collect_scope_declared_names(sub_val) if is_javascript else parent_visible
                     sub_frames.append(StackFrame(
                         stmts=sub_val, 
                         variables=frame.variables, 
                         in_block=True, 
-                        hoist_collector=next_collector
+                        hoist_collector=next_collector,
+                        visible_vars=sub_visible,
                     ))
 
         # === Phase 4: Push sub-tasks onto the stack ===
