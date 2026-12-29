@@ -380,6 +380,7 @@ class QueryService:
                     "source_code": code_at(source_file, flow["source_line"]),
                     "sink": f"{self.short(sink_file)}:{flow['sink_line']}",
                     "sink_code": code_at(sink_file, flow["sink_line"]),
+                    "vuln_type": flow.get("vuln_type") or "",
                     "steps": [f"{self.short(self.real_path(loader, s['stmt_id']))}:{s['start_line']}"
                               for s in (flow.get("data_flow") or []) if s["stmt_id"] != flow["sink_stmt_id"]],
                 })

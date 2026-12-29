@@ -8,23 +8,59 @@ import hashlib
 import json
 import math
 import os
+import time
 from pathlib import Path
 
 from lian_skill_runtime.agent.languages import scan_files
+
+_STAT_HASH_CACHE: dict[str, tuple[int, int, str]] = {}
+_STAT_HASH_CACHE_MAX = 50000
+_RACY_WINDOW_NS = 1_000_000_000
+
+
+def collect_file_stats(path, extensions, *, include=None, respect_gitignore=True):
+    """Return {rel_path: [mtime_ns, size]} when all files are older than the racy window, else None."""
+    root = Path(path).resolve(strict=True)
+    files = scan_files(root, extensions, include=include, respect_gitignore=respect_gitignore)
+    now_ns = time.time_ns()
+    stats = {}
+    for file in sorted(files):
+        st = file.stat()
+        if now_ns - st.st_mtime_ns <= _RACY_WINDOW_NS:
+            return None
+        name = file.name if file == root else file.relative_to(root).as_posix()
+        stats[name] = [st.st_mtime_ns, st.st_size]
+    return stats
 
 
 def project_snapshot(path, extensions, *, include=None, respect_gitignore=True):
     """Fingerprint the files Lian scans, including new or removed source files."""
     root = Path(path).resolve(strict=True)
     files = scan_files(root, extensions, include=include, respect_gitignore=respect_gitignore)
+    now_ns = time.time_ns()
     snapshot = hashlib.sha256()
     for file in sorted(files):
-        contents = hashlib.sha256()
-        with file.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(128 * 1024), b""):
-                contents.update(chunk)
+        st = file.stat()
+        cache_key = str(file)
+        cached = _STAT_HASH_CACHE.get(cache_key)
+        if (
+            cached is not None
+            and cached[0] == st.st_mtime_ns
+            and cached[1] == st.st_size
+            and now_ns - st.st_mtime_ns > _RACY_WINDOW_NS
+        ):
+            file_digest = cached[2]
+        else:
+            contents = hashlib.sha256()
+            with file.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(128 * 1024), b""):
+                    contents.update(chunk)
+            file_digest = contents.hexdigest()
+            if len(_STAT_HASH_CACHE) >= _STAT_HASH_CACHE_MAX:
+                _STAT_HASH_CACHE.clear()
+            _STAT_HASH_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, file_digest)
         name = file.name if file == root else file.relative_to(root).as_posix()
-        snapshot.update(json.dumps([name, contents.hexdigest()]).encode("utf-8"))
+        snapshot.update(json.dumps([name, file_digest]).encode("utf-8"))
     return snapshot.hexdigest()
 
 

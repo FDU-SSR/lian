@@ -280,13 +280,13 @@ def run_analyze(args) -> int:
         "enable_context_budget": args.enable_context_budget,
         "cores": args.cores,
     })
-    with ws.lock():
-        if args.async_mode:
+    if args.async_mode:
+        with ws.lock(exclusive=True):
             result = ws.analyze_async(path, language, options, timeout=args.timeout,
                                       include=include, respect_gitignore=respect)
-        else:
-            result = ws.analyze(path, language, options, force=args.force, timeout=args.timeout,
-                                include=include, respect_gitignore=respect)
+    else:
+        result = ws.analyze(path, language, options, force=args.force, timeout=args.timeout,
+                            include=include, respect_gitignore=respect)
     result = dict(result)
     payload = envelope("analyze", {**result, "workspace": str(ws.dir)})
     if result.get("status") == "running":
@@ -306,11 +306,7 @@ def run_analyze(args) -> int:
 
 def run_status(args) -> int:
     ws = workspace_for(args)
-    if args.wait:
-        result = ws.status(args.project, args.language, wait=True, timeout=args.timeout)
-    else:
-        with ws.lock():
-            result = ws.status(args.project, args.language, wait=False, timeout=args.timeout)
+    result = ws.status(args.project, args.language, wait=bool(args.wait), timeout=args.timeout)
     payload = envelope("status", {**result, "workspace": str(ws.dir)})
     lines = [f"project: {result['project']}", f"status: {result['status']}"]
     if result.get("run_id"):
@@ -342,7 +338,7 @@ def run_query(args) -> int:
     command = f"query {args.query_command}"
     try:
         service = _service(args)
-        with service.ws.lock():
+        with service.ws.lock(exclusive=False):
             return _dispatch_query(args, service, command)
     except LianError as error:
         return fail(args, command, error)

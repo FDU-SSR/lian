@@ -134,17 +134,50 @@ def _restore_original_paths(results: Path, originals: dict[str, str]) -> None:
                 conn.commit()
         finally:
             conn.close()
-        return
+    else:
+        import pandas as pd
+        table = results / FRONTEND_DIR / MODULE_SYMBOLS_PATH
+        frame = pd.read_feather(table)
+        for column in ("original_path", "unit_path"):
+            if column in frame:
+                frame[column] = frame[column].map(
+                    lambda path: originals.get(path, path) if isinstance(path, str) else path
+                )
+        frame.to_feather(table)
 
-    import pandas as pd
-    table = results / FRONTEND_DIR / MODULE_SYMBOLS_PATH
-    frame = pd.read_feather(table)
-    for column in ("original_path", "unit_path"):
-        if column in frame:
-            frame[column] = frame[column].map(
-                lambda path: originals.get(path, path) if isinstance(path, str) else path
-            )
-    frame.to_feather(table)
+    taint_json = results / "taint" / "taint_data_flow.json"
+    if taint_json.is_file():
+        import json
+
+        def _map_path(value):
+            if not isinstance(value, str) or not value:
+                return value
+            if value in originals:
+                return originals[value]
+            resolved = str(Path(value).resolve())
+            return originals.get(resolved, value)
+
+        flows = json.loads(taint_json.read_text(encoding="utf-8"))
+        changed = False
+        for flow in flows if isinstance(flows, list) else ():
+            if not isinstance(flow, dict):
+                continue
+            for key in ("source_file_path", "sink_file_path"):
+                old_val = flow.get(key)
+                new_val = _map_path(old_val)
+                if new_val != old_val:
+                    flow[key] = new_val
+                    changed = True
+            for step in flow.get("data_flow") or ():
+                if not isinstance(step, dict):
+                    continue
+                old_val = step.get("file_path")
+                new_val = _map_path(old_val)
+                if new_val != old_val:
+                    step["file_path"] = new_val
+                    changed = True
+        if changed:
+            taint_json.write_text(json.dumps(flows, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def run_analysis(path: str, language: str, results: str, options: dict, scan: dict,

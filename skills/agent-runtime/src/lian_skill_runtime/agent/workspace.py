@@ -18,7 +18,7 @@ from pathlib import Path
 from lian_skill_runtime import __version__
 from lian_skill_runtime.agent.errors import EXIT_ANALYSIS, EXIT_ENV, EXIT_STATE, EXIT_USAGE, LianError
 from lian_skill_runtime.agent.languages import extensions_for, supported_languages
-from lian_skill_runtime.agent.value_trace import project_snapshot
+from lian_skill_runtime.agent.value_trace import collect_file_stats, project_snapshot
 from lian_skill_runtime.engine import load_engine, run_analysis
 
 if os.name == "nt":
@@ -103,25 +103,46 @@ class Workspace:
         self.dir = Path(directory).expanduser().resolve() if directory else default_workspace_dir()
         self.runs_file = self.dir / "runs.json"
         self._loaded = {"results": None, "loader": None, "root": None}
+        self._lock_depth = 0
+        self._lock_exclusive = False
 
     # -- locking and persistence -------------------------------------------------
     @contextmanager
-    def lock(self):
+    def lock(self, exclusive: bool = True):
+        if self._lock_depth > 0:
+            if not exclusive or self._lock_exclusive:
+                self._lock_depth += 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth -= 1
+                return
         self.dir.mkdir(parents=True, exist_ok=True)
         with open(self.dir / ".workspace.lock", "a+b") as handle:
             if os.name == "nt":
                 handle.seek(0)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                self._lock_depth += 1
+                prev_excl = self._lock_exclusive
+                self._lock_exclusive = True
                 try:
                     yield
                 finally:
+                    self._lock_depth -= 1
+                    self._lock_exclusive = prev_excl
                     handle.seek(0)
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
-                fcntl.flock(handle, fcntl.LOCK_EX)
+                mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+                fcntl.flock(handle, mode)
+                self._lock_depth += 1
+                prev_excl = self._lock_exclusive
+                self._lock_exclusive = self._lock_exclusive or exclusive
                 try:
                     yield
                 finally:
+                    self._lock_depth -= 1
+                    self._lock_exclusive = prev_excl
                     fcntl.flock(handle, fcntl.LOCK_UN)
 
     def load_runs(self) -> dict:
@@ -222,18 +243,34 @@ class Workspace:
             old.close()
         self._loaded.update(results=None, loader=None, root=None)
 
+    def _snapshot_matches(self, run: dict) -> bool:
+        scan = run.get("scan") or {}
+        exts = extensions_for(run.get("language", "python")) or [".py"]
+        saved_stats = run.get("file_stats")
+        if isinstance(saved_stats, dict) and saved_stats:
+            cur_stats = collect_file_stats(
+                run["path"], exts,
+                include=scan.get("include") or None,
+                respect_gitignore=scan.get("respect_gitignore", True),
+            )
+            if cur_stats is not None and cur_stats == saved_stats:
+                return True
+        snapshot = project_snapshot(
+            run["path"], exts,
+            include=scan.get("include") or None,
+            respect_gitignore=scan.get("respect_gitignore", True),
+        )
+        return snapshot == run.get("snapshot")
+
     def ensure_fresh(self, run: dict):
         """Raise when the analyzed sources changed since this run was published."""
         if not run.get("snapshot"):
             return
-        scan = run.get("scan") or {}
-        exts = extensions_for(run.get("language", "python")) or [".py"]
         try:
-            snapshot = project_snapshot(run["path"], exts, include=scan.get("include") or None,
-                                        respect_gitignore=scan.get("respect_gitignore", True))
+            fresh = self._snapshot_matches(run)
         except OSError as exc:
             raise LianError(f"Could not read the current source: {exc}", code=EXIT_STATE) from exc
-        if snapshot != run["snapshot"]:
+        if not fresh:
             prefix = "Python source" if run.get("language") == "python" else "Source"
             raise LianError(f"{prefix} changed since analysis. Run Lian again on {run['path']}.",
                             code=EXIT_STATE,
@@ -260,9 +297,11 @@ class Workspace:
                  seconds: float | None = None) -> dict:
         path, language, key, results = meta["path"], meta["language"], meta["key"], meta["results"]
         with contextlib.redirect_stdout(sys.stderr):
-            snapshot = project_snapshot(path, extensions_for(language) or [".py"],
-                                        include=meta.get("scan", {}).get("include") or None,
-                                        respect_gitignore=meta.get("scan", {}).get("respect_gitignore", True))
+            exts = extensions_for(language) or [".py"]
+            include = meta.get("scan", {}).get("include") or None
+            respect_gitignore = meta.get("scan", {}).get("respect_gitignore", True)
+            snapshot = project_snapshot(path, exts, include=include, respect_gitignore=respect_gitignore)
+            file_stats = collect_file_stats(path, exts, include=include, respect_gitignore=respect_gitignore)
         if snapshot != meta["snapshot"]:
             prefix = "Python sources" if language == "python" else "Sources"
             raise LianError(f"The {prefix} changed during analysis. Run Lian again.", code=EXIT_STATE,
@@ -275,7 +314,7 @@ class Workspace:
                 flows = len(json.load(handle))
         info = {
             "key": key, "path": path, "language": language, "results": results,
-            "snapshot": snapshot, "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "snapshot": snapshot, "file_stats": file_stats, "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
             "files": log.count("GIR-Parsing:"), "taint_flows": flows,
             "seconds": round(seconds if seconds is not None else time.time() - started, 1),
             "engine_version": __version__, "engine_layout": "stock-checkout",
@@ -358,17 +397,18 @@ class Workspace:
             raise LianError(f"Could not read the source before analysis: {exc}", code=EXIT_USAGE) from exc
         key = run_key(path, language)
         if not force:
-            existing = self._existing_reusable(path, language, options, snapshot, include, respect_gitignore)
-            if existing:
-                data = self.load_runs()
-                data["current"] = key
-                self.save_runs(data)
-                self.clear_loader_cache()
-                return {
-                    "analyzed": path, "language": language, "files": existing.get("files", 0),
-                    "taint_flows": existing.get("taint_flows", 0), "seconds": 0,
-                    "saved_runs": len(data["runs"]), "run_id": key, "status": "reused",
-                }
+            with self.lock(exclusive=True):
+                existing = self._existing_reusable(path, language, options, snapshot, include, respect_gitignore)
+                if existing:
+                    data = self.load_runs()
+                    data["current"] = key
+                    self.save_runs(data)
+                    self.clear_loader_cache()
+                    return {
+                        "analyzed": path, "language": language, "files": existing.get("files", 0),
+                        "taint_flows": existing.get("taint_flows", 0), "seconds": 0,
+                        "saved_runs": len(data["runs"]), "run_id": key, "status": "reused",
+                    }
         slot = self.dir / "runs" / key
         slot.mkdir(parents=True, exist_ok=True)
         generation = Path(tempfile.mkdtemp(prefix="analysis-", dir=str(slot)))
@@ -391,9 +431,11 @@ class Workspace:
                 raise LianError("Lian did not produce a frontend workspace.", code=EXIT_ANALYSIS)
             meta = {"path": path, "language": language, "key": key, "results": results,
                     "snapshot": snapshot, "options": options, "scan": scan}
-            return self._publish(meta, log, started, generation)
+            with self.lock(exclusive=True):
+                return self._publish(meta, log, started, generation)
         finally:
-            published = self.load_runs()["runs"].get(key)
+            with self.lock(exclusive=True):
+                published = self.load_runs()["runs"].get(key)
             if not published or published.get("results") != results:
                 shutil.rmtree(generation, ignore_errors=True)
 
@@ -512,7 +554,9 @@ class Workspace:
                 "pid": process.pid, "log": log, "job_file": str(job_file),
                 "note": "Use `lian status --project <path> --wait` to collect the result."}
 
-    def _finalize_job(self, job: dict) -> dict:
+    def _finalize_job(self, job: dict) -> dict | None:
+        if not Path(job["_job_file"]).is_file():
+            return None
         done = job.get("_done") or {}
         log_path = Path(job.get("log", ""))
         log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
@@ -549,11 +593,11 @@ class Workspace:
         full = os.path.abspath(os.path.expanduser(project))
         job = self._find_job(full, language)
         if job:
-            if job.get("_state") == "done":
-                self._finalize_job(job)
-                job = None
-            elif job.get("_state") == "lost":
-                self._finalize_job(job)
+            if job.get("_state") in ("done", "lost"):
+                with self.lock(exclusive=True):
+                    self._finalize_job(job)
+                if job.get("_state") == "done":
+                    job = None
             elif not wait:
                 return {"project": full, "status": "running", "run_id": job["key"],
                         "language": job["language"], "pid": job.get("pid"), "log": job.get("log")}
@@ -566,11 +610,11 @@ class Workspace:
                                         fix=f"Check `lian status --project {project}` again, or inspect {job.get('log')}.")
                     time.sleep(1)
                     job = self._find_job(full, language)
-                if job and job.get("_state") == "done":
-                    self._finalize_job(job)
-                elif job and job.get("_state") == "lost":
-                    self._finalize_job(job)
-        data = self.load_runs()
+                if job and job.get("_state") in ("done", "lost"):
+                    with self.lock(exclusive=True):
+                        self._finalize_job(job)
+        with self.lock(exclusive=False):
+            data = self.load_runs()
         runs = [(key, run) for key, run in data["runs"].items()
                 if os.path.abspath(run.get("path", "")) == full
                 and (not language or run.get("language") == language)]
@@ -582,14 +626,10 @@ class Workspace:
         else:
             runs.sort(key=lambda item: item[1].get("finished", ""), reverse=True)
             key, run = runs[0]
-        scan = run.get("scan") or {}
-        exts = extensions_for(run.get("language", "python")) or [".py"]
         try:
-            current_snapshot = project_snapshot(run["path"], exts, include=scan.get("include") or None,
-                                                respect_gitignore=scan.get("respect_gitignore", True))
+            snapshot_valid = self._snapshot_matches(run)
         except OSError:
-            current_snapshot = None
-        snapshot_valid = current_snapshot == run.get("snapshot") and current_snapshot is not None
+            snapshot_valid = False
         settings_valid = run.get("settings_snapshot", "") == settings_snapshot(normalize_options(run.get("options")))
         if not snapshot_valid or not settings_valid:
             state = "stale"
