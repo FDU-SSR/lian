@@ -230,15 +230,6 @@ class SFGEdge:
             name = self.name,
         )
 
-    def to_dict_with_prefix(self, prefix):
-        return {
-            f"{prefix}_edge_type"                       : self.edge_type,
-            f"{prefix}_stmt_id"                         : self.stmt_id,
-            f"{prefix}_round"                           : self.round,
-            #f"{prefix}_phase"                          : self.phase,
-            f"{prefix}_name"                            : self.name,
-        }
-
     def to_dict(self):
         return {
             "edge_type"                                 : self.edge_type,

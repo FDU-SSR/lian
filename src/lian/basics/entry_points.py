@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 
 import os
-import ast
-import dataclasses,pprint
-import lian.util.data_model as dm
+import dataclasses
 
 from lian.util import util
 from lian.config import config
@@ -47,24 +45,69 @@ class EntryPointGenerator:
         self.entry_point_results = set()
         self._indexed_rule_count = -1
         self._generic_rules_by_lang = {}
-        self._unit_name_rules_by_lang = {}
+        self._unit_name_exact_by_lang = {}
+        self._unit_name_substr_by_lang = {}
         self._load_settings()
 
     def _ensure_rule_index(self):
         if self._indexed_rule_count == len(self.entry_point_rules):
             return
         generic_by_lang = {}
-        unit_name_by_lang = {}
+        exact_by_lang = {}
+        substr_by_lang = {}
         for idx, rule in enumerate(self.entry_point_rules):
             lang_key = rule.lang if rule.is_lang_available else ""
             entry = (idx, rule)
             if rule.is_unit_name_available:
-                unit_name_by_lang.setdefault(lang_key, {}).setdefault(rule.unit_name, []).append(entry)
+                if "." in rule.unit_name:
+                    exact_by_lang.setdefault(lang_key, {}).setdefault(rule.unit_name, []).append(entry)
+                else:
+                    substr_by_lang.setdefault(lang_key, {}).setdefault(rule.unit_name, []).append(entry)
             else:
                 generic_by_lang.setdefault(lang_key, []).append(entry)
         self._generic_rules_by_lang = generic_by_lang
-        self._unit_name_rules_by_lang = unit_name_by_lang
+        self._unit_name_exact_by_lang = exact_by_lang
+        self._unit_name_substr_by_lang = substr_by_lang
         self._indexed_rule_count = len(self.entry_point_rules)
+
+    def _filter_yaml_by_active_langs(self, raw_text: str):
+        active_langs = set(getattr(self.options, "lang", None) or ())
+        if not active_langs or "&" in raw_text:
+            return raw_text
+        blocks = []
+        cur = []
+        for line in raw_text.splitlines(keepends=True):
+            if line.startswith("- "):
+                if cur:
+                    blocks.append("".join(cur))
+                cur = [line]
+            elif cur:
+                cur.append(line)
+        if cur:
+            blocks.append("".join(cur))
+        if not blocks:
+            return raw_text
+        kept = []
+        for block in blocks:
+            lang_val = None
+            for line in block.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("- lang:"):
+                    raw_val = stripped.split(":", 1)[1].strip()
+                elif stripped.startswith("lang:"):
+                    raw_val = stripped.split(":", 1)[1].strip()
+                else:
+                    continue
+                if raw_val and raw_val[0] in ("'", '"'):
+                    quote = raw_val[0]
+                    end_idx = raw_val.find(quote, 1)
+                    lang_val = raw_val[1:end_idx] if end_idx > 0 else raw_val.strip("\"'")
+                else:
+                    lang_val = raw_val.split("#", 1)[0].strip()
+                break
+            if lang_val is None or lang_val == "" or lang_val == config.ANY_LANG or lang_val in active_langs:
+                kept.append(block)
+        return "".join(kept)
 
     def _parse_config_file(self, file_path):
         # 判断是否可以打开
@@ -72,12 +115,15 @@ class EntryPointGenerator:
             util.error("Failed to open entry point file: " + file_path)
             return
 
-        data = None
         with open(file_path, "r") as f:
-            data = util.yaml_safe_load(f)
-            if data is None:
-                util.error("Failed to load entry point file: " + file_path)
-                return
+            raw_text = f.read()
+        filtered = self._filter_yaml_by_active_langs(raw_text)
+        if not filtered.strip():
+            return
+        data = util.yaml_safe_load(filtered)
+        if data is None:
+            util.error("Failed to load entry point file: " + file_path)
+            return
 
         for line in data:
             try:
@@ -90,13 +136,19 @@ class EntryPointGenerator:
                 util.error_and_quit(f"Failed to parse entry point file ({file_path}), error: {e}")
 
     def _load_settings(self):
-        for root, dirs, files in os.walk(self.options.default_settings):
-            for file_name in files:
-                processing_flag, _ = util.check_file_processing_flag_and_extract_lang(file_name, config.ENTRY_POINTS_FILE)
-                if not processing_flag:
-                    continue
-
-                self._parse_config_file(os.path.join(root, file_name))
+        dirs = [self.options.default_settings]
+        extra = getattr(self.options, "additional_settings", "")
+        if extra and os.path.isdir(extra):
+            dirs.append(extra)
+        for settings_dir in dirs:
+            if not settings_dir or not os.path.isdir(settings_dir):
+                continue
+            for root, _dirs, files in os.walk(settings_dir):
+                for file_name in files:
+                    processing_flag, _ = util.check_file_processing_flag_and_extract_lang(file_name, config.ENTRY_POINTS_FILE)
+                    if not processing_flag:
+                        continue
+                    self._parse_config_file(os.path.join(root, file_name))
 
     def filter_rule_by_unit_info(self, unit_info):
         self._ensure_rule_index()
@@ -106,27 +158,30 @@ class EntryPointGenerator:
         lang_keys = (unit_info.lang, "") if unit_info.lang else ("",)
         matched = []
 
+        def _matches_unit(rule):
+            if rule.unit_id >= 0 and rule.unit_id != module_id:
+                return False
+            if rule.is_unit_path_available and rule.unit_path not in unit_path:
+                return False
+            if rule.is_exclude_paths_available and any(ex in unit_path for ex in rule.exclude_paths):
+                return False
+            return True
+
         for lang_key in lang_keys:
             for idx, rule in self._generic_rules_by_lang.get(lang_key, ()):
-                if rule.unit_id >= 0 and rule.unit_id != module_id:
-                    continue
-                if rule.is_unit_path_available and rule.unit_path not in unit_path:
-                    continue
-                if rule.is_exclude_paths_available and any(ex in unit_path for ex in rule.exclude_paths):
-                    continue
-                matched.append((idx, rule))
+                if _matches_unit(rule):
+                    matched.append((idx, rule))
 
-            for rule_unit_name, grouped_rules in self._unit_name_rules_by_lang.get(lang_key, {}).items():
+            for idx, rule in self._unit_name_exact_by_lang.get(lang_key, {}).get(unit_name, ()):
+                if _matches_unit(rule):
+                    matched.append((idx, rule))
+
+            for rule_unit_name, grouped_rules in self._unit_name_substr_by_lang.get(lang_key, {}).items():
                 if rule_unit_name not in unit_name:
                     continue
                 for idx, rule in grouped_rules:
-                    if rule.unit_id >= 0 and rule.unit_id != module_id:
-                        continue
-                    if rule.is_unit_path_available and rule.unit_path not in unit_path:
-                        continue
-                    if rule.is_exclude_paths_available and any(ex in unit_path for ex in rule.exclude_paths):
-                        continue
-                    matched.append((idx, rule))
+                    if _matches_unit(rule):
+                        matched.append((idx, rule))
 
         if len(matched) > 1:
             matched.sort(key=lambda item: item[0])

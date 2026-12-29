@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 
-import pprint
 import re
-import networkx as nx
 
-from lian.config import config
 from lian.core.resolver import Resolver
 from lian.config.constants import (
     LIAN_SYMBOL_KIND,

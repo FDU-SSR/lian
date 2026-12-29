@@ -1,0 +1,10 @@
+.git
+.venv
+tests
+docs
+**/__pycache__
+*.pyc
+lian_workspace
+.pytest_cache
+skills
+benchmark_settings

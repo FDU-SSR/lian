@@ -197,8 +197,26 @@ class QueryService:
     def list_methods(self, file: str = "", name_contains: str = "", offset: int = 0, limit: int = 100) -> dict:
         loader = self.loader()
         with _quiet():
-            methods = [m for m in self.all_methods(loader)
-                       if self.file_matches(m["file"], file) and name_contains in m["name"]]
+            methods = []
+            for unit_id in loader.get_all_unit_ids():
+                mod = loader.convert_module_id_to_module_info(unit_id)
+                unit_file = mod.original_path if mod is not None else ""
+                if file and not self.file_matches(unit_file, file):
+                    continue
+                for method_id in loader.convert_unit_id_to_method_ids(unit_id):
+                    name = loader.convert_method_id_to_method_name(method_id)
+                    if name_contains and name_contains not in name:
+                        continue
+                    stmt = loader.get_stmt_gir(method_id)
+                    line = to_line(stmt.start_row) if stmt is not None else None
+                    if line is not None:
+                        methods.append({
+                            "method_id": int(method_id),
+                            "name": name,
+                            "file": unit_file,
+                            "line": line,
+                        })
+            methods.sort(key=lambda m: (m["file"], m["line"]))
         limit = max(1, min(limit, 500))
         page = methods[offset:offset + limit]
         more = offset + limit < len(methods)
@@ -251,17 +269,16 @@ class QueryService:
         loader = self.loader()
         with _quiet():
             method_id = self.resolve_method(loader, method_name, file)
-            sites = self.all_call_sites(loader)
+            sites = loader.get_call_sites_by_caller_in_p3(method_id)
             callees = []
             for caller_id, stmt_id, callee_id in sites:
-                if caller_id == method_id:
-                    call_file, line = self.call_line(loader, stmt_id)
-                    callees.append({
-                        "callee": loader.convert_method_id_to_method_name(callee_id),
-                        "file": self.short(call_file),
-                        "line": line,
-                        "callee_definition": self.where(loader, callee_id),
-                    })
+                call_file, line = self.call_line(loader, stmt_id)
+                callees.append({
+                    "callee": loader.convert_method_id_to_method_name(callee_id),
+                    "file": self.short(call_file),
+                    "line": line,
+                    "callee_definition": self.where(loader, callee_id),
+                })
             callees.sort(key=lambda item: (item["file"], item["line"] or 0, item["callee"]))
             result = {"function": method_name, "location": self.where(loader, method_id), "callees": callees}
             if not callees:
@@ -293,11 +310,34 @@ class QueryService:
                 result["note"] = f"showing the first 20 of {len(paths)} paths."
         return result
 
-    def _trace_setup(self, path: str):
+    def _trace_setup(self, path: str, language: str | None = None):
         path = os.path.abspath(os.path.expanduser(path))
-        run = self.ws.load_runs()["runs"].get(run_key(path, "python"))
-        if not run or run["path"] != path or not run.get("snapshot"):
-            raise LianError(f"No verified Python analysis for {path}. Call run_lian on that path first.",
+        data = self.ws.load_runs()
+        runs = data.get("runs", {})
+        run = None
+        if (
+            self._run is not None
+            and os.path.abspath(self._run.get("path", "")) == path
+            and (not language or self._run.get("language") == language)
+        ):
+            run = self._run
+        elif language:
+            run = runs.get(run_key(path, language))
+        else:
+            matches = [
+                (key, r) for key, r in runs.items()
+                if os.path.abspath(r.get("path", "")) == path
+            ]
+            if matches:
+                current_key = data.get("current")
+                matches_dict = dict(matches)
+                if current_key in matches_dict:
+                    run = matches_dict[current_key]
+                else:
+                    matches.sort(key=lambda item: item[1].get("finished", ""), reverse=True)
+                    run = matches[0][1]
+        if not run or os.path.abspath(run.get("path", "")) != path or not run.get("snapshot"):
+            raise LianError(f"No verified analysis for {path}" + (f" ({language})" if language else "") + ". Run analyze on that path first.",
                             code=EXIT_STATE,
                             fix=f"Run `lian analyze {path}` first.")
         self.ws.ensure_fresh(run)
@@ -312,8 +352,9 @@ class QueryService:
             }
 
         def endpoint(file, line, symbol):
-            if line < 1 or not symbol.isidentifier():
-                raise LianError("Use a positive line number and a Python variable name for each endpoint.")
+            valid_sym = symbol.isidentifier() or (symbol.startswith("$") and len(symbol) > 1 and symbol[1:].isidentifier())
+            if line < 1 or not valid_sym:
+                raise LianError("Use a positive line number and a valid variable name for each endpoint.")
             full = (root / Path(file).expanduser()).resolve()
             if full not in files:
                 raise LianError(f"{file} is not part of this analysis. Pass an analyzed file from {path}.")
@@ -322,8 +363,8 @@ class QueryService:
         return path, run, loader, root, endpoint
 
     def trace_value(self, path: str, source_file: str, source_line: int, source_symbol: str,
-                    use_file: str, use_line: int, use_symbol: str) -> dict:
-        path, run, loader, root, endpoint = self._trace_setup(path)
+                    use_file: str, use_line: int, use_symbol: str, language: str | None = None) -> dict:
+        path, run, loader, root, endpoint = self._trace_setup(path, language=language)
         source = endpoint(source_file, source_line, source_symbol)
         use = endpoint(use_file, use_line, use_symbol)
         with _quiet():
@@ -331,16 +372,18 @@ class QueryService:
         self.ws.ensure_fresh(run)
         return {"analyzed": path, "analysis_finished": run["finished"], **result}
 
-    def flows_from(self, path: str, source_file: str, source_line: int, source_symbol: str) -> dict:
-        path, run, loader, root, endpoint = self._trace_setup(path)
+    def flows_from(self, path: str, source_file: str, source_line: int, source_symbol: str,
+                   language: str | None = None) -> dict:
+        path, run, loader, root, endpoint = self._trace_setup(path, language=language)
         source = endpoint(source_file, source_line, source_symbol)
         with _quiet():
             result = flows_from_graphs(loader, root, source)
         self.ws.ensure_fresh(run)
         return {"analyzed": path, "analysis_finished": run["finished"], **result}
 
-    def flows_to(self, path: str, use_file: str, use_line: int, use_symbol: str) -> dict:
-        path, run, loader, root, endpoint = self._trace_setup(path)
+    def flows_to(self, path: str, use_file: str, use_line: int, use_symbol: str,
+                 language: str | None = None) -> dict:
+        path, run, loader, root, endpoint = self._trace_setup(path, language=language)
         use = endpoint(use_file, use_line, use_symbol)
         with _quiet():
             result = flows_to_graphs(loader, root, use)
@@ -363,6 +406,7 @@ class QueryService:
                     "source_code": code_at(source_file, flow["source_line"]),
                     "sink": f"{self.short(sink_file)}:{flow['sink_line']}",
                     "sink_code": code_at(sink_file, flow["sink_line"]),
+                    "vuln_type": flow.get("vuln_type") or "",
                     "steps": [f"{self.short(self.real_path(loader, s['stmt_id']))}:{s['start_line']}"
                               for s in (flow.get("data_flow") or []) if s["stmt_id"] != flow["sink_stmt_id"]],
                 })
@@ -395,25 +439,22 @@ class QueryService:
             if not method_ids:
                 raise LianError(f"there is no function named {method_name}" + (f" in {file}" if file else "")
                                 + ". use list_methods or find_method to check the name.")
-            sites = self.all_call_sites(loader)
             for method_id in method_ids:
                 info = self.method_info(loader, method_id)
                 add_note(notes, info["file"], info["line"], f"{method_name} is defined here")
                 callers = []
-                for caller_id, stmt_id, callee_id in sites:
-                    if callee_id == method_id:
-                        call_file, line = self.call_line(loader, stmt_id)
-                        add_note(notes, call_file, line,
-                                 f"calls {method_name} (from {loader.convert_method_id_to_method_name(caller_id)})")
-                        callers.append(f"{loader.convert_method_id_to_method_name(caller_id)} (line {line})")
+                for caller_id, stmt_id, callee_id in loader.get_call_sites_by_callee_in_p3(method_id):
+                    call_file, line = self.call_line(loader, stmt_id)
+                    add_note(notes, call_file, line,
+                             f"calls {method_name} (from {loader.convert_method_id_to_method_name(caller_id)})")
+                    callers.append(f"{loader.convert_method_id_to_method_name(caller_id)} (line {line})")
                 callees = []
-                for caller_id, stmt_id, callee_id in sites:
-                    if caller_id == method_id:
-                        call_file, line = self.call_line(loader, stmt_id)
-                        callee = loader.convert_method_id_to_method_name(callee_id)
-                        add_note(notes, call_file, line,
-                                 f"{method_name} calls {callee} (defined at {self.where(loader, callee_id)})")
-                        callees.append(f"{callee} (line {line})")
+                for caller_id, stmt_id, callee_id in loader.get_call_sites_by_caller_in_p3(method_id):
+                    call_file, line = self.call_line(loader, stmt_id)
+                    callee = loader.convert_method_id_to_method_name(callee_id)
+                    add_note(notes, call_file, line,
+                             f"{method_name} calls {callee} (defined at {self.where(loader, callee_id)})")
+                    callees.append(f"{callee} (line {line})")
                 summary.append(f"{method_name} at {self.where(loader, method_id)}")
                 summary.append(f"    called by: {', '.join(sorted(callers)) or 'nothing (lian found no calls to it)'}")
                 summary.append(f"    calls:     {', '.join(sorted(callees)) or 'nothing'}")

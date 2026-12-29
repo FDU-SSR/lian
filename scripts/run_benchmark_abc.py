@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ABC 字节码 benchmark 批量跑分脚本。
 
-对 tests/abc/cases/<category>/<case>.txt 逐个执行 Lian 的 `run` 流程，
+对 ABC 字节码用例目录 <cases_dir>/<category>/<case>.txt 逐个执行 Lian 的 `run` 流程，
 用 taint 产物判定"是否检出泄露"，并与 groundtruth 对照表比对，
 输出明细 CSV 与混淆矩阵统计。
 
@@ -28,9 +28,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-DEFAULT_CASES_DIR = ROOT / "tests" / "abc" / "cases"
-DEFAULT_GROUNDTRUTH = (
-    ROOT / "tests" / "arkts" / "benchmark" / "复旦华为合作数据分享-benchmark类别与数量.csv"
+DEFAULT_CASES_DIR = Path(
+    os.environ.get("LIAN_ABC_CASES_DIR", ROOT / "tests" / "abc" / "cases")
+)
+DEFAULT_GROUNDTRUTH = Path(
+    os.environ.get(
+        "LIAN_ABC_GROUNDTRUTH",
+        ROOT / "tests" / "arkts" / "benchmark" / "复旦华为合作数据分享-benchmark类别与数量.csv",
+    )
 )
 DEFAULT_SETTINGS = ROOT / "benchmark_settings"
 DEFAULT_OUT_DIR = ROOT / "tests" / "benchmark_results"

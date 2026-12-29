@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
 
-import pprint
-import re
-import networkx as nx
-
-from lian.config import config
-from lian.core.resolver import Resolver
 from lian.config.constants import (
     CASE_AS_OPERATION,
     CLASS_DECL_OPERATION,
@@ -40,7 +34,6 @@ class UnitScopeHierarchyAnalysis:
         self.unit_gir = GIRBlockViewer(unit_gir)
 
         self.scope_space = ScopeSpace()
-        self.symbol_decl_summary = UnitSymbolDeclSummary()
 
         self.stmt_id_to_scope_id_cache = {}
         self.class_stmt_ids = set()
@@ -52,17 +45,12 @@ class UnitScopeHierarchyAnalysis:
         self.class_id_to_class_name = {}
         self.method_id_to_method_name = {}
         self.variable_ids = set()
-        self.symbol_name_to_decl_stmts = {}
         self.import_stmt_ids = set()
         self.all_scope_ids = set()
-        self.symbol_name_to_scope_ids = {}
-        self.scope_id_to_symbol_info = {}
-        self.scope_id_to_available_scope_ids = {}
         self.class_id_to_class_field_ids = {}
         self.class_id_to_class_method_ids = {}
         self.class_id_to_members = {}
 
-        self.class_id_to_stmt_ids = {}
         self.method_id_to_stmt_ids = {}
 
     @profile
@@ -143,11 +131,6 @@ class UnitScopeHierarchyAnalysis:
                 )
                 self.scope_space.add(import_scope)
                 self.import_stmt_ids.add(stmt_id)
-                util.add_to_dict_with_default_set(
-                    self.symbol_name_to_decl_stmts,
-                    row.name,
-                    stmt_id
-                )
 
             elif row.operation in VARIABLE_DECL_OPERATION:
                 scope_id = self.determine_scope(row.parent_stmt_id)
@@ -161,11 +144,6 @@ class UnitScopeHierarchyAnalysis:
                     attrs = util.read_stmt_field(row.attrs)
                 )
                 self.scope_space.add(variable_decl_scope)
-                util.add_to_dict_with_default_set(
-                    self.symbol_name_to_decl_stmts,
-                    row.name,
-                    stmt_id
-                )
                 self.variable_ids.add(stmt_id)
 
             elif row.operation in CASE_AS_OPERATION:
@@ -181,11 +159,6 @@ class UnitScopeHierarchyAnalysis:
                         name = util.read_stmt_field(row.name)
                     )
                     self.scope_space.add(variable_decl_scope)
-                    util.add_to_dict_with_default_set(
-                        self.symbol_name_to_decl_stmts,
-                        row.name,
-                        stmt_id
-                    )
                     self.variable_ids.add(stmt_id)
 
             elif row.operation in PARAMETER_DECL_OPERATION:
@@ -200,11 +173,6 @@ class UnitScopeHierarchyAnalysis:
                     attrs = util.read_stmt_field(row.attrs)
                 )
                 self.scope_space.add(parameter_decl_scope)
-                util.add_to_dict_with_default_set(
-                    self.symbol_name_to_decl_stmts,
-                    row.name,
-                    stmt_id
-                )
                 # self.variable_ids.add(stmt_id)
 
             elif row.operation in EXPORT_STMT_OPERATION:
@@ -235,11 +203,6 @@ class UnitScopeHierarchyAnalysis:
                 )
                 self.scope_space.add(method_decl_scope)
                 self.all_scope_ids.add(stmt_id)
-                util.add_to_dict_with_default_set(
-                    self.symbol_name_to_decl_stmts,
-                    row.name,
-                    stmt_id
-                )
                 self.method_id_to_method_name[stmt_id] = util.read_stmt_field(row.name)
 
             elif row.operation in FOR_STMT_OPERATION:
@@ -290,11 +253,6 @@ class UnitScopeHierarchyAnalysis:
                 self.scope_space.add(class_decl_scope)
                 self.all_scope_ids.add(stmt_id)
                 self.class_id_to_class_name[stmt_id] = util.read_stmt_field(row.name)
-                util.add_to_dict_with_default_set(
-                    self.symbol_name_to_decl_stmts,
-                    row.name,
-                    stmt_id
-                )
                 self.class_id_to_members[stmt_id] = {}
 
             elif row.operation in NAMESPACE_DECL_OPERATION:
@@ -309,11 +267,6 @@ class UnitScopeHierarchyAnalysis:
                     name = util.read_stmt_field(row.name),
                 )
                 self.scope_space.add(namespace_decl_scope)
-                util.add_to_dict_with_default_set(
-                    self.symbol_name_to_decl_stmts,
-                    row.name,
-                    stmt_id
-                )
                 self.all_scope_ids.add(stmt_id)
 
             elif row.operation == "block_start":
@@ -333,42 +286,51 @@ class UnitScopeHierarchyAnalysis:
                 scope_id = self.determine_scope(row.parent_stmt_id)
                 self.stmt_id_to_scope_id_cache[stmt_id] = scope_id
 
+            if stmt_id not in self.all_scope_ids and stmt_id not in self.stmt_id_to_scope_id_cache and scope_id != -1:
+                self.stmt_id_to_scope_id_cache[stmt_id] = scope_id
+
     def correct_scopes(self):
         for stmt_id in self.class_stmt_ids:
             stmt = self.unit_gir.get_stmt_by_id(stmt_id)
             if util.is_available(stmt.fields):
                 fields_block = self.unit_gir.read_block(stmt.fields)
-                variable_decl_stmts = fields_block.query_operation("variable_decl")
-                for variable_decl in variable_decl_stmts:
-                    item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
-                    item.scope_id = stmt_id
-                    self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
+                if fields_block:
+                    variable_decl_stmts = fields_block.query_operation("variable_decl")
+                    for variable_decl in variable_decl_stmts:
+                        item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
+                        if item is not None:
+                            item.scope_id = stmt_id
+                        self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
 
-                    util.add_to_dict_with_default_set(
-                        self.class_id_to_class_field_ids, stmt_id, variable_decl.stmt_id
-                    )
+                        util.add_to_dict_with_default_set(
+                            self.class_id_to_class_field_ids, stmt_id, variable_decl.stmt_id
+                        )
 
             if util.is_available(stmt.methods):
                 methods_block = self.unit_gir.read_block(stmt.methods)
-                method_decl_stmts = methods_block.query_operation("method_decl")
-                for method_decl in method_decl_stmts:
-                    if method_decl.parent_stmt_id == stmt.methods:
-                        # 只处理直接属于class的methods，不处理嵌套在其他method内部的闭包methods
-                        item = self.scope_space.find_first_by_id(method_decl.stmt_id)
-                        item.scope_id = stmt_id
-                        self.stmt_id_to_scope_id_cache[method_decl.stmt_id] = stmt_id
+                if methods_block:
+                    method_decl_stmts = methods_block.query_operation("method_decl")
+                    for method_decl in method_decl_stmts:
+                        if method_decl.parent_stmt_id == stmt.methods:
+                            # 只处理直接属于class的methods，不处理嵌套在其他method内部的闭包methods
+                            item = self.scope_space.find_first_by_id(method_decl.stmt_id)
+                            if item is not None:
+                                item.scope_id = stmt_id
+                            self.stmt_id_to_scope_id_cache[method_decl.stmt_id] = stmt_id
 
-                        util.add_to_dict_with_default_set(
-                            self.class_id_to_class_method_ids, stmt_id, method_decl.stmt_id
-                        )
+                            util.add_to_dict_with_default_set(
+                                self.class_id_to_class_method_ids, stmt_id, method_decl.stmt_id
+                            )
 
             if util.is_available(stmt.nested):
                 nested_block = self.unit_gir.read_block(stmt.nested)
-                class_decl_stmts = nested_block.query_operation("class_decl")
-                for class_decl in class_decl_stmts:
-                    item = self.scope_space.find_first_by_id(class_decl.stmt_id)
-                    item.scope_id = stmt_id
-                    self.stmt_id_to_scope_id_cache[class_decl.stmt_id] = stmt_id
+                if nested_block:
+                    class_decl_stmts = nested_block.query_operation("class_decl")
+                    for class_decl in class_decl_stmts:
+                        item = self.scope_space.find_first_by_id(class_decl.stmt_id)
+                        if item is not None:
+                            item.scope_id = stmt_id
+                        self.stmt_id_to_scope_id_cache[class_decl.stmt_id] = stmt_id
 
 
         for stmt_id in self.method_stmt_ids:
@@ -382,7 +344,8 @@ class UnitScopeHierarchyAnalysis:
                     for parameter_decl in parameter_decl_stmts:
                         parameter_ids.add(parameter_decl.stmt_id)
                         item = self.scope_space.find_first_by_id(parameter_decl.stmt_id)
-                        item.scope_id = stmt_id
+                        if item is not None:
+                            item.scope_id = stmt_id
                         self.stmt_id_to_scope_id_cache[parameter_decl.stmt_id] = stmt_id
 
             self.method_id_to_parameter_ids[stmt_id] = parameter_ids
@@ -392,22 +355,26 @@ class UnitScopeHierarchyAnalysis:
             init_body = stmt.init_body
             if util.is_available(init_body):
                 init_body_block = self.unit_gir.read_block(init_body)
-                variable_decl_stmts = init_body_block.query_operation("variable_decl")
-                for variable_decl in variable_decl_stmts:
-                    item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
-                    item.scope_id = stmt_id
-                    self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
+                if init_body_block:
+                    variable_decl_stmts = init_body_block.query_operation("variable_decl")
+                    for variable_decl in variable_decl_stmts:
+                        item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
+                        if item is not None:
+                            item.scope_id = stmt_id
+                        self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
 
         for stmt_id in self.with_stmt_ids:
             stmt = self.unit_gir.get_stmt_by_id(stmt_id)
             init_body = stmt.init_body
             if util.is_available(init_body):
                 init_body_block = self.unit_gir.read_block(init_body)
-                variable_decl_stmts = init_body_block.query_operation("variable_decl")
-                for variable_decl in variable_decl_stmts:
-                    item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
-                    item.scope_id = stmt_id
-                    self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
+                if init_body_block:
+                    variable_decl_stmts = init_body_block.query_operation("variable_decl")
+                    for variable_decl in variable_decl_stmts:
+                        item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
+                        if item is not None:
+                            item.scope_id = stmt_id
+                        self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
 
     def summarize_symbol_decls(self):
         symbol_name_to_scope_ids = {}
@@ -493,16 +460,6 @@ class UnitScopeHierarchyAnalysis:
         )
 
     def scan_classes_and_methods(self):
-        for class_id in self.class_stmt_ids:
-            stmt_list = []
-            stmt = self.unit_gir.get_stmt_by_id(class_id)
-            stmt_list.extend(self.unit_gir.get_block_stmt_ids(stmt.static_init))
-            stmt_list.extend(self.unit_gir.get_block_stmt_ids(stmt.init))
-            stmt_list.extend(self.unit_gir.get_block_stmt_ids(stmt.fields))
-            stmt_list.extend(self.unit_gir.get_block_stmt_ids(stmt.methods))
-            stmt_list.extend(self.unit_gir.get_block_stmt_ids(stmt.nested))
-            self.class_id_to_stmt_ids[class_id] = stmt_list
-
         for method_id in sorted(self.method_stmt_ids):
             stmt_list = []
             stmt = self.unit_gir.get_stmt_by_id(method_id)
@@ -517,7 +474,12 @@ class UnitScopeHierarchyAnalysis:
                 setattr(self, key, value)
             else:
                 if key == "unit_symbol_decl_summary":
+                    if value is not None and hasattr(value, "unit_id"):
+                        value.unit_id = self.unit_id
                     self.loader.save_unit_symbol_decl_summary(self.unit_id, value)
+        if self.scope_space is not None:
+            for scope in self.scope_space:
+                scope.unit_id = self.unit_id
         return self.save_necessary_info()
 
     def save_necessary_info(self):
@@ -529,10 +491,7 @@ class UnitScopeHierarchyAnalysis:
         self.loader.save_unit_id_to_import_stmt_ids(self.unit_id, self.import_stmt_ids)
         self.loader.save_all_class_id_to_members(self.class_id_to_members)
         self.loader.save_stmt_id_to_scope_id(self.stmt_id_to_scope_id_cache)
-        self.loader.save_unit_symbol_name_to_decl_ids(self.unit_id, self.symbol_name_to_decl_stmts)
 
-        for stmt_id in sorted(self.class_id_to_stmt_ids.keys()):
-            self.loader.save_class_id_to_stmt_ids(stmt_id, self.class_id_to_stmt_ids[stmt_id])
         for stmt_id in sorted(self.method_id_to_stmt_ids.keys()):
             self.loader.save_method_id_to_stmt_ids(stmt_id, self.method_id_to_stmt_ids[stmt_id])
 
@@ -550,6 +509,3 @@ class UnitScopeHierarchyAnalysis:
         self.loader.save_unit_scope_hierarchy(self.unit_id, self.scope_space)
 
         return self.loader.get_unit_scope_hierarchy(self.unit_id)
-
-    def display_results(self):
-        pprint.pprint(self.scope_space.to_dict())

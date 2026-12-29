@@ -40,9 +40,6 @@ class BlockRange:
     
     def get_real_start_index(self):
         return self.start + 1
-    
-    def get_end_index(self):
-        return self.end
 
 
 class GIRBlockViewer:
@@ -237,15 +234,6 @@ class GIRBlockViewer:
     def get_range(self) -> BlockRange:
         return self._range
     
-    def contains_index_pos(self, index_pos):
-        return self._range.contains_index(index_pos)
-
-    def contains_stmt_id(self, stmt_id):
-        if stmt_id not in self._stmt_id_to_index:            
-            return False
-        index = self._stmt_id_to_index[stmt_id]
-        return self._range.contains_index(index)
-    
     def get_all_stmt_ids(self):
         result = set()
         for i in self._range.iter_indices():
@@ -299,6 +287,12 @@ class GIRBlockViewer:
             return None
         return self._stmt_collection[index]
 
+    def get_pos_by_stmt_id(self, stmt_id):
+        idx = self._stmt_id_to_index.get(stmt_id)
+        if idx is None or not self._range.contains_index(idx):
+            return -1
+        return idx
+
     def query_operation(self, operation):
         """
         基于预建索引的 operation 查询。
@@ -328,29 +322,6 @@ class GIRBlockViewer:
 
         return result
     
-    def append_other(self, other: "GIRBlockViewer"):
-        """
-        将两个 viewer 当前可见范围按真实 index 顺序拼接，
-        返回一个全新的 GIRBlockViewer。
-
-        不共享索引结构，完全重新扫描构造。
-        """
-        if other is None:
-            return self
-
-        combined = []
-
-        # 1. 按真实 index 顺序添加 self
-        for i in self._range.iter_indices():
-            combined.append(self._stmt_collection[i])
-
-        # 2. 按真实 index 顺序添加 other
-        for i in other._range.iter_indices():
-            combined.append(other._stmt_collection[i])
-
-        # 3. 返回一个新的 GIRBlockViewer
-        return GIRBlockViewer(unit_gir=combined)
-
     def boundary_of_multi_blocks(self, multi_block_ids):
         """
         给定多个 block_id，

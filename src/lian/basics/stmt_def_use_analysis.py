@@ -87,6 +87,7 @@ class StmtDefUseAnalysis:
             "throw_stmt"                            : self.throw_stmt_def_use,
             "try_stmt"                              : self.try_stmt_def_use,
             "catch_stmt"                            : self.catch_stmt_def_use,
+            "catch_clause"                          : self.catch_stmt_def_use,
             "asm_stmt"                              : self.asm_stmt_def_use,
             "assert_stmt"                           : self.assert_stmt_def_use,
             "pass_stmt"                             : self.pass_stmt_def_use,
@@ -344,7 +345,7 @@ class StmtDefUseAnalysis:
         if util.is_empty(name):
             return -1
 
-        if util.is_variable(name):
+        if util.is_variable(name, self.unit_lang):
             return self.create_symbol_and_add_space(stmt_id, name, default_data_type)
         index = self.create_state_and_add_space(stmt_id, name, default_data_type, state_type)
         self.each_stmt_defined_states.add(index)
@@ -391,85 +392,6 @@ class StmtDefUseAnalysis:
             )
         )
 
-    def analyze_and_save_call_stmt_args(self, stmt_id, stmt, positional_arg_index, args_list, status):
-        positional_args = []
-        packed_positional_args = []
-        named_args = []
-        packed_named_args = []
-        if not util.isna(stmt.positional_args):
-            positional_args = args_list[:positional_arg_index]
-        elif not util.isna(stmt.packed_positional_args):
-            packed_positional_args = [args_list[0]] if args_list else []
-        if not util.isna(stmt.packed_named_args):
-            packed_named_args = args_list[positional_arg_index:]
-        elif not util.isna(stmt.named_args):
-            named_args = args_list[positional_arg_index:]
-
-        used_symbols = status.used_symbols
-        arg_offset = 2 if stmt.operation == "object_call_stmt" else 1
-        arg_symbol_list = used_symbols[arg_offset:]
-        callee_name_symbol = None
-        if used_symbols:
-            callee_name_symbol = self.symbol_state_space[used_symbols[0]]
-
-        positional_args_info = []
-        packed_positional_args_info = []
-        named_args_info = []
-        packed_named_args_info = []
-        if positional_args and arg_symbol_list:
-            for index, arg in enumerate(positional_args):
-                if index >= len(arg_symbol_list):
-                    break
-                space_index = arg_symbol_list[index]
-                arg_symbol = self.symbol_state_space[space_index]
-                if isinstance(arg_symbol, State):
-                    positional_args_info.append({"state_id": arg_symbol.state_id, "value": arg_symbol.value})
-                elif isinstance(arg_symbol, Symbol):
-                    positional_args_info.append({"symbol_id": arg_symbol.symbol_id, "name": arg_symbol.name})
-
-        elif packed_positional_args and arg_symbol_list:
-            arg_symbol = self.symbol_state_space[arg_symbol_list[0]]
-            if isinstance(arg_symbol, Symbol):
-                packed_positional_args_info.append({"symbol_id": arg_symbol.symbol_id, "name": arg_symbol.name})
-
-        if named_args and arg_symbol_list:
-            args_keys = sorted(ast.literal_eval(stmt.named_args).keys())
-            named_symbol_list = arg_symbol_list[positional_arg_index:]
-            for index, arg in enumerate(named_args):
-                if index >= len(named_symbol_list) or index >= len(args_keys):
-                    break
-                arg_symbol = self.symbol_state_space[named_symbol_list[index]]
-                if isinstance(arg_symbol, State):
-                    named_args_info.append({"state_id": arg_symbol.state_id, "value": arg_symbol.value, "key": args_keys[index]})
-                elif isinstance(arg_symbol, Symbol):
-                    named_args_info.append({"symbol_id": arg_symbol.symbol_id, "name": arg_symbol.name, "key": args_keys[index]})
-        elif packed_named_args and used_symbols:
-            arg_symbol = self.symbol_state_space[used_symbols[-1]]
-            if isinstance(arg_symbol, Symbol):
-                packed_named_args_info.append({"symbol_id": arg_symbol.symbol_id, "name": arg_symbol.name})
-
-        defined_symbol = self.symbol_state_space[status.defined_symbol]
-
-        callee_symbol_id = -1
-        if isinstance(callee_name_symbol, Symbol):
-            callee_symbol_id = callee_name_symbol.symbol_id
-        elif isinstance(callee_name_symbol, State):
-            callee_symbol_id = callee_name_symbol.state_id
-        call_format = {
-            "unit_id": self.unit_id,
-            "method_id": self.method_id,
-            "stmt_id": stmt_id,
-            "target_name": stmt.target,
-            "target_symbol_id": defined_symbol.symbol_id if isinstance(defined_symbol, Symbol) else -1,
-            "callee_name": stmt.name,
-            "callee_symbol_id": callee_symbol_id,
-            "positional_args": str(positional_args_info),
-            "packed_positional_args": str(packed_positional_args_info),
-            "packed_named_args": str(packed_named_args_info),
-            "named_args": str(named_args_info)
-            }
-        self.loader.save_stmt_id_to_call_stmt_format(stmt_id, call_format)
-    
     def _process_call_stmt(self, stmt_id, stmt, is_object_call=False):
         # 1. 解析参数列表
         args_list = []
@@ -477,8 +399,6 @@ class StmtDefUseAnalysis:
             args_list = _eval_gir_literal(stmt.positional_args)
         elif not util.isna(stmt.packed_positional_args):
             args_list = [stmt.packed_positional_args]
-
-        positional_arg_index = len(args_list)
 
         if not util.isna(stmt.packed_named_args):
             args_list.append(stmt.packed_named_args)
@@ -522,10 +442,7 @@ class StmtDefUseAnalysis:
         )
         self.add_status_with_symbol_id_sync(stmt_id, stmt, status)
 
-        # 4. 保存调用格式信息
-        self.analyze_and_save_call_stmt_args(stmt_id, stmt, positional_arg_index, args_list, status)
-
-        # 5. 处理调用图（callee 分析）
+        # 4. 处理调用图（callee 分析）
         if not used_symbol_list:
             return
 
@@ -697,7 +614,25 @@ class StmtDefUseAnalysis:
         self.empty_def_use(stmt_id, stmt)
 
     def await_stmt_def_use(self, stmt_id, stmt):
-        self.empty_def_use(stmt_id, stmt)
+        operand = getattr(stmt, "operand", None)
+        target = getattr(stmt, "target", None)
+        if util.is_available(operand):
+            used_symbol_list = [self.create_symbol_or_state_and_add_space(stmt_id, operand)]
+            defined_symbol = self.create_symbol_and_add_space(stmt_id, target) if util.is_available(target) else -1
+            self.add_status_with_symbol_id_sync(
+                stmt_id,
+                stmt,
+                StmtStatus(stmt_id, defined_symbol=defined_symbol, used_symbols=used_symbol_list),
+            )
+        elif util.is_available(target):
+            used_symbol_list = [self.create_symbol_or_state_and_add_space(stmt_id, target)]
+            self.add_status_with_symbol_id_sync(
+                stmt_id,
+                stmt,
+                StmtStatus(stmt_id, used_symbols=used_symbol_list),
+            )
+        else:
+            self.empty_def_use(stmt_id, stmt)
 
     def global_stmt_def_use(self, stmt_id, stmt):
         defined_symbol = self.create_symbol_and_add_space(stmt_id, stmt.name)

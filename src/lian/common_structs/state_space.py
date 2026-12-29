@@ -251,7 +251,7 @@ class State(BasicElement):
     def _adjust_fields(self):
         keys_to_move = []
         for k in self.fields:
-            if not isinstance(k, str): 
+            if not isinstance(k, str) and isinstance(k, (int, numpy.integer)):
                 keys_to_move.append((k, int(k)))
 
         # 2. Execute in-place movement
@@ -294,6 +294,12 @@ class State(BasicElement):
                 self.access_path, default=lambda x: x.to_dict()
             )
 
+        dt_ids_str = "[]"
+        if self.data_type_ids:
+            sorted_ids = sorted(self.data_type_ids)
+            fast = _dump_int_list(sorted_ids)
+            dt_ids_str = fast if fast is not None else json.dumps([int(x) for x in sorted_ids])
+
         result = {
             "index"                 : counter,
             "symbol_or_state"       : self.symbol_or_state,
@@ -306,6 +312,7 @@ class State(BasicElement):
 
             "state_type"            : self.state_type,
             "data_type"             : self.data_type,
+            "data_type_ids"         : dt_ids_str,
             "value"                 : self._safe_str(self.value),
             "tangping_flag"         : self.tangping_flag,
             "tangping_elements"     : tangping_str,
@@ -387,10 +394,6 @@ class State(BasicElement):
 
     def __hash__(self):
         return hash((self.stmt_id, self.state_id))
-
-    def recover_access_path_str(self) -> str:
-        """Convert the state access_path back to a.b.c format"""
-        return ".".join(str(access_point.key) for access_point in self.access_path)
 
 @dataclasses.dataclass(slots=True)
 class Symbol(BasicElement):
@@ -508,9 +511,11 @@ class ShiftIndexResult:
 
 class SymbolStateSpace(BasicSpace, ShiftIndexResult):
     def __init__(self):
+        self.space = []
         self.state_index_to_id = {}
-        BasicSpace.__init__(self)
-        ShiftIndexResult.__init__(self)
+        self.new_indexes = None
+        self.old_index_to_new_index = {}
+        self.new_index_to_old_index = {}
 
     def rescan(self):
         self.state_index_to_id = {}

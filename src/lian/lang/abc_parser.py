@@ -480,11 +480,10 @@ class Parser(common_parser.Parser):
                 arguments.append(self.read_node_text(arg_node))
 
         self.append_stmts(statements, node, {
-            "call_stmt": {
+            "object_call_stmt": {
                 "target": "acc",
+                "receiver": receiver,
                 "name": method_name if method_name else "acc",
-                "receiver_object": receiver,
-                "field": method_name,
                 "positional_args": arguments
             }
         })
@@ -680,6 +679,7 @@ class Parser(common_parser.Parser):
         field_node = self.find_child_by_field(node, "name")
         object_name = self.read_node_text(object_node)
         field_name = self.read_node_text(field_node)
+        # In tree-sitter-abc, stownbyname's field "object" holds the key string and "name" holds the receiver register.
         self.append_stmts(statements, node, {
             "record_write": {
                 "value": "acc",

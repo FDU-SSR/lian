@@ -1,20 +1,26 @@
-#! /bin/sh
+#!/usr/bin/env bash
+set -euo pipefail
 
-ROOT_DIR=$(realpath $0)
-ROOT_DIR=$(dirname $ROOT_DIR)
-ROOT_DIR=$(dirname $ROOT_DIR)
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
-# TARGET_PATH=$(realpath "$1")
+if [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then
+    PYTHON="$ROOT_DIR/.venv/bin/python"
+else
+    PYTHON="python3"
+fi
 
-#CMD="python -W ignore"s
-CMD="python $ROOT_DIR/src/lian/main.py"
-OPTIONS="run"
+export PYTHONPATH="$ROOT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
-if [ $# -eq 0 ]; then
-    $CMD $OPTIONS --help
+if [[ $# -eq 0 ]]; then
+    "$PYTHON" -m lian.main --help
     exit 1
 fi
 
-$CMD $OPTIONS $@
-
-
+case "$1" in
+    run|semantic|taint|lang|-h|--help)
+        exec "$PYTHON" -m lian.main "$@"
+        ;;
+    *)
+        exec "$PYTHON" -m lian.main run "$@"
+        ;;
+esac

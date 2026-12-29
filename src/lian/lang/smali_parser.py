@@ -6,6 +6,8 @@ import re
 _TYPE_LIST = ['variable', 'parameter', 'number', 'string', 'float', 'character', 'identifier', 'list', 'body', 'class_identifier']
 
 class Parser(common_parser.Parser):
+    IDENTIFIER_NODE_TYPES = frozenset({"identifier", "variable", "parameter"})
+
     def init(self):
         self._reset_method_state()
 
@@ -20,10 +22,6 @@ class Parser(common_parser.Parser):
         self.tmp_return = None
         #pass
 
-    def is_identifier(self, node):
-        return node.type == "identifier" or node.type == "variable" or node.type == "parameter"
-        # pass
-
     def obtain_literal_handler(self, node):
         LITERAL_MAP = {
             "number":self.regular_number_literal,
@@ -36,21 +34,6 @@ class Parser(common_parser.Parser):
             "null":self.regular_literal
         }
         return LITERAL_MAP.get(node.type, None)
-
-    def string_literal(self, node, statements, replacement):
-        replacement = []
-        for child in node.named_children:
-            self.parse(child, statements, replacement)
-
-        ret = self.read_node_text(node)
-        if replacement:
-            for r in replacement:
-                (expr, value) = r
-                ret = ret.replace(self.read_node_text(expr), value)
-
-        ret = self.handle_hex_string(ret)
-
-        return self.escape_string(ret)
 
     def character_literal(self, node, statements, replacement):
         value = self.read_node_text(node)
@@ -112,9 +95,9 @@ class Parser(common_parser.Parser):
         elif re.compile(r'^move.*').match(shadow_opcode):
             v0 = self.read_node_text(regs[0]) if regs else ""
             if "result" in shadow_opcode:
-                self.append_stmts(statements, node, {"assign_stmt": {"target": v0, "operand": self.tmp_return, "operator": "result"}})
+                self.append_stmts(statements, node, {"assign_stmt": {"target": v0, "operand": self.tmp_return}})
             elif "exception" in shadow_opcode:
-                self.append_stmts(statements, node, {"assign_stmt": {"target": v0, "operand": self.tmp_exception, "operator": "exception"}})
+                self.append_stmts(statements, node, {"assign_stmt": {"target": v0, "operand": self.tmp_exception}})
             else:
                 v1 = self.read_node_text(regs[1]) if len(regs) > 1 else ""
                 self.append_stmts(statements, node, {"assign_stmt": {"target": v0, "operand": v1}})
@@ -303,7 +286,7 @@ class Parser(common_parser.Parser):
                 prototype = self.read_node_text(node.named_children[3])
             else:
                 prototype = ""
-            self.append_stmts(statements, node, {"call_stmt": {"target": ret_var, "name": method_name, "args": args_list, "data_type": data_type, "prototype": prototype}})
+            self.append_stmts(statements, node, {"call_stmt": {"target": ret_var, "name": method_name, "positional_args": args_list, "data_type": data_type, "prototype": prototype}})
 
         elif re.compile(r'^rsub.*').match(shadow_opcode):
             dest = self.parse(node.named_children[1], statements)
@@ -421,9 +404,6 @@ class Parser(common_parser.Parser):
         if len(annotation_list):
             for annotation in annotation_list:
                 self.annotation_directive(annotation, statements)
-        elif len(node.named_children) > 1:
-            shadow_value = self.read_node_text(node.named_children[1])
-            self.append_stmts(statements, node, {"assign_stmt": {"target": name, "operand": shadow_value}})
         return name
 
     def parameter_directive(self, node, statements):
@@ -564,7 +544,7 @@ class Parser(common_parser.Parser):
         if exception:
             catch_body = [{"catch_clause": {"exception": exception, "body": [{"goto_stmt": {"name": handler_label}}]}}]
         else:
-            catch_body = [{"catch_stmt": {"body": [{"goto_stmt": {"name": handler_label}}]}}]
+            catch_body = [{"catch_clause": {"body": [{"goto_stmt": {"name": handler_label}}]}}]
         self.append_stmts(statements, node, {"try_stmt": {"body": body, "catch_body": catch_body}})
         removed = len(body)
         if removed > 0:

@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 
-import math
 import os
-import pprint
 import re
 
 import numpy
@@ -14,8 +12,7 @@ from lian.common_structs import SFGEdge, State, Symbol, SymbolDefNode, TypeNode
 
 class LoaderQueryMixin:
     def get_caller_ids_by_id_in_p2(self, method_id):
-        call_graph = self.get_call_graph_p2().graph
-        return set(util.graph_predecessors(call_graph, method_id))
+        return self._prelim_call_graph_loader.get_caller_ids(method_id)
 
     def get_caller_names_by_name_in_p2(self, method_name):
         method_ids = self.convert_method_name_to_method_ids(method_name)
@@ -28,8 +25,7 @@ class LoaderQueryMixin:
         return caller_names
 
     def get_callee_ids_by_id_in_p2(self, method_id):
-        call_graph = self.get_call_graph_p2().graph
-        return set(util.graph_successors(call_graph, method_id))
+        return self._prelim_call_graph_loader.get_callee_ids(method_id)
 
     def get_callee_names_by_name_in_p2(self, method_name):
         method_ids = self.convert_method_name_to_method_ids(method_name)
@@ -81,6 +77,12 @@ class LoaderQueryMixin:
 
     def get_call_path_by_entry_point(self, entry_point):
         return self._global_call_path_loader.get_call_path_by_entry_point(entry_point)
+
+    def get_call_sites_by_caller_in_p3(self, method_id):
+        return self._global_call_path_loader.get_call_sites_by_caller(method_id)
+
+    def get_call_sites_by_callee_in_p3(self, method_id):
+        return self._global_call_path_loader.get_call_sites_by_callee(method_id)
 
     def get_call_path_in_name_by_entry_point(self, entry_point):
         call_path = self._global_call_path_loader.get_call_path_by_entry_point(entry_point)
@@ -445,18 +447,13 @@ class LoaderQueryMixin:
             parent_stmt_id = current_stmt.parent_stmt_id
             current_stmt = stmt_id_to_stmt.get(parent_stmt_id)
 
+        lines = self.get_unit_source_code_by_stmt_id(stmt_id)
+        if not lines:
+            return []
         unit_info = self.convert_module_id_to_module_info(unit_id)
-        if unit_info is None or not getattr(unit_info, "original_path", None):
+        if unit_info is None:
             return []
         lang_name = unit_info.lang
-        unit_path = unit_info.original_path
-
-        try:
-            with open(unit_path, 'r', encoding="utf-8", errors="replace") as f:
-                lines = f.readlines()
-        except OSError:
-            return []
-        lines = [line.rstrip() for line in lines]
 
         if current_stmt and (current_stmt.name == "%unit_init" or current_stmt.name == "%class_sinit"):
             block_start_stmt_id = current_stmt.stmt_id + 1
@@ -489,22 +486,6 @@ class LoaderQueryMixin:
         else:
             code_with_comment = lines[method_start_line:]
         return code_with_comment
-
-    def print_context_info_for_debug(self, stmt_id, method_id):
-        unit_id = self.convert_stmt_id_to_unit_id(stmt_id)
-        unit_path = self.convert_unit_id_to_unit_path(unit_id)
-        method_name = self.convert_method_id_to_method_name(method_id)
-        class_id = self.convert_method_id_to_class_id(method_id)
-        class_name = self.convert_class_id_to_class_name(class_id) if class_id > 0 else "None"
-        if util.is_empty(class_name):
-            class_name = "None"
-
-        context = {
-            'unit_path': unit_path,
-            'class_name': class_name,
-            'method_name': method_name,
-        }
-        pprint.pprint(context, indent=2, width=80)
 
     def get_method_of_class_with_name(self, class_name:str, method_name:str) -> set[int]:
         """
@@ -638,7 +619,7 @@ class LoaderQueryMixin:
                 sink_method_id = self.get_rule_method(sink)
                 result = self.get_call_path_between_two_methods_in_p3(source_method_id, sink_method_id)
                 if len(result) > 0:
-                    call_paths.append(self.get_call_path_between_two_methods_in_p3(source_method_id, sink_method_id))
+                    call_paths.append(result)
 
         return call_paths
 

@@ -742,29 +742,31 @@ class CallStmtsMixin:
             return None
 
         p2result_flag = P2ResultFlag()
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_EXTERN_CALLEE,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "frame": self.frame,
-                "in_states": in_states,
-                "state_analysis": self,
-                "callee_symbol": name_symbol,
-                "unsolved_callee_states": unsolved_callee_states,
-                "defined_symbol": defined_symbol,
-                "args": args,
-                "p2result_flag": p2result_flag,
-                "loader": self.loader,
-                "space": self.frame.symbol_state_space,
-            }
-        )
-        app_return = self.event_manager.notify(event)
-        if hasattr(event.out_data, "interruption_flag") and event.out_data.interruption_flag:
-            return event.out_data
+        app_return = er.config_event_unprocessed()
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_EXTERN_CALLEE, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_EXTERN_CALLEE,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "frame": self.frame,
+                    "in_states": in_states,
+                    "state_analysis": self,
+                    "callee_symbol": name_symbol,
+                    "unsolved_callee_states": unsolved_callee_states,
+                    "defined_symbol": defined_symbol,
+                    "args": args,
+                    "p2result_flag": p2result_flag,
+                    "loader": self.loader,
+                    "space": self.frame.symbol_state_space,
+                }
+            )
+            app_return = self.event_manager.notify(event)
+            if hasattr(event.out_data, "interruption_flag") and event.out_data.interruption_flag:
+                return event.out_data
 
         if er.is_event_unprocessed(app_return):
             unsolved_state_index = self.create_state_and_add_space(
@@ -799,28 +801,29 @@ class CallStmtsMixin:
         args = self.prepare_args(stmt_id, stmt, status, in_states)
         callee_info = self.frame.stmt_id_to_callee_info.get(stmt_id)
 
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_CALL_STMT_BEFORE,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "frame": self.frame,
-                "in_states": in_states,
-                "defined_symbol": defined_symbol,
-                "state_analysis": self,
-                "args": args,
-                "name_states": name_states,
-                "space": self.frame.symbol_state_space,
-            }
-        )
-        app_return = self.event_manager.notify(event)
-        if er.should_block_event_requester(app_return):
-            if util.is_available(event.out_data):
-                return event.out_data
-            return P2ResultFlag()
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_CALL_STMT_BEFORE, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_CALL_STMT_BEFORE,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "frame": self.frame,
+                    "in_states": in_states,
+                    "defined_symbol": defined_symbol,
+                    "state_analysis": self,
+                    "args": args,
+                    "name_states": name_states,
+                    "space": self.frame.symbol_state_space,
+                }
+            )
+            app_return = self.event_manager.notify(event)
+            if er.should_block_event_requester(app_return):
+                if util.is_available(event.out_data):
+                    return event.out_data
+                return P2ResultFlag()
         if util.is_empty(callee_info):
             result = self.trigger_extern_callee(
                 stmt_id, stmt, status, in_states, unsolved_callee_states, name_symbol, defined_symbol, args
@@ -1018,31 +1021,34 @@ class CallStmtsMixin:
         named_states = set()
         receiver_callee_dict = {}
 
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_FIELD_READ_BEFORE,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "receiver_states": receiver_states,
-                "receiver_symbol": receiver_symbol,
-                "frame": self.frame,
-                "field_states": field_states,
-                "in_states": in_states,
-                "defined_symbol": defined_symbol,
-                "state_analysis": self,
-                "defined_states": named_states
-            }
-        )
-        app_return = self.event_manager.notify(event)
-        if er.should_block_event_requester(app_return):
-            blocked_states = getattr(event.out_data, "defined_states", named_states)
-            named_states |= blocked_states
-            for receiver_state_index in receiver_states:
-                util.add_to_dict_with_default_set(receiver_callee_dict, receiver_state_index, blocked_states)
-        else:
+        blocked = False
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_FIELD_READ_BEFORE, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_FIELD_READ_BEFORE,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "receiver_states": receiver_states,
+                    "receiver_symbol": receiver_symbol,
+                    "frame": self.frame,
+                    "field_states": field_states,
+                    "in_states": in_states,
+                    "defined_symbol": defined_symbol,
+                    "state_analysis": self,
+                    "defined_states": named_states
+                }
+            )
+            app_return = self.event_manager.notify(event)
+            if er.should_block_event_requester(app_return):
+                blocked = True
+                blocked_states = getattr(event.out_data, "defined_states", named_states)
+                named_states |= blocked_states
+                for receiver_state_index in receiver_states:
+                    util.add_to_dict_with_default_set(receiver_callee_dict, receiver_state_index, blocked_states)
+        if not blocked:
             class_methods_cache = {}
             for receiver_state_index in receiver_states:
                 each_defined_states = set()
@@ -1126,50 +1132,64 @@ class CallStmtsMixin:
 
         defined_symbol.states = named_states
 
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_FIELD_READ_AFTER,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "receiver_states": receiver_states,
-                "receiver_symbol": receiver_symbol,
-                "frame": self.frame,
-                "field_states": field_states,
-                "in_states": in_states,
-                "defined_symbol": defined_symbol,
-                "state_analysis": self,
-                "defined_states": named_states
-            }
-        )
-        app_return = self.event_manager.notify(event)
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_FIELD_READ_AFTER, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_FIELD_READ_AFTER,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "receiver_states": receiver_states,
+                    "receiver_symbol": receiver_symbol,
+                    "frame": self.frame,
+                    "field_states": field_states,
+                    "in_states": in_states,
+                    "defined_symbol": defined_symbol,
+                    "state_analysis": self,
+                    "defined_states": named_states
+                }
+            )
+            self.event_manager.notify(event)
+        existing_callees = set()
+        for cset in receiver_callee_dict.values():
+            existing_callees.update(cset)
+        extra_callees = (set(defined_symbol.states or ()) | set(named_states or ())) - existing_callees
+        if extra_callees:
+            if receiver_states:
+                for r_idx in receiver_states:
+                    util.add_to_dict_with_default_set(receiver_callee_dict, r_idx, extra_callees)
+            else:
+                util.add_to_dict_with_default_set(receiver_callee_dict, -1, extra_callees)
         args = self.prepare_args(stmt_id, stmt, status, in_states)
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_CALL_STMT_BEFORE,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "receiver_states": receiver_states,
-                "receiver_symbol": receiver_symbol,
-                "frame": self.frame,
-                "field_states": field_states,
-                "in_states": in_states,
-                "defined_symbol": defined_symbol,
-                "state_analysis": self,
-                "args": args,
-                "defined_states": named_states
-            }
-        )
-        app_return = self.event_manager.notify(event)
-        if er.should_block_event_requester(app_return):
-            if util.is_available(event.out_data):
-                return event.out_data
-            return P2ResultFlag()
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_CALL_STMT_BEFORE, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_CALL_STMT_BEFORE,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "receiver_states": receiver_states,
+                    "receiver_symbol": receiver_symbol,
+                    "frame": self.frame,
+                    "field_states": field_states,
+                    "in_states": in_states,
+                    "defined_symbol": defined_symbol,
+                    "state_analysis": self,
+                    "args": args,
+                    "defined_states": named_states
+                }
+            )
+            app_return = self.event_manager.notify(event)
+            if er.should_block_event_requester(app_return):
+                if util.is_available(event.out_data):
+                    return event.out_data
+                return P2ResultFlag()
+        # Clear callee METHOD_DECL states so the call return value never retains them.
+        defined_symbol.states = set()
         unsolved_callee_states = set()
         callee_info = self.frame.stmt_id_to_callee_info.get(stmt_id)
 

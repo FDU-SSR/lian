@@ -82,13 +82,13 @@ def analyze(path: str, language: str | None = None, *, workspace: str | os.PathL
             **settings, "enable_p2": enable_p2,
             "enable_context_budget": enable_context_budget, "cores": cores,
         })
-        with ws.lock():
-            if async_mode:
+        if async_mode:
+            with ws.lock(exclusive=True):
                 result = ws.analyze_async(full, chosen, options, timeout=timeout,
                                           include=include, respect_gitignore=respect_gitignore)
-            else:
-                result = ws.analyze(full, chosen, options, force=force, timeout=timeout,
-                                    include=include, respect_gitignore=respect_gitignore)
+        else:
+            result = ws.analyze(full, chosen, options, force=force, timeout=timeout,
+                                include=include, respect_gitignore=respect_gitignore)
         return _cli.envelope("analyze", {**result, "workspace": str(ws.dir)})
     except LianError as error:
         return _error(command, error)
@@ -100,11 +100,7 @@ def status(project: str, language: str | None = None, *, workspace: str | os.Pat
     command = "status"
     try:
         ws = Workspace(workspace)
-        if wait:
-            result = ws.status(project, language, wait=True, timeout=timeout)
-        else:
-            with ws.lock():
-                result = ws.status(project, language, wait=False, timeout=timeout)
+        result = ws.status(project, language, wait=bool(wait), timeout=timeout)
         return _cli.envelope("status", {**result, "workspace": str(ws.dir)})
     except LianError as error:
         return _error(command, error)
@@ -138,7 +134,7 @@ def query(what: str, *, workspace: str | os.PathLike | None = None,
         ws = Workspace(workspace)
         run = ws.select_run(run_id, project, language) if (run_id or project) else None
         service = QueryService(ws, run)
-        with ws.lock():
+        with ws.lock(exclusive=False):
             if kind == "methods":
                 result = service.list_methods(params.get("file", ""), params.get("name_contains", ""),
                                               _as_int(params.get("offset", 0), "offset"),

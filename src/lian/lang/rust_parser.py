@@ -57,6 +57,8 @@ _PAT_UNWRAP_TYPES = frozenset({
 })
 
 class Parser(common_parser.Parser):
+    IDENTIFIER_NODE_TYPES = _IDENTIFIER_TYPES
+
     def init(self):
         self._loop_break_targets = []
         self._literal_map = {
@@ -139,11 +141,6 @@ class Parser(common_parser.Parser):
             "generic_type_with_turbofish": self.generic_type,
             "self": self.self_expression,
         }
-
-    # --- Predicate overrides ---
-
-    def is_identifier(self, node):
-        return node is not None and node.type in _IDENTIFIER_TYPES
 
     # --- Helpers ---
 
@@ -381,8 +378,7 @@ class Parser(common_parser.Parser):
                 continue
             ctype = child.type
             if ctype == "self_parameter":
-                attrs = self._collect_attrs(child)
-                self.append_stmts(param_stmts, child, {"parameter_decl": {"attrs": attrs, "name": LIAN_INTERNAL.SELF, "data_type": ""}})
+                continue
             elif ctype == "parameter":
                 attrs = self._collect_attrs(child)
                 pat = self.find_child_by_field(child, "pattern")
@@ -713,10 +709,21 @@ class Parser(common_parser.Parser):
             return outer_cond, cur_body
         return self.parse(cond_node, statements), target_body
 
+    def _is_statement_position(self, node: Node) -> bool:
+        parent = node.parent
+        if parent is None or parent.type == "expression_statement":
+            return True
+        if parent.type == "source_file":
+            return True
+        if parent.type == "block":
+            children = [c for c in parent.named_children if not self.is_comment(c)]
+            return not children or node != children[-1]
+        return False
+
     def if_expression(self, node: Node, statements: list):
         then_body, else_body = [], []
         cond, active_then = self._parse_condition_node(self.find_child_by_field(node, "condition"), statements, then_body)
-        is_stmt_ctx = node.parent is not None and self._is_non_value_block_child(node.parent)
+        is_stmt_ctx = self._is_statement_position(node)
         tmp_var = None if is_stmt_ctx else self.tmp_variable()
 
         self._emit_block_with_tail(self.find_child_by_field(node, "consequence"), active_then, tail_target=tmp_var)
@@ -737,7 +744,7 @@ class Parser(common_parser.Parser):
 
     def match_expression(self, node: Node, statements: list):
         cond_val = self.parse(self.find_child_by_field(node, "value"), statements)
-        is_stmt_ctx = node.parent is not None and self._is_non_value_block_child(node.parent)
+        is_stmt_ctx = self._is_statement_position(node)
         tmp_var = None if is_stmt_ctx else self.tmp_variable()
 
         switch_body = []
@@ -805,7 +812,7 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {"while_stmt": {"condition_prebody": cond_prebody, "condition": cond, "body": loop_body}})
 
     def loop_expression(self, node: Node, statements: list):
-        is_stmt_ctx = node.parent is not None and self._is_non_value_block_child(node.parent)
+        is_stmt_ctx = self._is_statement_position(node)
         tmp_var = None if is_stmt_ctx else self.tmp_variable()
         label = self._extract_loop_label(node)
         loop_body = []
@@ -838,12 +845,6 @@ class Parser(common_parser.Parser):
         children = [c for c in node.named_children if not self.is_comment(c)]
         val = self.parse(children[0], statements) if children else ""
         self.append_stmts(statements, node, {"return_stmt": {"name": val}})
-        return val
-
-    def yield_expression(self, node: Node, statements: list):
-        children = [c for c in node.named_children if not self.is_comment(c)]
-        val = self.parse(children[0], statements) if children else ""
-        self.append_stmts(statements, node, {"yield_stmt": {"name": val}})
         return val
 
     def break_expression(self, node: Node, statements: list):

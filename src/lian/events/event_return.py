@@ -45,14 +45,6 @@ def config_continue_event_processing(event_return):
     event_return |= EventHandlerReturnKind.SUCCESS
     return event_return
 
-def config_block_other_event_handlers(event_return):
-    event_return |= EventHandlerReturnKind.STOP_OTHER_EVENT_HANDLERS
-    return event_return
-
 def config_block_event_requester(event_return):
     event_return |= EventHandlerReturnKind.STOP_REQUESTERS
-    return event_return
-
-def config_interrupt_call(event_return):
-    event_return |= EventHandlerReturnKind.INTERRUPTION_CALL
     return event_return

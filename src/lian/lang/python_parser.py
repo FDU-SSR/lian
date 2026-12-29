@@ -10,6 +10,8 @@ from lian.config.constants import LIAN_INTERNAL
 from lian.lang import common_parser
 
 class Parser(common_parser.Parser):
+    IDENTIFIER_NODE_TYPES = frozenset({"identifier", "keyword_identifier"})
+
     def init(self):
         self.CONSTANTS_MAP = {
             "None"                              : LIAN_INTERNAL.NULL,
@@ -52,7 +54,7 @@ class Parser(common_parser.Parser):
             "tuple_pattern"                     : self.tuple_expression,
             "dictionary"                        : self.dictionary,
             "subscript"                         : self.subscript,
-            "attribute"                         : self.attribute,
+            "attribute"                         : self.field_read_expression,
             "assignment"                        : self.assignment,
             "augmented_assignment"              : self.assignment,
             "list_comprehension"                : self.list_set_dictionary_comprehension,
@@ -90,9 +92,6 @@ class Parser(common_parser.Parser):
             "yield"                             : self.yield_statement,
         }
 
-    def is_identifier(self, node):
-        return node.type == "identifier" or node.type == "keyword_identifier"
-
     def string(self, node: Node, statements: list, replacement):
         last_assign_result = ""
         start_end_tag = ("string_start", "string_end")
@@ -108,6 +107,8 @@ class Parser(common_parser.Parser):
                 tmp_var = self.tmp_variable()
                 self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": last_assign_result, "operand2": shadow_operand}})
                 last_assign_result = tmp_var
+        if first_part:
+            return '""'
         return last_assign_result
 
     def concatenated_string(self, node: Node, statements: list, replacement):
@@ -134,21 +135,6 @@ class Parser(common_parser.Parser):
             shadow_expr = ""
         replacement.append((expr, shadow_expr))
         return shadow_expr
-
-    def string_literal(self, node: Node, statements: list, replacement):
-        replacement = []
-        for child in node.named_children:
-            self.parse(child, statements, replacement)
-
-        ret = self.read_node_text(node)
-        if replacement:
-            for r in replacement:
-                (expr, value) = r
-                ret = ret.replace(self.read_node_text(expr), "" if value is None else str(value))
-
-        ret = self.handle_hex_string(ret)
-
-        return self.escape_string(ret)
 
     def is_constant_literal(self, node):
         return node is not None and node.type in [
@@ -534,6 +520,8 @@ class Parser(common_parser.Parser):
 
             else:
                 for child in args.named_children:
+                    if self.is_comment(child):
+                        continue
                     if child.type not in ["list_splat", "dictionary_splat", "keyword_argument"]:
                         shadow_expr = self.parse(child, statements)
                         if shadow_expr:
@@ -916,12 +904,6 @@ class Parser(common_parser.Parser):
             return tmp_slice
         else:
             return tmp_array
-
-    def attribute(self, node: Node, statements: list):
-        tmp_var = self.tmp_variable()
-        shadow_object, shadow_field = self.parse_field(node, statements)
-        self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": shadow_field}})
-        return tmp_var
 
     def parse_slice(self, node, statements=None):
         if statements is None:
@@ -1352,17 +1334,6 @@ class Parser(common_parser.Parser):
         shadow_expr = self.parse(expr, statements)
 
         self.append_stmts(statements, node, {"assert_stmt": {"condition": shadow_expr}})
-
-    def yield_statement(self, node: Node, statements: list):
-        expressions = None
-        for child in node.named_children:
-            if child.type != "yield" and not self.is_comment(child):
-                expressions = child
-                break
-
-        shadow_expr = self.parse(expressions, statements) if expressions else ""
-        self.append_stmts(statements, node, {"yield_stmt": {"name": shadow_expr}})
-        return shadow_expr
 
     def delete_statement(self, node: Node, statements: list):
         expression_list = self.find_child_by_type(node, "expression_list")

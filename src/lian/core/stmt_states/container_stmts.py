@@ -829,14 +829,6 @@ class ContainerStmtsMixin:
 
         return P2ResultFlag()
 
-    def is_state_fields_empty(self, state: State):
-        if not state.fields:
-            return True
-        for each_field_set in state.fields.values():
-            if each_field_set:
-                return False
-        return True
-
     def change_field_read_receiver_state(
         self, stmt_id, stmt, status, receiver_symbol_index, receiver_state_index, receiver_state,
         field_name, defined_states, is_tangping=False
@@ -925,28 +917,29 @@ class ContainerStmtsMixin:
 
         defined_states = set()
 
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_FIELD_READ_BEFORE,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "receiver_states": receiver_states,
-                "receiver_symbol": receiver_symbol,
-                "frame": self.frame,
-                "field_states": field_states,
-                "in_states": in_states,
-                "defined_symbol": defined_symbol,
-                "state_analysis": self,
-                "defined_states": defined_states
-            }
-        )
-        app_return = self.event_manager.notify(event)
-        if er.should_block_event_requester(app_return):
-            defined_symbol.states = getattr(event.out_data, "defined_states", defined_states)
-            return P2ResultFlag()
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_FIELD_READ_BEFORE, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_FIELD_READ_BEFORE,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "receiver_states": receiver_states,
+                    "receiver_symbol": receiver_symbol,
+                    "frame": self.frame,
+                    "field_states": field_states,
+                    "in_states": in_states,
+                    "defined_symbol": defined_symbol,
+                    "state_analysis": self,
+                    "defined_states": defined_states
+                }
+            )
+            app_return = self.event_manager.notify(event)
+            if er.should_block_event_requester(app_return):
+                defined_symbol.states = getattr(event.out_data, "defined_states", defined_states)
+                return P2ResultFlag()
         # else:
         # receiver_states = event.out_data.receiver_states
 
@@ -1055,25 +1048,26 @@ class ContainerStmtsMixin:
 
         defined_symbol.states = defined_states
 
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_FIELD_READ_AFTER,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "receiver_states": receiver_states,
-                "receiver_symbol": receiver_symbol,
-                "frame": self.frame,
-                "field_states": field_states,
-                "in_states": in_states,
-                "defined_symbol": defined_symbol,
-                "state_analysis": self,
-                "defined_states": defined_states
-            }
-        )
-        app_return = self.event_manager.notify(event)
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_FIELD_READ_AFTER, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_FIELD_READ_AFTER,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "receiver_states": receiver_states,
+                    "receiver_symbol": receiver_symbol,
+                    "frame": self.frame,
+                    "field_states": field_states,
+                    "in_states": in_states,
+                    "defined_symbol": defined_symbol,
+                    "state_analysis": self,
+                    "defined_states": defined_states
+                }
+            )
+            self.event_manager.notify(event)
 
         return P2ResultFlag()
 
@@ -1170,26 +1164,27 @@ class ContainerStmtsMixin:
                 defined_symbol_states.add(new_receiver_state_index)
 
         defined_symbol.states = defined_symbol_states
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_FIELD_WRITE_AFTER,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "receiver_states": receiver_states,
-                "receiver_symbol": receiver_symbol,
-                "frame": self.frame,
-                "field_states": field_states,
-                "source_states": source_states,
-                "in_states": in_states,
-                "defined_symbol": defined_symbol,
-                "state_analysis": self,
-                "defined_states": defined_symbol_states
-            }
-        )
-        self.event_manager.notify(event)
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_FIELD_WRITE_AFTER, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_FIELD_WRITE_AFTER,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "receiver_states": receiver_states,
+                    "receiver_symbol": receiver_symbol,
+                    "frame": self.frame,
+                    "field_states": field_states,
+                    "source_states": source_states,
+                    "in_states": in_states,
+                    "defined_symbol": defined_symbol,
+                    "state_analysis": self,
+                    "defined_states": defined_symbol_states
+                }
+            )
+            self.event_manager.notify(event)
 
         return P2ResultFlag()
 

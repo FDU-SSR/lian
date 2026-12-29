@@ -4,7 +4,7 @@ import os
 import numpy as np
 
 from lian.config import config, schema
-from lian.config.constants import GIR_COLUMNS_TO_BE_ADDED, LIAN_INTERNAL
+from lian.config.constants import LIAN_INTERNAL
 from lian.util import util
 from lian.util.data_model import DataModel
 from lian.util.gir_block import GIRBlockViewer
@@ -15,17 +15,13 @@ from lian.common_structs import (
     UnitSymbolDeclSummary,
 )
 from lian.util.loader.basic_loaders import (
-    CallStmtIDToCallFormatInfoLoader,
     ClassIDToFieldIDLoader,
     ClassIDToMembersLoader,
     ClassIDToMethodIDLoader,
     ClassIDToMethodsLoader,
-    ClassIDToStmtIDLoader,
     ClassIDToNameLoader,
     EntryPointsLoader,
-    ExternalSymbolIDCollectionLoader,
     GroupedMethodsLoader,
-    MethodIDToMethodDeclFormatLoader,
     MethodIDToMethodNameLoader,
     MethodIDToParameterIDLoader,
     MethodIDToStmtIDLoader,
@@ -34,7 +30,6 @@ from lian.util.loader.basic_loaders import (
     ScopeIDToAvailableScopeIDsLoader,
     ScopeIDToSymbolInfoLoader,
     StmtIDToScopeIDLoader,
-    SymbolNameToDeclIDsLoader,
     SymbolNameToScopeIDsLoader,
     UniqueSymbolIDAssignerLoader,
     UnitGIRLoader,
@@ -56,7 +51,9 @@ from lian.util.loader.graph_loaders import (
     SymbolGraphLoader,
     TypeGraphLoader,
 )
+from lian.util.loader.metadata_store import MetadataStore
 from lian.util.loader.query_api import LoaderQueryMixin
+from lian.util.readable_gir import clear_gir_str_cache
 from lian.util.loader.semantic_loaders import (
     BitVectorManagerLoader,
     CalleeParameterMapping,
@@ -78,17 +75,18 @@ class Loader(LoaderQueryMixin):
         self.semantic_p1_path = os.path.join(options.workspace, config.SEMANTIC_P1_DIR)
         self.semantic_p2_path = os.path.join(options.workspace, config.SEMANTIC_P2_DIR)
         self.semantic_p3_path = os.path.join(options.workspace, config.SEMANTIC_P3_DIR)
+        self._metadata_store = MetadataStore(
+            os.path.join(options.workspace, config.METADATA_DB_PATH)
+        )
         self._struct_field_access_cache = None
 
         self.stmt_gir_cache = util.LRUCache(capacity = config.MAX_STMT_CACHE_CAPACITY)
-        self._symbol_state_space_p1_decoded_cache = util.LRUCache(
-            capacity=config.P1_SYMBOL_STATE_SPACE_DECODED_CACHE_CAPACITY
-        )
         self._unit_source_code_cache = util.LRUCache(capacity=64)
 
         self._module_symbols_loader: ModuleSymbolsLoader = ModuleSymbolsLoader(
             options,
             os.path.join(self.frontend_path, config.MODULE_SYMBOLS_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._gir_loader = UnitGIRLoader(
@@ -97,15 +95,13 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.frontend_path, config.GIR_BUNDLE_PATH),
             config.GIR_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.BUNDLE_CACHE_CAPACITY,
+            metadata_store=self._metadata_store,
         )
 
         self._unique_symbol_id_assigner_loader = UniqueSymbolIDAssignerLoader(
             os.path.join(self.frontend_path, config.UNIQUE_SYMBOL_IDS_PATH),
-        )
-
-        self._external_symbol_id_collection_loader = ExternalSymbolIDCollectionLoader(
-            os.path.join(self.semantic_p1_path, config.EXTERNAL_SYMBOL_ID_COLLECTION_PATH)
+            metadata_store=self._metadata_store,
         )
 
         self._cfg_loader: CFGLoader = CFGLoader(
@@ -116,6 +112,7 @@ class Loader(LoaderQueryMixin):
             config.P1_BUNDLE_CACHE_CAPACITY,
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
             cache_on_save=True,
+            metadata_store=self._metadata_store,
         )
 
         self._scope_hierarchy_loader = ScopeHierarchyLoader(
@@ -123,7 +120,8 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.semantic_p1_path, config.SCOPE_HIERARCHY_BUNDLE_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.BUNDLE_CACHE_CAPACITY,
+            metadata_store=self._metadata_store,
         )
 
         self._unit_id_to_export_symbols_loader = UnitIDToExportSymbolsLoader(
@@ -131,71 +129,73 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.semantic_p1_path, config.UNIT_EXPORT_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.BUNDLE_CACHE_CAPACITY,
+            metadata_store=self._metadata_store,
         )
 
         self._class_id_to_methods_loader = ClassIDToMethodsLoader(
             os.path.join(self.semantic_p1_path, config.CLASS_METHODS_PATH),
-        )
-
-        self._call_stmt_id_to_call_format_info_loader = CallStmtIDToCallFormatInfoLoader(
-            os.path.join(self.semantic_p1_path, config.CALL_STMT_ID_TO_CALL_FORMAT_INFO_PATH)
-        )
-
-        self._method_id_to_method_decl_format_loader = MethodIDToMethodDeclFormatLoader(
-            os.path.join(self.semantic_p1_path, config.METHOD_ID_TO_METHOD_DECL_FORMAT_PATH)
+            metadata_store=self._metadata_store,
         )
 
         self._unit_id_to_stmt_id_loader = UnitIDToStmtIDLoader(
-            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_STMT_ID_PATH)
+            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_STMT_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._unit_id_to_method_id_loader = UnitIDToMethodIDLoader(
-            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_METHOD_ID_PATH)
+            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_METHOD_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._unit_id_to_class_id_loader = UnitIDToClassIDLoader(
-            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_CLASS_ID_PATH)
-        )
-
-        self._class_id_to_stmt_id_loader = ClassIDToStmtIDLoader(
-            os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_STMT_ID_PATH)
+            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_CLASS_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._method_id_to_stmt_id_loader = MethodIDToStmtIDLoader(
-            os.path.join(self.semantic_p1_path, config.METHOD_ID_TO_STMT_ID_PATH)
+            os.path.join(self.semantic_p1_path, config.METHOD_ID_TO_STMT_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._unit_id_to_namespace_id_loader = UnitIDToNamespaceIDLoader(
-            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_NAMESPACE_ID_PATH)
+            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_NAMESPACE_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._unit_id_to_variable_id_loader = UnitIDToVariableIDLoader(
-            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_VARIABLE_ID_PATH)
+            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_VARIABLE_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._unit_id_to_import_stmt_id_loader = UnitIDToImportStmtIDLoader(
-            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_IMPORT_STMT_ID_PATH)
+            os.path.join(self.semantic_p1_path, config.UNIT_ID_TO_IMPORT_STMT_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._method_id_to_parameter_id_loader = MethodIDToParameterIDLoader(
-            os.path.join(self.semantic_p1_path, config.METHOD_ID_TO_PARAMETER_ID_PATH)
+            os.path.join(self.semantic_p1_path, config.METHOD_ID_TO_PARAMETER_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._class_id_to_method_id_loader = ClassIDToMethodIDLoader(
-            os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_METHOD_ID_PATH)
+            os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_METHOD_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._class_id_to_field_id_loader = ClassIDToFieldIDLoader(
-            os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_FIELD_ID_PATH)
+            os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_FIELD_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._class_id_to_class_name_loader = ClassIDToNameLoader(
-            os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_CLASS_NAME_PATH)
+            os.path.join(self.semantic_p1_path, config.CLASS_ID_TO_CLASS_NAME_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._method_id_to_method_name_loader = MethodIDToMethodNameLoader(
-            os.path.join(self.semantic_p1_path, config.METHOD_ID_TO_METHOD_NAME_PATH)
+            os.path.join(self.semantic_p1_path, config.METHOD_ID_TO_METHOD_NAME_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._symbol_name_to_scope_ids_loader = SymbolNameToScopeIDsLoader(
@@ -203,15 +203,8 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.semantic_p1_path, config.SYMBOL_NAME_TO_SCOPE_IDS_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
-        )
-
-        self._symbol_name_to_decl_ids_loader = SymbolNameToDeclIDsLoader(
-            options,
-            [],
-            os.path.join(self.semantic_p1_path, config.SYMBOL_NAME_TO_DECL_IDS_PATH),
-            config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.BUNDLE_CACHE_CAPACITY,
+            metadata_store=self._metadata_store,
         )
 
         self._scope_id_to_symbol_info_loader = ScopeIDToSymbolInfoLoader(
@@ -219,7 +212,8 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.semantic_p1_path, config.SCOPE_ID_TO_SYMBOL_INFO_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.BUNDLE_CACHE_CAPACITY,
+            metadata_store=self._metadata_store,
         )
 
         self._scope_id_to_available_scope_ids_loader = ScopeIDToAvailableScopeIDsLoader(
@@ -227,7 +221,8 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.semantic_p1_path, config.SCOPE_ID_TO_AVAILABLE_SCOPE_IDS_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.BUNDLE_CACHE_CAPACITY
+            config.BUNDLE_CACHE_CAPACITY,
+            metadata_store=self._metadata_store,
         )
 
         # self._call_stmt_id_to_info = ScopeIDToAvailableScopeIDsLoader(
@@ -245,24 +240,18 @@ class Loader(LoaderQueryMixin):
         )
 
         self._entry_points_loader = EntryPointsLoader(
-            os.path.join(self.semantic_p1_path, config.ENTRY_POINTS_PATH)
+            os.path.join(self.semantic_p1_path, config.ENTRY_POINTS_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._import_graph_loader = ImportGraphLoader(
             os.path.join(self.semantic_p1_path, config.IMPORT_GRAPH_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._type_graph_loader = TypeGraphLoader(
             os.path.join(self.semantic_p1_path, config.TYPE_GRAPH_PATH),
-        )
-
-        self._symbol_bit_vector_manager_p1_loader = BitVectorManagerLoader(
-            options,
-            # schema.bit_vector_manager_schema,
-            [],
-            os.path.join(self.semantic_p1_path, config.SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P1),
-            config.LRU_CACHE_CAPACITY,
-            config.P1_BUNDLE_CACHE_CAPACITY
+            metadata_store=self._metadata_store,
         )
 
         self._symbol_bit_vector_manager_p2_loader = BitVectorManagerLoader(
@@ -275,6 +264,7 @@ class Loader(LoaderQueryMixin):
             cache_on_export=False,
             decoded_cache_capacity=0,
             cache_on_save=False,
+            metadata_store=self._metadata_store,
         )
 
         self._class_id_to_members_loader = ClassIDToMembersLoader(
@@ -282,21 +272,13 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.semantic_p2_path, config.CLASS_ID_TO_MEMBERS_PATH),
             config.LRU_CACHE_CAPACITY,
-            config.P2_BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY,
+            metadata_store=self._metadata_store,
         )
 
         self._stmt_id_to_scope_id_loader = StmtIDToScopeIDLoader(
-            os.path.join(self.semantic_p1_path, config.STMT_ID_TO_SCOPE_ID_PATH)
-        )
-
-        self._symbol_bit_vector_manager_p3_loader = BitVectorManagerLoader(
-            options,
-            # schema.bit_vector_manager_schema,
-            [],
-            os.path.join(self.semantic_p3_path, config.SYMBOL_BIT_VECTOR_MANAGER_BUNDLE_PATH_P3),
-            config.MIN_CACHE_CAPACITY,
-            config.MIN_CACHE_CAPACITY,
-            cache_on_export=False
+            os.path.join(self.semantic_p1_path, config.STMT_ID_TO_SCOPE_ID_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._state_bit_vector_manager_p2_loader = BitVectorManagerLoader(
@@ -309,16 +291,7 @@ class Loader(LoaderQueryMixin):
             cache_on_export=False,
             decoded_cache_capacity=0,
             cache_on_save=False,
-        )
-
-        self._state_bit_vector_manager_p3_loader = BitVectorManagerLoader(
-            options,
-            # schema.bit_vector_manager_schema,
-            [],
-            os.path.join(self.semantic_p3_path, config.STATE_BIT_VECTOR_MANAGER_BUNDLE_PATH_P3),
-            config.MIN_CACHE_CAPACITY,
-            config.MIN_CACHE_CAPACITY,
-            cache_on_export=False
+            metadata_store=self._metadata_store,
         )
 
         self._stmt_status_p1_loader = StmtStatusLoader(
@@ -335,6 +308,7 @@ class Loader(LoaderQueryMixin):
             decoded_max_size=config.P2_DECODED_STMT_STATUS_MAX_STMTS,
             copy_on_hit=True,
             cache_on_save=True,
+            metadata_store=self._metadata_store,
         )
 
         self._stmt_status_p2_loader = StmtStatusLoader(
@@ -350,18 +324,7 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=512,
             decoded_max_size=config.P2_DECODED_STMT_STATUS_MAX_STMTS,
             cache_on_save=False,
-        )
-
-        self._stmt_status_p3_loader = StmtStatusLoader(
-            options,
-            # schema.stmt_status_schema,
-            [],
-            os.path.join(self.semantic_p3_path, config.STMT_STATUS_BUNDLE_PATH_P3),
-            config.MIN_CACHE_CAPACITY,
-            config.MIN_CACHE_CAPACITY,
-            cache_on_export=False,
-            max_rows=config.STMT_STATUS_MAX_ROWS,
-            max_bytes=config.STMT_STATUS_MAX_BYTES
+            metadata_store=self._metadata_store,
         )
 
         self._symbol_state_space_p1_loader = SymbolStateSpaceLoader(
@@ -378,6 +341,7 @@ class Loader(LoaderQueryMixin):
             decoded_max_size=config.P2_DECODED_SPACE_MAX_ITEMS,
             copy_on_hit=True,
             cache_on_save=True,
+            metadata_store=self._metadata_store,
         )
 
         self._symbol_state_space_p2_loader = SymbolStateSpaceLoader(
@@ -393,6 +357,7 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=512,
             decoded_max_size=config.P2_DECODED_SPACE_MAX_ITEMS,
             cache_on_save=False,
+            metadata_store=self._metadata_store,
         )
 
         self._symbol_state_space_summary_p2_loader = SymbolStateSpaceLoader(
@@ -407,6 +372,7 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
             copy_on_hit=True,
             cache_on_save=True,
+            metadata_store=self._metadata_store,
         )
 
         self._symbol_state_space_p3_loader = SymbolStateSpaceLoader(
@@ -418,47 +384,43 @@ class Loader(LoaderQueryMixin):
             config.MIN_CACHE_CAPACITY,
             cache_on_export=False,
             max_rows=config.S2SPACE_MAX_ROWS,
-            max_bytes=config.S2SPACE_MAX_BYTES
-        )
-
-        self._symbol_state_space_summary_p3_loader = SymbolStateSpaceLoader(
-            options,
-            # schema.symbol_state_space_schema,
-            [],
-            os.path.join(self.semantic_p3_path, config.SYMBOL_STATE_SPACE_SUMMARY_BUNDLE_PATH_P3),
-            config.MIN_CACHE_CAPACITY,
-            config.MIN_CACHE_CAPACITY,
-            cache_on_export=False,
-            max_rows=config.S2SPACE_MAX_ROWS,
-            max_bytes=config.S2SPACE_MAX_BYTES
+            max_bytes=config.S2SPACE_MAX_BYTES,
+            metadata_store=self._metadata_store,
         )
 
         self._method_internal_callees_loader = MethodInternalCalleesLoader(
             os.path.join(self.semantic_p1_path, config.METHOD_INTERNAL_CALLEES_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._method_def_use_summary_loader = MethodDefUseSummaryLoader(
             os.path.join(self.semantic_p1_path, config.METHOD_DEF_USE_SUMMARY_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._method_summary_template_loader = MethodSummaryLoader(
             os.path.join(self.semantic_p2_path, config.METHOD_SUMMARY_TEMPLATE_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._method_summary_instance_loader = MethodSummaryLoader(
             os.path.join(self.semantic_p3_path, config.METHOD_SUMMARY_INSTANCE_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._classified_method_call_loader = CallGraphLoader(
             os.path.join(self.semantic_p1_path, config.CALL_GRAPH_BUNDLE_PATH_P1),
+            metadata_store=self._metadata_store,
         )
 
         self._prelim_call_graph_loader = CallGraphLoader(
             os.path.join(self.semantic_p2_path, config.STATIC_CALL_GRAPH_BUNDLE_PATH_P2),
+            metadata_store=self._metadata_store,
         )
 
         self._global_call_path_loader = CallPathLoader(
             os.path.join(self.semantic_p3_path, config.GLOBAL_CALL_PATH_BUNDLE_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._defined_symbols_p1_loader = MethodSymbolToDefinedLoader(
@@ -470,6 +432,7 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
             copy_on_hit=True,
             cache_on_save=True,
+            metadata_store=self._metadata_store,
         )
 
         self._defined_symbols_p2_loader = MethodSymbolToDefinedLoader(
@@ -482,15 +445,7 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=512,
             copy_on_hit=True,
             cache_on_save=False,
-        )
-
-        self._defined_symbols_p3_loader = MethodSymbolToDefinedLoader(
-            options,
-            [],
-            os.path.join(self.semantic_p3_path, config.DEFINED_SYMBOLS_PATH_P3),
-            config.MIN_CACHE_CAPACITY,
-            config.MIN_CACHE_CAPACITY,
-            cache_on_export=False
+            metadata_store=self._metadata_store,
         )
 
         self._defined_states_p1_loader = MethodStateToDefinedLoader(
@@ -502,6 +457,7 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
             copy_on_hit=True,
             cache_on_save=True,
+            metadata_store=self._metadata_store,
         )
 
         self._defined_states_p2_loader = MethodStateToDefinedLoader(
@@ -514,6 +470,7 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=512,
             copy_on_hit=True,
             cache_on_save=False,
+            metadata_store=self._metadata_store,
         )
 
         self._used_symbols_loader = MethodSymbolToUsedLoader(
@@ -525,10 +482,12 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=config.P2_DECODED_CACHE_CAPACITY,
             copy_on_hit=True,
             cache_on_save=True,
+            metadata_store=self._metadata_store,
         )
 
         self._grouped_methods_loader: GroupedMethodsLoader = GroupedMethodsLoader(
-            os.path.join(self.semantic_p1_path, config.GROUPED_METHODS_PATH)
+            os.path.join(self.semantic_p1_path, config.GROUPED_METHODS_PATH),
+            metadata_store=self._metadata_store,
         )
 
         self._symbol_graph_p2_loader: SymbolGraphLoader = SymbolGraphLoader(
@@ -541,25 +500,7 @@ class Loader(LoaderQueryMixin):
             decoded_cache_capacity=512,
             copy_on_hit=True,
             cache_on_save=False,
-        )
-
-        self._symbol_graph_p3_loader: SymbolGraphLoader = SymbolGraphLoader(
-            options,
-            schema.symbol_graph_schema_p2,
-            os.path.join(self.semantic_p3_path, config.SYMBOL_GRAPH_BUNDLE_PATH_P3),
-            config.MIN_CACHE_CAPACITY,
-            config.MIN_CACHE_CAPACITY,
-            cache_on_export=False
-        )
-
-        self._state_flow_graph_p2_loader: StateFlowGraphLoader = StateFlowGraphLoader(
-            options,
-            schema.state_flow_graph_schema_p2,
-            os.path.join(self.semantic_p2_path, config.SFG_BUNDLE_PATH_P2),
-            config.LRU_CACHE_CAPACITY,
-            config.MIN_CACHE_CAPACITY,
-            cache_on_export=False,
-            max_rows=config.SFG_MAX_ROWS
+            metadata_store=self._metadata_store,
         )
 
         self._state_flow_graph_p3_loader: StateFlowGraphLoader = StateFlowGraphLoader(
@@ -569,7 +510,8 @@ class Loader(LoaderQueryMixin):
             config.MIN_CACHE_CAPACITY,
             config.MIN_CACHE_CAPACITY,
             cache_on_export=False,
-            max_rows=config.SFG_MAX_ROWS
+            max_rows=config.SFG_MAX_ROWS,
+            metadata_store=self._metadata_store,
         )
 
         self._callee_parameter_mapping_p2_loader: CalleeParameterMapping = CalleeParameterMapping(
@@ -578,7 +520,8 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p2_path, config.CALLEE_PARAMETER_MAPPING_BUNDLE_PATH_P2),
             config.LRU_CACHE_CAPACITY,
             config.P2_BUNDLE_CACHE_CAPACITY,
-            cache_on_export=False
+            cache_on_export=False,
+            metadata_store=self._metadata_store,
         )
 
         self._callee_parameter_mapping_p3_loader: CalleeParameterMapping = CalleeParameterMapping(
@@ -586,7 +529,8 @@ class Loader(LoaderQueryMixin):
             [],
             os.path.join(self.semantic_p3_path, config.CALLEE_PARAMETER_MAPPING_BUNDLE_PATH_P3),
             config.LRU_CACHE_CAPACITY,
-            config.P2_BUNDLE_CACHE_CAPACITY
+            config.P2_BUNDLE_CACHE_CAPACITY,
+            metadata_store=self._metadata_store,
         )
 
         self.method_header_cache = util.LRUCache(config.METHOD_HEADER_CACHE_CAPACITY)
@@ -610,30 +554,42 @@ class Loader(LoaderQueryMixin):
         return results
 
     def export(self):
-        for loader in self._all_loaders:
-            loader.export()
-            if hasattr(loader, 'export_indexing'):
-                loader.export_indexing()
+        with self._metadata_store.write_session():
+            for loader in self._all_loaders:
+                loader.export()
+                if hasattr(loader, 'export_indexing'):
+                    loader.export_indexing()
 
-    def restore(self):
-        for loader in self._all_loaders:
-            if hasattr(loader, 'restore_indexing'):
-                #util.debug(loader.__class__.__name__ + " is restoring index")
-                try:
-                    loader.restore_indexing()
-                except (FileNotFoundError, TypeError, Exception) as e:
-                    # Ensure one loader failure doesn't block others
-                    if not isinstance(e, FileNotFoundError):
-                        util.warn(f"Failed to restore indexing for {loader.__class__.__name__}: {e}")
-                    pass
-            if hasattr(loader, 'restore'):
-                #util.debug(loader.__class__.__name__ + " is restoring")
-                try:
-                    loader.restore()
-                except (FileNotFoundError, Exception) as e:
-                    if not isinstance(e, FileNotFoundError):
-                        util.warn(f"Failed to restore {loader.__class__.__name__}: {e}")
-                    pass
+    def close(self):
+        self._metadata_store.close()
+
+    def restore(self, lazy=True):
+        if lazy and self._metadata_store.exists():
+            for loader in self._all_loaders:
+                if hasattr(loader, 'mark_lazy_restore_indexing'):
+                    loader.mark_lazy_restore_indexing()
+                if hasattr(loader, 'mark_lazy_restore'):
+                    loader.mark_lazy_restore()
+            return
+        with self._metadata_store.read_session():
+            for loader in self._all_loaders:
+                if hasattr(loader, 'restore_indexing'):
+                    #util.debug(loader.__class__.__name__ + " is restoring index")
+                    try:
+                        loader.restore_indexing()
+                    except (FileNotFoundError, TypeError, Exception) as e:
+                        # Ensure one loader failure doesn't block others
+                        if not isinstance(e, FileNotFoundError):
+                            util.warn(f"Failed to restore indexing for {loader.__class__.__name__}: {e}")
+                        pass
+                if hasattr(loader, 'restore'):
+                    #util.debug(loader.__class__.__name__ + " is restoring")
+                    try:
+                        loader.restore()
+                    except (FileNotFoundError, Exception) as e:
+                        if not isinstance(e, FileNotFoundError):
+                            util.warn(f"Failed to restore {loader.__class__.__name__}: {e}")
+                        pass
 
     def get_method_header(self, method_id):
         if isinstance(method_id, bool) or not isinstance(method_id, (int, np.integer)) or method_id <= 0:
@@ -706,10 +662,6 @@ class Loader(LoaderQueryMixin):
         self.method_body_cache.put(method_id, method_body)
         return method_body
 
-    def get_method_body(self, method_id):
-        method_decl_stmt, _ = self.get_method_header(method_id)
-        return self._load_method_body_by_header(method_id, method_decl_stmt)
-
     def get_splitted_method_gir(self, method_id):
         method_decl_stmt, method_parameters = self.get_method_header(method_id)
         method_body = self._load_method_body_by_header(method_id, method_decl_stmt)
@@ -722,58 +674,6 @@ class Loader(LoaderQueryMixin):
         viewer = GIRBlockViewer.from_parts(parameter_decls, method_body)
         self._method_gir_viewer_cache.put(method_id, viewer)
         return viewer
-
-    def _get_whole_method_gir(self, method_id):
-        if method_id <= 0:
-            return None
-
-        unit_id = self._unit_id_to_method_id_loader.convert_many_to_one(method_id)
-        unit_gir = self._gir_loader.get_item_by_id(unit_id)
-        if util.is_empty(unit_gir):
-            return None
-        method_decl_stmt = unit_gir.query_index_column_value_first("stmt_id", method_id)
-        if method_decl_stmt is None:
-            return None
-        max_id = unit_gir.boundary_of_multi_blocks([method_decl_stmt.parameters, method_decl_stmt.body])
-        if max_id <= 0:
-            return None
-        method_whole_gir = unit_gir.slice(method_decl_stmt.get_index(), max_id + 1)
-        return method_whole_gir
-
-    def _clone_method_gir(self, unit_id, method_id, method_gir, new_name):
-        unit_gir = self._gir_loader.get_item_by_id(unit_id)
-        unit_gir_to_dict = unit_gir.convert_to_dict_list()
-        start_stmt_id = self.get_max_gir_id()
-        interval = start_stmt_id - method_id
-
-        new_method_gir = []
-        for stmt in method_gir:
-            stmt_to_dict = stmt.copy().to_dict()
-            for column in GIR_COLUMNS_TO_BE_ADDED:
-                if column in stmt_to_dict:
-                    if isinstance(stmt_to_dict[column], (int, float)) and (stmt_to_dict[column] > 0):
-                        stmt_to_dict[column] += interval
-            new_method_gir.append(stmt_to_dict)
-
-        self._gir_loader.remove_unit_id(unit_id)
-        new_method_gir[0]["name"] = new_name
-        unit_gir_to_dict.extend(new_method_gir)
-
-        self.save_max_gir_id(start_stmt_id + len(new_method_gir))
-        self._gir_loader.save(unit_id, unit_gir_to_dict)
-        self._method_gir_viewer_cache.clean()
-
-        return start_stmt_id
-
-    def clone_method_in_strict_mode(self, method_id, new_name):
-        unit_id = self.convert_method_id_to_unit_id(method_id)
-        method_gir = self._get_whole_method_gir(method_id)
-        if util.is_empty(method_gir):
-            return -1
-        new_method_id = self._clone_method_gir(unit_id, method_id, method_gir, new_name)
-        self.add_method_id_to_unit_id(new_method_id, unit_id)
-        #self._clone_method_symbol_state_space_p1(method_id, stmt_ids, new_method_id)
-        return new_method_id
 
     def get_stmt_gir(self, stmt_id):
         if stmt_id <= 0:
@@ -835,17 +735,11 @@ class Loader(LoaderQueryMixin):
     def save_unit_gir(self, unit_id, unit_gir):
         self._gir_loader.save(unit_id, unit_gir)
 
-    def export_gir(self):
-        return self._gir_loader.export()
-
     def get_unit_scope_hierarchy(self, unit_id) -> DataModel:
         return self._scope_hierarchy_loader.get_item_by_id(unit_id)
 
     def save_unit_scope_hierarchy(self, unit_id, scope_hierarchy):
         return self._scope_hierarchy_loader.save(unit_id, scope_hierarchy)
-
-    def get_all_scope_hierarchy(self):
-        return self._scope_hierarchy_loader.get_all()
 
     def export_scope_hierarchy(self):
         return self._scope_hierarchy_loader.export()
@@ -862,21 +756,6 @@ class Loader(LoaderQueryMixin):
     def save_methods_in_class(self, class_id, methods):
         return self._class_id_to_methods_loader.save(class_id, methods)
 
-    def convert_stmt_id_to_call_stmt_format(self, stmt_id):
-        return self._call_stmt_id_to_call_format_info_loader.get(stmt_id)
-
-    def save_stmt_id_to_call_stmt_format(self, stmt_id, call_format_info):
-        return self._call_stmt_id_to_call_format_info_loader.save(stmt_id, call_format_info)
-
-    def get_map_call_stmt_id_to_call_format_info(self):
-        return self._call_stmt_id_to_call_format_info_loader.get_map_call_stmt_id_to_call_format_info()
-
-    def convert_method_id_to_method_decl_format(self, method_id):
-        return self._method_id_to_method_decl_format_loader.get(method_id)
-
-    def save_method_id_to_method_decl_format(self, method_id, method_decl_format):
-        return self._method_id_to_method_decl_format_loader.save(method_id, method_decl_format)
-
     def convert_unit_id_to_stmt_ids(self, unit_id):
         return self._unit_id_to_stmt_id_loader.convert_one_to_many(unit_id)
 
@@ -889,23 +768,11 @@ class Loader(LoaderQueryMixin):
     def get_all_stmt_ids(self):
         return self._unit_id_to_stmt_id_loader.get_all_stmt_ids()
 
-    def save_method_external_symbol_id_collection(self, method_id, external_symbol_id_collection):
-        self._external_symbol_id_collection_loader.save_external_symbol_id_collection(method_id, external_symbol_id_collection)
-
-    def get_method_external_symbol_id_collection(self, method_id):
-        return self._external_symbol_id_collection_loader.get_external_symbol_id_collection(method_id)
-
     def convert_unit_id_to_variable_ids(self, unit_id):
         return self._unit_id_to_variable_id_loader.convert_one_to_many(unit_id)
 
     def save_unit_id_to_variable_ids(self, unit_id, variable_ids):
         return self._unit_id_to_variable_id_loader.save(unit_id, variable_ids)
-
-    def convert_variable_id_to_unit_id(self, variable_id):
-        return self._unit_id_to_variable_id_loader.convert_many_to_one(variable_id)
-
-    def get_all_variable_ids(self):
-        return self._unit_id_to_variable_id_loader.get_all_items_in_many()
 
     def is_variable_decl(self, variable_id):
         return self._unit_id_to_variable_id_loader.is_variable_decl(variable_id)
@@ -916,20 +783,11 @@ class Loader(LoaderQueryMixin):
     def save_unit_id_to_import_stmt_ids(self, unit_id, import_stmt_ids):
         return self._unit_id_to_import_stmt_id_loader.save(unit_id, import_stmt_ids)
 
-    def convert_import_stmt_id_to_unit_id(self, import_stmt_id):
-        return self._unit_id_to_import_stmt_id_loader.convert_many_to_one(import_stmt_id)
-
-    def get_all_import_stmt_ids(self):
-        return self._unit_id_to_import_stmt_id_loader.get_all_items_in_many()
-
     def is_import_stmt(self, import_stmt_id):
         return self._unit_id_to_import_stmt_id_loader.is_import_stmt(import_stmt_id)
 
     def convert_method_id_to_parameter_ids(self, method_id):
         return self._method_id_to_parameter_id_loader.convert_one_to_many(method_id)
-
-    def convert_parameter_id_to_method_id(self, parameter_id):
-        return self._method_id_to_parameter_id_loader.convert_many_to_one(parameter_id)
 
     def save_method_id_to_parameter_ids(self, method_id, parameter_ids):
         return self._method_id_to_parameter_id_loader.save(method_id, parameter_ids)
@@ -971,23 +829,11 @@ class Loader(LoaderQueryMixin):
             return class_members
         return nil_members
 
-    def get_map_class_id_to_members(self):
-        return self._class_id_to_members_loader.get_all()
-
     def convert_class_id_to_field_ids(self, class_id):
         return self._class_id_to_field_id_loader.convert_one_to_many(class_id)
 
     def save_class_id_to_field_ids(self, class_id, field_ids):
         return self._class_id_to_field_id_loader.save(class_id, field_ids)
-
-    def convert_field_id_to_class_id(self, field_id):
-        return self._class_id_to_field_id_loader.convert_many_to_one(field_id)
-
-    def is_field_decl(self, field_id):
-        return self._class_id_to_field_id_loader.is_field_decl(field_id)
-
-    def is_field_decl_of_class(self, field_id, class_id):
-        return self._class_id_to_field_id_loader.is_field_decl_of_class(field_id, class_id)
 
     def convert_unit_id_to_method_ids(self, unit_id):
         return self._unit_id_to_method_id_loader.convert_one_to_many(unit_id)
@@ -1022,15 +868,6 @@ class Loader(LoaderQueryMixin):
     def is_class_decl(self, class_id):
         return self._unit_id_to_class_id_loader.is_class_decl(class_id)
 
-    def save_class_id_to_stmt_ids(self, class_id, stmt_ids):
-        return self._class_id_to_stmt_id_loader.save(class_id, stmt_ids)
-
-    def convert_class_id_to_stmt_ids(self, class_id):
-        return self._class_id_to_stmt_id_loader.convert_one_to_many(class_id)
-
-    def convert_stmt_id_to_class_id(self, stmt_id):
-        return self._class_id_to_stmt_id_loader.convert_many_to_one(stmt_id)
-
     def save_method_id_to_stmt_ids(self, method_id, stmt_ids):
         return self._method_id_to_stmt_id_loader.save(method_id, stmt_ids)
 
@@ -1045,15 +882,6 @@ class Loader(LoaderQueryMixin):
 
     def save_unit_id_to_namespace_ids(self, unit_id, namespace_ids):
         return self._unit_id_to_namespace_id_loader.save(unit_id, namespace_ids)
-
-    def convert_namespace_id_to_unit_id(self, namespace_id):
-        return self._unit_id_to_namespace_id_loader.convert_many_to_one(namespace_id)
-
-    def get_all_namespace_ids(self):
-        return self._unit_id_to_namespace_id_loader.get_all_items_in_many()
-
-    def is_namespace_decl(self, namespace_id):
-        return self._unit_id_to_namespace_id_loader.is_namespace_decl(namespace_id)
 
     def convert_class_id_to_class_name(self, class_id):
         return self._class_id_to_class_name_loader.convert_many_to_one(class_id)
@@ -1081,15 +909,6 @@ class Loader(LoaderQueryMixin):
 
     def save_max_gir_id(self, max_gir_id):
         return self._unique_symbol_id_assigner_loader.save_max_gir_id(max_gir_id)
-
-    def get_max_gir_id(self):
-        return self._unique_symbol_id_assigner_loader.get_max_gir_id()
-
-    def is_greater_than_max_gir_id(self, symbol_id):
-        return self._unique_symbol_id_assigner_loader.is_greater_than_max_gir_id(symbol_id)
-
-    def assign_new_unique_positive_id(self):
-        return self._unique_symbol_id_assigner_loader.assign_new_unique_positive_id()
 
     def assign_new_unique_negative_id(self):
         return self._unique_symbol_id_assigner_loader.assign_new_unique_negative_id()
@@ -1119,12 +938,6 @@ class Loader(LoaderQueryMixin):
                 scope_id = self_scope.scope_id
         return scope_id
 
-    def save_unit_symbol_name_to_decl_ids(self, unit_id, symbol_name_to_decl_ids):
-        return self._symbol_name_to_decl_ids_loader.save(unit_id, symbol_name_to_decl_ids)
-
-    def get_unit_symbol_name_to_decl_ids(self, unit_id):
-        return self._symbol_name_to_decl_ids_loader.get_item_by_id(unit_id)
-
     def save_entry_points(self, entry_points):
         return self._entry_points_loader.save(entry_points)
 
@@ -1140,35 +953,17 @@ class Loader(LoaderQueryMixin):
     def save_method_cfg(self, method_id, cfg):
         return self._cfg_loader.save(method_id, cfg)
 
-    def save_symbol_bit_vector_p1(self, method_id, bit_vector):
-        return self._symbol_bit_vector_manager_p1_loader.save(method_id, bit_vector)
-
-    def get_symbol_bit_vector_p1(self, method_id):
-        return self._symbol_bit_vector_manager_p1_loader.get_item_by_id(method_id)
-
     def save_symbol_bit_vector_p2(self, method_id, bit_vector):
         return self._symbol_bit_vector_manager_p2_loader.save(method_id, bit_vector)
 
     def get_symbol_bit_vector_p2(self, method_id):
         return self._symbol_bit_vector_manager_p2_loader.get_item_by_id(method_id)
 
-    def save_symbol_bit_vector_p3(self, method_id, bit_vector):
-        return self._symbol_bit_vector_manager_p3_loader.save(method_id, bit_vector)
-
-    def get_symbol_bit_vector_p3(self, method_id):
-        return self._symbol_bit_vector_manager_p3_loader.get_item_by_id(method_id)
-
     def save_state_bit_vector_p2(self, method_id, bit_vector):
         return self._state_bit_vector_manager_p2_loader.save(method_id, bit_vector)
 
     def get_state_bit_vector_p2(self, method_id):
         return self._state_bit_vector_manager_p2_loader.get_item_by_id(method_id)
-
-    def save_state_bit_vector_p3(self, method_id, bit_vector):
-        return self._state_bit_vector_manager_p3_loader.save(method_id, bit_vector)
-
-    def get_state_bit_vector_p3(self, method_id):
-        return self._state_bit_vector_manager_p3_loader.get_item_by_id(method_id)
 
     def save_stmt_status_p1(self, method_id, status):
         return self._stmt_status_p1_loader.save(method_id, status)
@@ -1183,54 +978,14 @@ class Loader(LoaderQueryMixin):
     def get_stmt_status_p2(self, method_id):
         return self._stmt_status_p2_loader.get_item_by_id(method_id)
 
-    def save_stmt_status_p3(self, context_id, status):
-        self._invalidate_struct_field_access_cache()
-        return self._stmt_status_p3_loader.save(context_id, status)
-
-    def get_stmt_status_p3(self, context_id):
-        return self._stmt_status_p3_loader.get_item_by_id(context_id)
-
     def save_symbol_state_space_p1(self, method_id, state_space):
-        self._symbol_state_space_p1_decoded_cache.remove(method_id)
         return self._symbol_state_space_p1_loader.save(method_id, state_space)
 
     def get_symbol_state_space_p1(self, method_id):
         return self._symbol_state_space_p1_loader.get_item_by_id(method_id)
 
     def get_symbol_state_space_p1_copy(self, method_id):
-        cached_item = self._symbol_state_space_p1_decoded_cache.get(method_id)
-        if cached_item is not None:
-            return cached_item.copy()
-
-        p1_loader = self._symbol_state_space_p1_loader
-        if (
-            not p1_loader.item_cache.contain(method_id)
-            and p1_loader.item_id_to_bundle_id.get(method_id) == -1
-        ):
-            active = p1_loader.active_bundle.get(method_id)
-            if active is not None and active.data_model is None:
-                decoded_item = p1_loader.unflatten_item_dataframe_when_loading(
-                    method_id, active.flattened_item
-                )
-                self._symbol_state_space_p1_decoded_cache.put(method_id, decoded_item)
-                return decoded_item.copy()
-
-        item_df = p1_loader.get_raw_item_by_id(method_id)
-        if item_df is None:
-            return None
-        if not isinstance(item_df, DataModel):
-            if util.is_empty(item_df):
-                item_df = DataModel([])
-            else:
-                return item_df.copy()
-
-        decoded_item = (
-            self._symbol_state_space_p1_loader
-            .unflatten_item_dataframe_when_loading(method_id, item_df)
-        )
-        self._symbol_state_space_p1_decoded_cache.put(method_id, decoded_item)
-
-        return decoded_item.copy()
+        return self._symbol_state_space_p1_loader.get_item_by_id(method_id, copy_on_hit=True)
 
     def contain_symbol_state_space_p1(self, method_id):
         return self._symbol_state_space_p1_loader.contain(method_id)
@@ -1250,11 +1005,9 @@ class Loader(LoaderQueryMixin):
             self._defined_states_p1_loader,
             self._defined_symbols_p1_loader,
             self._used_symbols_loader,
-            self._symbol_bit_vector_manager_p1_loader,
         )
         for sub_loader in (
             *p1_only_loaders,
-            self._state_flow_graph_p2_loader,
             self._stmt_status_p2_loader,
             self._symbol_state_space_p2_loader,
             self._symbol_state_space_summary_p2_loader,
@@ -1267,7 +1020,6 @@ class Loader(LoaderQueryMixin):
             self._cfg_loader,
             self._scope_id_to_available_scope_ids_loader,
             self._symbol_name_to_scope_ids_loader,
-            self._symbol_name_to_decl_ids_loader,
             self._scope_id_to_symbol_info_loader,
             self._unit_id_to_export_symbols_loader,
         ):
@@ -1279,10 +1031,15 @@ class Loader(LoaderQueryMixin):
             if sub_loader.decoded_cache is not None:
                 sub_loader.decoded_cache.clean()
 
-        self._symbol_state_space_p1_decoded_cache.clean()
         self._method_gir_viewer_cache.clean()
         self.method_body_cache.clean()
         self.stmt_gir_cache.clean()
+        self.method_header_cache.clean()
+        self._method_decl_parameters_cache.clean()
+        self._gir_loader.export()
+        self._gir_loader.bundle_cache.clean()
+        self._gir_loader.item_cache.clean()
+        clear_gir_str_cache()
 
     def evict_p1_decoded_method(self, method_id):
         """Drop per-method P1 decoded entries once P2 finishes initializing the method."""
@@ -1311,12 +1068,6 @@ class Loader(LoaderQueryMixin):
     def get_symbol_state_space_p3(self, method_id):
         return self._symbol_state_space_p3_loader.get_item_by_id(method_id)
 
-    def save_symbol_state_space_summary_p3(self, context_id, summary):
-        return self._symbol_state_space_summary_p3_loader.save(context_id, summary)
-
-    def get_symbol_state_space_summary_p3(self, context_id):
-        return self._symbol_state_space_summary_p3_loader.get_item_by_id(context_id)
-
     def save_method_internal_callees(self, method_id, callees):
         return self._method_internal_callees_loader.save(method_id, callees)
 
@@ -1338,20 +1089,11 @@ class Loader(LoaderQueryMixin):
     def save_import_graph_nodes(self, nodes):
         return self._import_graph_loader.save_nodes(nodes)
 
-    def get_import_graph_nodes(self):
-        return self._import_graph_loader.get_nodes()
-
     def save_import_deps(self, deps):
         return self._import_graph_loader.save_deps(deps)
 
     def get_import_deps(self):
         return self._import_graph_loader.get_deps()
-
-    def get_internal_successor_nodes_in_import_graph(self, node_id):
-        return self._import_graph_loader.get_internal_successor_nodes(node_id)
-
-    def get_external_successor_nodes_in_import_graph(self, node_id):
-        return self._import_graph_loader.get_external_successor_nodes(node_id)
 
     def get_edges_and_nodes_with_edge_attrs_in_import_graph(self, node_id, attr_dict):
         return self._import_graph_loader.get_edges_and_nodes_with_edge_attrs(node_id, attr_dict)
@@ -1386,9 +1128,6 @@ class Loader(LoaderQueryMixin):
     def get_method_defined_symbols_p1(self, method_id):
         return self._defined_symbols_p1_loader.get_item_by_id(method_id)
 
-    def get_method_defined_symbols_raw_p1(self, method_id):
-        return self._defined_symbols_p1_loader.get_raw_item_by_id(method_id)
-
     def save_method_defined_symbols_p1(self, method_id, symbols):
         return self._defined_symbols_p1_loader.save(method_id, symbols)
 
@@ -1397,12 +1136,6 @@ class Loader(LoaderQueryMixin):
 
     def save_method_defined_symbols_p2(self, method_id, symbols):
         return self._defined_symbols_p2_loader.save(method_id, symbols)
-
-    def get_method_defined_symbols_p3(self, context_id):
-        return self._defined_symbols_p3_loader.get_item_by_id(context_id)
-
-    def save_method_defined_symbols_p3(self, context_id, symbols):
-        return self._defined_symbols_p3_loader.save(context_id, symbols)
 
     def get_method_defined_states_p1(self, method_id):
         return self._defined_states_p1_loader.get_item_by_id(method_id)
@@ -1427,16 +1160,6 @@ class Loader(LoaderQueryMixin):
 
     def save_method_symbol_graph_p2(self, method_id, graph):
         return self._symbol_graph_p2_loader.save(method_id, graph)
-
-    def save_method_symbol_graph_p3(self, method_id, graph):
-        return self._symbol_graph_p3_loader.save(method_id, graph)
-
-    def save_method_sfg(self, method_id, graph):
-        self._invalidate_struct_field_access_cache()
-        return self._state_flow_graph_p2_loader.save(method_id, graph)
-
-    def get_method_sfg(self, method_id):
-        return self._state_flow_graph_p2_loader.get_item_by_id(method_id)
 
     def get_global_sfg_by_entry_point(self, method_id):
         return self._state_flow_graph_p3_loader.get_item_by_id(method_id)

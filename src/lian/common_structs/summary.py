@@ -51,7 +51,7 @@ class SimplyGroupedMethodTypes:
             *self.containing_error_callees
         ]
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class MethodDefUseSummary:
     method_id: int = -1
     parameter_symbol_ids: set[tuple] = dataclasses.field(default_factory=set)
@@ -221,14 +221,12 @@ class DeferredIndexUpdate:
             self.access_path == other.access_path and
             self.state_symbol_id == other.state_symbol_id and
             self.stmt_id == other.stmt_id and
-            self.arg_state_indexes == other.arg_state_indexes
+            self.arg_state_indexes == other.arg_state_indexes and
+            id(self.set_to_update) == id(other.set_to_update)
         )
 
     def __hash__(self):
-        return hash((self.state_index, self.state_symbol_id, self.stmt_id))
-
-
-DeferedIndexUpdate = DeferredIndexUpdate
+        return hash((self.state_index, self.state_symbol_id, self.stmt_id, id(self.set_to_update)))
 
 @dataclasses.dataclass
 class MethodSummaryInstance(MethodSummaryTemplate):
@@ -278,7 +276,7 @@ class MethodSummaryInstance(MethodSummaryTemplate):
             "external_symbol_to_state":self.convert_dict_to_list(self.external_symbol_to_state)
         }
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class MethodInternalCallee:
     method_id: int = -1
     callee_type: int = CALLEE_TYPE.DIRECT_CALLEE
@@ -307,7 +305,7 @@ class MethodInternalCallee:
             and (self.callee_symbol_id == other.callee_symbol_id) \
             and (self.callee_symbol_index == other.callee_symbol_index)
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class SummaryData:
     summary: object = None
     s2space: object = None

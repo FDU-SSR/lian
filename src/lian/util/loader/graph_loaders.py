@@ -28,9 +28,11 @@ from lian.common_structs import (
     StateFlowGraph,
     SymbolDefNode,
     SymbolGraph,
+    SymbolNodeInImportGraph,
     TypeGraphEdge,
 )
 from lian.util.loader.base import GeneralLoader, MethodLevelAnalysisResultLoader, _iter_loader_columns
+from lian.util.loader.metadata_store import clean_val, to_int
 
 
 class CFGLoader(GeneralLoader):
@@ -68,24 +70,105 @@ class CFGLoader(GeneralLoader):
 
 
 class CallGraphLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None, phase=None):
         self.path = path
+        self.metadata_store = metadata_store
+        self.phase = phase or os.path.basename(path)
         self.call_graph = None
+        self._lazy_db = False
+        self._fully_restored = False
+
+    def mark_lazy_restore(self):
+        self._lazy_db = True
+        self._fully_restored = False
+
+    def _ensure_restored(self):
+        if self._lazy_db and not self._fully_restored:
+            self.restore()
 
     def save(self, basic_call_graph: CallGraph):
         self.call_graph = basic_call_graph
+        self._lazy_db = False
+        self._fully_restored = True
 
     def get(self):
+        self._ensure_restored()
         return self.call_graph
 
+    def get_caller_ids(self, method_id) -> set[int]:
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if isinstance(method_id, bool) or not isinstance(method_id, (int, numpy.integer)):
+                return set()
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return set()
+            rows = conn.execute(
+                "SELECT DISTINCT source_method_id FROM call_graph_edges WHERE phase = ? AND target_method_id = ?",
+                (self.phase, int(method_id)),
+            ).fetchall()
+            return {int(r[0]) for r in rows}
+        cg = self.get()
+        if cg is None:
+            return set()
+        return set(util.graph_predecessors(cg.graph, method_id))
+
+    def get_callee_ids(self, method_id) -> set[int]:
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if isinstance(method_id, bool) or not isinstance(method_id, (int, numpy.integer)):
+                return set()
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return set()
+            rows = conn.execute(
+                "SELECT DISTINCT target_method_id FROM call_graph_edges WHERE phase = ? AND source_method_id = ?",
+                (self.phase, int(method_id)),
+            ).fetchall()
+            return {int(r[0]) for r in rows}
+        cg = self.get()
+        if cg is None:
+            return set()
+        return set(util.graph_successors(cg.graph, method_id))
+
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute(
+                        "SELECT source_method_id, target_method_id, stmt_id FROM call_graph_edges WHERE phase = ?",
+                        (self.phase,),
+                    ).fetchall()
+                    self._lazy_db = False
+                    self._fully_restored = True
+                    if not rows:
+                        return
+                    self.call_graph = CallGraph()
+                    for src, dst, stmt_id in rows:
+                        self.call_graph.add_edge(src, dst, stmt_id)
+                    return
         df = DataModel().load(self.path)
         self.call_graph = CallGraph()
         for row in df:
             self.call_graph.add_edge(row.source_method_id, row.target_method_id, row.stmt_id)
+        self._lazy_db = False
+        self._fully_restored = True
 
     def export(self):
         if util.is_empty(self.call_graph):
+            return
+
+        if self.metadata_store is not None:
+            rows = [
+                (self.phase, to_int(u), to_int(v), clean_val(w))
+                for u, v, w in self.call_graph.graph.edges(data="weight")
+            ]
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM call_graph_edges WHERE phase = ?", (self.phase,))
+                if rows:
+                    conn.executemany(
+                        "INSERT INTO call_graph_edges(phase, source_method_id, target_method_id, stmt_id) VALUES (?, ?, ?, ?)",
+                        rows,
+                    )
             return
 
         results = []
@@ -99,17 +182,47 @@ class CallGraphLoader:
 
 
 class CallPathLoader:
-    def __init__(self, file_path):
+    def __init__(self, file_path, metadata_store=None):
         self.path = file_path
+        self.metadata_store = metadata_store
         self.all_paths = set()
+        self._lazy_db = False
+        self._fully_restored = False
+
+    def mark_lazy_restore(self):
+        self._lazy_db = True
+        self._fully_restored = False
+
+    def _ensure_restored(self):
+        if self._lazy_db and not self._fully_restored:
+            self.restore()
+
+    @staticmethod
+    def _decode_path_json(path_json: str) -> CallPath:
+        items = json.loads(path_json)
+        return CallPath(tuple(CallSite(int(a), int(b), int(c)) for a, b, c in items))
 
     def save(self, all_paths: set):
         self.all_paths = all_paths
+        self._lazy_db = False
+        self._fully_restored = True
 
     def get_all(self):
+        self._ensure_restored()
         return self.all_paths
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute("SELECT path_json FROM call_paths_p3").fetchall()
+                    self._lazy_db = False
+                    self._fully_restored = True
+                    if not rows:
+                        return
+                    for (path_json,) in rows:
+                        self.all_paths.add(self._decode_path_json(path_json))
+                    return
         df = DataModel().load(self.path)
         for row in df:
             path_tuple = row.call_path
@@ -120,9 +233,35 @@ class CallPathLoader:
 
             path = CallPath(tuple(callsite_list))
             self.all_paths.add(path)
+        self._lazy_db = False
+        self._fully_restored = True
 
     def export(self):
         if len(self.all_paths) == 0:
+            return
+
+        if self.metadata_store is not None:
+            path_rows = []
+            site_rows = []
+            for path_id, path in enumerate(self.all_paths):
+                callsite_list = [[int(cs.caller_id), int(cs.call_stmt_id), int(cs.callee_id)] for cs in path]
+                entry_point_id = callsite_list[0][0] if callsite_list else -1
+                path_rows.append((path_id, entry_point_id, json.dumps(callsite_list, separators=(",", ":"))))
+                for step_idx, (caller_id, call_stmt_id, callee_id) in enumerate(callsite_list):
+                    site_rows.append((path_id, step_idx, entry_point_id, caller_id, call_stmt_id, callee_id))
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM call_paths_p3")
+                conn.execute("DELETE FROM call_path_sites")
+                conn.executemany(
+                    "INSERT INTO call_paths_p3(path_id, entry_point_id, path_json) VALUES (?, ?, ?)",
+                    path_rows,
+                )
+                if site_rows:
+                    conn.executemany(
+                        "INSERT INTO call_path_sites(path_id, step_idx, entry_point_id, caller_id, call_stmt_id, callee_id) VALUES (?, ?, ?, ?, ?, ?)",
+                        site_rows,
+                    )
             return
 
         dict_list = []
@@ -138,6 +277,24 @@ class CallPathLoader:
         DataModel(dict_list).save(self.path)
 
     def get_callers_by_method_id(self, method_id, entry_point = -1):
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if method_id == 0 or isinstance(method_id, bool) or not isinstance(method_id, (int, numpy.integer)):
+                return set()
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return set()
+            if entry_point > 0:
+                rows = conn.execute(
+                    "SELECT DISTINCT caller_id FROM call_path_sites WHERE callee_id = ? AND entry_point_id = ?",
+                    (int(method_id), int(entry_point)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT DISTINCT caller_id FROM call_path_sites WHERE callee_id = ?",
+                    (int(method_id),),
+                ).fetchall()
+            return {int(r[0]) for r in rows}
+        self._ensure_restored()
         caller = set()
         for path in self.all_paths:
             if not path:
@@ -150,6 +307,24 @@ class CallPathLoader:
         return caller
 
     def get_callees_by_method_id(self, method_id, entry_point = -1):
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if isinstance(method_id, bool) or not isinstance(method_id, (int, numpy.integer)):
+                return set()
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return set()
+            if entry_point > 0:
+                rows = conn.execute(
+                    "SELECT DISTINCT callee_id FROM call_path_sites WHERE caller_id = ? AND callee_id != 0 AND entry_point_id = ?",
+                    (int(method_id), int(entry_point)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT DISTINCT callee_id FROM call_path_sites WHERE caller_id = ? AND callee_id != 0",
+                    (int(method_id),),
+                ).fetchall()
+            return {int(r[0]) for r in rows}
+        self._ensure_restored()
         callee = set()
         for path in self.all_paths:
             if not path:
@@ -161,10 +336,76 @@ class CallPathLoader:
                     callee.add(call_site.callee_id)
         return callee
 
+    def get_call_sites_by_caller(self, caller_id) -> set[tuple[int, int, int]]:
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if isinstance(caller_id, bool) or not isinstance(caller_id, (int, numpy.integer)):
+                return set()
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return set()
+            rows = conn.execute(
+                "SELECT DISTINCT caller_id, call_stmt_id, callee_id FROM call_path_sites WHERE caller_id = ?",
+                (int(caller_id),),
+            ).fetchall()
+            return {(int(a), int(b), int(c)) for a, b, c in rows}
+        self._ensure_restored()
+        return {
+            (s.caller_id, s.call_stmt_id, s.callee_id)
+            for path in self.all_paths
+            for s in path
+            if s.caller_id == caller_id
+        }
+
+    def get_call_sites_by_callee(self, callee_id) -> set[tuple[int, int, int]]:
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if isinstance(callee_id, bool) or not isinstance(callee_id, (int, numpy.integer)):
+                return set()
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return set()
+            rows = conn.execute(
+                "SELECT DISTINCT caller_id, call_stmt_id, callee_id FROM call_path_sites WHERE callee_id = ?",
+                (int(callee_id),),
+            ).fetchall()
+            return {(int(a), int(b), int(c)) for a, b, c in rows}
+        self._ensure_restored()
+        return {
+            (s.caller_id, s.call_stmt_id, s.callee_id)
+            for path in self.all_paths
+            for s in path
+            if s.callee_id == callee_id
+        }
+
     def get_call_path_between_two_methods(self, src_method, dst_method):
         """if dst_method is None, return all call_path from src to end"""
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
+            if isinstance(src_method, bool) or not isinstance(src_method, (int, numpy.integer)):
+                return []
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return []
+            if dst_method:
+                rows = conn.execute(
+                    "SELECT DISTINCT p.path_json FROM call_paths_p3 p "
+                    "JOIN call_path_sites s ON s.path_id = p.path_id "
+                    "WHERE s.caller_id = ? AND EXISTS ("
+                    "  SELECT 1 FROM call_path_sites s2 WHERE s2.path_id = p.path_id AND s2.callee_id = ?"
+                    ")",
+                    (int(src_method), int(dst_method)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT DISTINCT p.path_json FROM call_paths_p3 p "
+                    "JOIN call_path_sites s ON s.path_id = p.path_id "
+                    "WHERE s.caller_id = ?",
+                    (int(src_method),),
+                ).fetchall()
+            candidate_paths = [self._decode_path_json(r[0]) for r in rows]
+        else:
+            self._ensure_restored()
+            candidate_paths = self.all_paths
         call_paths_between_two_methods = []
-        for path in self.all_paths:
+        for path in candidate_paths:
             if not path:
                 continue
             current_path = []
@@ -183,6 +424,16 @@ class CallPathLoader:
         return call_paths_between_two_methods
 
     def get_call_path_by_entry_point(self, entry_point):
+        if self._lazy_db and not self._fully_restored and self.metadata_store is not None and entry_point > 0:
+            conn = self.metadata_store.query_conn()
+            if conn is None:
+                return []
+            rows = conn.execute(
+                "SELECT path_json FROM call_paths_p3 WHERE entry_point_id = ?",
+                (int(entry_point),),
+            ).fetchall()
+            return [self._decode_path_json(r[0]) for r in rows]
+        self._ensure_restored()
         call_paths_between_two_methods = []
         for path in self.all_paths:
             if not path:
@@ -195,7 +446,7 @@ class CallPathLoader:
     def get_lowest_common_ancestor(self, node1, node2, entry_point):
         parent_map = {}
         all_nodes = set()
-        for path in self.all_paths:
+        for path in self.get_call_path_by_entry_point(entry_point):
             if not path or path[0].caller_id != entry_point:
                 continue
             for call_site in path:
@@ -224,8 +475,9 @@ class CallPathLoader:
 
 
 class ImportGraphLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.path = path
+        self.metadata_store = metadata_store
         self.import_graph = None
         self.import_graph_nodes = []
         self.import_deps = None
@@ -237,11 +489,24 @@ class ImportGraphLoader:
         self.import_deps_save_path = new_save_path
 
         self.EdgeNodePair = namedtuple("EdgeNodePair", ["edge", "node"])
+        self._lazy_db = False
+        self._fully_restored = False
+
+    def mark_lazy_restore(self):
+        self._lazy_db = True
+        self._fully_restored = False
+
+    def _ensure_restored(self):
+        if self._lazy_db and not self._fully_restored:
+            self.restore()
 
     def save(self, import_graph):
         self.import_graph = import_graph
+        self._lazy_db = False
+        self._fully_restored = True
 
     def get(self):
+        self._ensure_restored()
         return self.import_graph
 
     def save_nodes(self, symbol_id_to_symbol_node):
@@ -258,16 +523,15 @@ class ImportGraphLoader:
         self.import_graph_nodes = result
         self.symbol_id_to_import_node = symbol_id_to_symbol_node
 
-    def get_nodes(self):
-        return self.import_graph_nodes
-
     def save_deps(self, import_deps):
         self.import_deps = import_deps
 
     def get_deps(self):
+        self._ensure_restored()
         return self.import_deps
 
     def get_successor_nodes_from_ids(self, successor_ids):
+        self._ensure_restored()
         result = []
         if isinstance(successor_ids, int):
             successor_ids = [successor_ids]
@@ -277,25 +541,15 @@ class ImportGraphLoader:
                 result.append(import_node)
         return result
 
-    def get_internal_successor_nodes(self, node_id):
-        successor_ids = util.graph_successors_with_weight(
-            self.import_graph, node_id, IMPORT_GRAPH_EDGE_KIND.INTERNAL_SYMBOL
-        )
-        return self.get_successor_nodes_from_ids(successor_ids)
-
-    def get_external_successor_nodes(self, node_id):
-        successor_ids = util.graph_successors_with_weight(
-            self.import_graph, node_id, IMPORT_GRAPH_EDGE_KIND.EXTERNAL_SYMBOL
-        )
-        return self.get_successor_nodes_from_ids(successor_ids)
-
     def get_edges_and_nodes_with_edge_attrs(self, node_id, attr_dict: dict):
         """attr可以是：real_name, weight(edge_kind), site(import_stmt_id), symbol_type(该Node type)"""
+        self._ensure_restored()
         edge_node_list = util.graph_successors_with_edge_attrs(self.import_graph, node_id, attr_dict)
         return [self.EdgeNodePair(edge, self.get_successor_nodes_from_ids(node_index)) for edge, node_index in edge_node_list]
 
     def get_import_node_with_name(self, unit_id, import_name):
         """在unit中给定import_name，找到被import的节点，没有则返回None"""        
+        self._ensure_restored()
         result = None
         edge_node_list = self.get_edges_and_nodes_with_edge_attrs(unit_id, {"real_name":import_name})
         if util.is_available(edge_node_list) and edge_node_list[0].node:
@@ -303,6 +557,49 @@ class ImportGraphLoader:
         return result
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    edge_rows = conn.execute(
+                        "SELECT parent_node, child_node, edge_type, real_name, site, symbol_type FROM import_graph_edges"
+                    ).fetchall()
+                    node_rows = conn.execute(
+                        "SELECT symbol_id, unit_id, scope_id, symbol_type, symbol_name FROM import_graph_nodes"
+                    ).fetchall()
+                    dep_rows = conn.execute(
+                        "SELECT unit_id, imported_unit_id FROM import_deps"
+                    ).fetchall()
+                    self._lazy_db = False
+                    self._fully_restored = True
+                    if not edge_rows and not node_rows and not dep_rows:
+                        return
+                    self.import_graph = nx.DiGraph()
+                    for parent_node, child_node, edge_type, real_name, site, symbol_type in edge_rows:
+                        attrs = {"weight": edge_type}
+                        if real_name is not None:
+                            attrs["real_name"] = real_name
+                        if site is not None:
+                            attrs["site"] = site
+                        if symbol_type is not None:
+                            attrs["symbol_type"] = symbol_type
+                        self.import_graph.add_edge(parent_node, child_node, **attrs)
+                    self.import_graph_nodes = []
+                    self.symbol_id_to_import_node = {}
+                    for symbol_id, unit_id, scope_id, symbol_type, symbol_name in node_rows:
+                        node = SymbolNodeInImportGraph(
+                            scope_id=scope_id,
+                            symbol_type=symbol_type,
+                            symbol_id=symbol_id,
+                            symbol_name=symbol_name,
+                            unit_id=-1 if unit_id is None else unit_id,
+                        )
+                        self.import_graph_nodes.append(node)
+                        self.symbol_id_to_import_node[symbol_id] = node
+                    self.import_deps = nx.DiGraph()
+                    for unit_id, imported_unit_id in dep_rows:
+                        self.import_deps.add_edge(unit_id, imported_unit_id)
+                    return
+
         df = DataModel().load(self.path)
         self.import_graph = nx.DiGraph()
         for row in df:
@@ -321,9 +618,60 @@ class ImportGraphLoader:
         self.import_deps = nx.DiGraph()
         for row in df:
             self.import_deps.add_edge(row.unit_id, row.imported_unit_id)
+        self._lazy_db = False
+        self._fully_restored = True
 
     def export(self):
         if util.is_empty(self.import_graph):
+            return
+
+        if self.metadata_store is not None:
+            edge_rows = [
+                (
+                    to_int(u),
+                    to_int(v),
+                    clean_val(data.get("weight", None)),
+                    data.get("real_name", ""),
+                    to_int(data.get("site", -1)),
+                    to_int(data.get("symbol_type", -1)),
+                )
+                for u, v, data in self.import_graph.edges(data=True)
+            ]
+            node_rows = [
+                (
+                    to_int(node.symbol_id),
+                    to_int(node.unit_id) if node.unit_id is not None and node.unit_id > 0 else None,
+                    to_int(node.scope_id),
+                    to_int(node.symbol_type),
+                    str(node.symbol_name) if node.symbol_name is not None else "",
+                )
+                for node in self.import_graph_nodes
+            ]
+            dep_rows = (
+                [(to_int(u), to_int(v)) for u, v in self.import_deps.edges]
+                if self.import_deps is not None
+                else []
+            )
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM import_graph_edges")
+                conn.execute("DELETE FROM import_graph_nodes")
+                conn.execute("DELETE FROM import_deps")
+                if edge_rows:
+                    conn.executemany(
+                        "INSERT INTO import_graph_edges(parent_node, child_node, edge_type, real_name, site, symbol_type) VALUES (?, ?, ?, ?, ?, ?)",
+                        edge_rows,
+                    )
+                if node_rows:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO import_graph_nodes(symbol_id, unit_id, scope_id, symbol_type, symbol_name) VALUES (?, ?, ?, ?, ?)",
+                        node_rows,
+                    )
+                if dep_rows:
+                    conn.executemany(
+                        "INSERT INTO import_deps(unit_id, imported_unit_id) VALUES (?, ?)",
+                        dep_rows,
+                    )
             return
 
         results = []
@@ -355,17 +703,50 @@ class ImportGraphLoader:
         DataModel(results).save(self.import_deps_save_path)
 
 class TypeGraphLoader:
-    def __init__(self, path):
+    def __init__(self, path, metadata_store=None):
         self.path = path
+        self.metadata_store = metadata_store
         self.type_graph = None
+        self._lazy_db = False
+        self._fully_restored = False
+
+    def mark_lazy_restore(self):
+        self._lazy_db = True
+        self._fully_restored = False
+
+    def _ensure_restored(self):
+        if self._lazy_db and not self._fully_restored:
+            self.restore()
 
     def save(self, type_graph):
         self.type_graph = type_graph
+        self._lazy_db = False
+        self._fully_restored = True
 
     def get(self):
+        self._ensure_restored()
         return self.type_graph
 
     def restore(self):
+        if self.metadata_store is not None and self.metadata_store.exists():
+            with self.metadata_store.read_session() as conn:
+                if conn is not None:
+                    rows = conn.execute(
+                        "SELECT type_id, parent_type_id, name, parent_pos, parent_name FROM type_graph_edges"
+                    ).fetchall()
+                    self._lazy_db = False
+                    self._fully_restored = True
+                    if not rows:
+                        return
+                    self.type_graph = BasicGraph()
+                    for type_id, parent_type_id, name, parent_pos, parent_name in rows:
+                        edge = TypeGraphEdge(
+                            name=name,
+                            parent_pos=parent_pos,
+                            parent_name=parent_name,
+                        )
+                        self.type_graph.add_edge(type_id, parent_type_id, edge)
+                    return
         df = DataModel().load(self.path)
         self.type_graph = BasicGraph()
         for row in df:
@@ -375,9 +756,26 @@ class TypeGraphLoader:
                 parent_name=row.parent_name,
             )
             self.type_graph.add_edge(row.type_id, row.parent_type_id, edge)
+        self._lazy_db = False
+        self._fully_restored = True
 
     def export(self):
         if util.is_empty(self.type_graph):
+            return
+
+        if self.metadata_store is not None:
+            rows = [
+                (to_int(u), to_int(v), edge.name, to_int(edge.parent_pos), edge.parent_name)
+                for u, v, edge in self.type_graph.graph.edges(data="weight")
+            ]
+            with self.metadata_store.write_session() as sess:
+                conn = sess.conn()
+                conn.execute("DELETE FROM type_graph_edges")
+                if rows:
+                    conn.executemany(
+                        "INSERT INTO type_graph_edges(type_id, parent_type_id, name, parent_pos, parent_name) VALUES (?, ?, ?, ?, ?)",
+                        rows,
+                    )
             return
 
         results = []
@@ -674,6 +1072,22 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
                 return edge
             return self._deserialize_edge(raw_edge)
 
+        schema_map = getattr(item_df, "_schema", None)
+        if schema_map is not None and "node_idx" in schema_map:
+            nodes = {}
+            for row in item_df:
+                if not row:
+                    continue
+                n_idx = row.node_idx
+                if n_idx is not None and int(n_idx) >= 0:
+                    nodes[int(n_idx)] = self._deserialize_node(row.node_data)
+                else:
+                    src = nodes.get(int(row.src_idx))
+                    dst = nodes.get(int(row.dst_idx))
+                    if src is not None and dst is not None:
+                        symbol_graph.add_edge(src, dst, _load_edge(row.edge))
+            return symbol_graph.graph
+
         for row in item_df:
             if not row or not row.source_node or not row.dest_node:
                 continue
@@ -685,25 +1099,37 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         return symbol_graph.graph
 
     def flatten_item_when_saving(self, method_id, state_flow_graph: nx.DiGraph):
-        edges = []
-        node_cache, edge_cache = {}, {}
+        node_rows = []
+        edge_rows = []
+        node_to_idx = {}
+        edge_cache = {}
 
-        def _node_str(node):
+        def _node_idx(node):
             nid = id(node)
-            s = node_cache.get(nid)
-            if s is None:
-                s = self._serialize_node(node)
-                node_cache[nid] = s
-            return s
+            idx = node_to_idx.get(nid)
+            if idx is None:
+                idx = len(node_rows)
+                node_to_idx[nid] = idx
+                node_rows.append({
+                    "method_id": method_id,
+                    "node_idx": idx,
+                    "node_data": self._serialize_node(node),
+                    "src_idx": -1,
+                    "dst_idx": -1,
+                    "edge": "",
+                })
+            return idx
 
         for src_node, dst_node, edge in state_flow_graph.edges(data='weight', default=None):
             edge_s = edge_cache.get(edge)
             if edge_s is None:
                 edge_s = edge_cache[edge] = self._serialize_edge(edge)
-            edges.append({
+            edge_rows.append({
                 "method_id": method_id,
-                "source_node": _node_str(src_node),
+                "node_idx": -1,
+                "node_data": "",
+                "src_idx": _node_idx(src_node),
+                "dst_idx": _node_idx(dst_node),
                 "edge": edge_s,
-                "dest_node": _node_str(dst_node),
             })
-        return edges
+        return node_rows + edge_rows

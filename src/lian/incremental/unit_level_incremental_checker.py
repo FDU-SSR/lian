@@ -4,6 +4,7 @@ from lian.config import config
 from lian.util import util
 import copy
 from lian.common_structs import Scope
+from lian.config.constants import LIAN_SYMBOL_KIND as SymbolKind
 
 
 class UnitLevelIncrementalChecker:
@@ -21,12 +22,38 @@ class UnitLevelIncrementalChecker:
 
         self.bak_loader.restore()
         self.module_symbol_backup = self.bak_loader.get_module_symbol_table()
+        self._backup_index = {}
+        self._unit_id_to_prev_uid = {}
+        self._claimed_prev_uids = set()
+        if self.module_symbol_backup:
+            for row in self.module_symbol_backup:
+                unit_hash = getattr(row, "hash", "")
+                if not unit_hash:
+                    continue
+                sym_type = getattr(row, "symbol_type", None)
+                if sym_type is not None and sym_type != SymbolKind.UNIT_SYMBOL:
+                    continue
+                identity, is_extern = self._unit_identity_key(row)
+                self._backup_index[(identity, is_extern, unit_hash)] = int(row.module_id)
 
         self.max_stmt_id = -1
+
+    def close(self):
+        if getattr(self, "bak_loader", None) is not None:
+            self.bak_loader.close()
+
+    @classmethod
+    def close_instance(cls):
+        if cls._instance is not None:
+            try:
+                cls._instance.close()
+            finally:
+                cls._instance = None
 
     # singleton pattern
     @classmethod
     def init(cls, options, event_manager, current_loader):
+        cls.close_instance()
         cls._instance = UnitLevelIncrementalChecker(options, event_manager, current_loader)
     @classmethod
     def unit_level_incremental_checker(cls):
@@ -50,17 +77,36 @@ class UnitLevelIncrementalChecker:
         unit_info = self.current_loader.convert_module_id_to_module_info(unit_id)
         return self.check_unit_analyzed(unit_info)
 
+    @staticmethod
+    def _unit_identity_key(unit_info):
+        exported_name = getattr(unit_info, "exported_name", "") or ""
+        original_path = getattr(unit_info, "original_path", "") or ""
+        unit_path = getattr(unit_info, "unit_path", "") or ""
+        if exported_name:
+            identity = exported_name
+        elif original_path:
+            identity = os.path.normpath(original_path)
+        else:
+            identity = os.path.normpath(unit_path) if unit_path else ""
+        is_extern = bool(getattr(unit_info, "is_extern", False))
+        return identity, is_extern
+
     def check_unit_analyzed(self, unit_info):
-        if not self.module_symbol_backup:
-            # util.error_and_quit("backup not loaded")
+        if not self._backup_index:
             return None
-        unit_hash = unit_info.hash
-        bak_unit_entry = self.module_symbol_backup.query_index_column_value_first("hash", unit_hash)
-        # util.debug(unit_hash)
-        if bak_unit_entry is None:
+        cur_uid = getattr(unit_info, "module_id", None)
+        if cur_uid in self._unit_id_to_prev_uid:
+            return self._unit_id_to_prev_uid[cur_uid]
+        unit_hash = getattr(unit_info, "hash", "")
+        if not unit_hash:
             return None
-        previous_uid = bak_unit_entry.module_id
-        # util.warn(unit_info.module_id, previous_uid)
+        identity, is_extern = self._unit_identity_key(unit_info)
+        previous_uid = self._backup_index.get((identity, is_extern, unit_hash))
+        if previous_uid is None or previous_uid in self._claimed_prev_uids:
+            self._unit_id_to_prev_uid[cur_uid] = None
+            return None
+        self._claimed_prev_uids.add(previous_uid)
+        self._unit_id_to_prev_uid[cur_uid] = previous_uid
         return previous_uid
 
     def fetch_gir(self, previous_uid, current_node_id):
@@ -88,10 +134,18 @@ class UnitLevelIncrementalChecker:
 
         method_id_to_method_name = {}
         method_id_to_parameter_ids = {}
+        method_id_to_stmt_ids = {}
         method_stmt_ids = scope_pack["method_stmt_ids"]
         for stmt_id in method_stmt_ids:
             method_id_to_method_name[stmt_id] = self.bak_loader.convert_method_id_to_method_name(stmt_id)
             method_id_to_parameter_ids[stmt_id] = self.bak_loader.convert_method_id_to_parameter_ids(stmt_id)
+            method_id_to_stmt_ids[stmt_id] = self.bak_loader.convert_method_id_to_stmt_ids(stmt_id)
+
+        stmt_id_to_scope_id_cache = {}
+        for sid in self.bak_loader.convert_unit_id_to_stmt_ids(previous_uid):
+            sc = self.bak_loader.convert_stmt_id_to_scope_id(sid)
+            if sc != -1:
+                stmt_id_to_scope_id_cache[sid] = sc
 
         class_id_to_class_name = {}
         class_id_to_class_method_ids = {}
@@ -104,6 +158,8 @@ class UnitLevelIncrementalChecker:
 
         scope_pack["method_id_to_method_name"] = method_id_to_method_name
         scope_pack["method_id_to_parameter_ids"] = method_id_to_parameter_ids
+        scope_pack["method_id_to_stmt_ids"] = method_id_to_stmt_ids
+        scope_pack["stmt_id_to_scope_id_cache"] = stmt_id_to_scope_id_cache
         scope_pack["class_id_to_class_name"] = class_id_to_class_name
         scope_pack["class_id_to_class_method_ids"] = class_id_to_class_method_ids
         scope_pack["class_id_to_class_field_ids"] = class_id_to_class_field_ids

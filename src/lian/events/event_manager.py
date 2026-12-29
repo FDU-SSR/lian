@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
 
-import os,sys
 import inspect
-import importlib
 import importlib.util
-import dataclasses
-import pprint
 
 from lian.util import util
 from lian.config import config
@@ -34,11 +30,6 @@ class EventManager:
         self.gir_list_handlers = []
         self.flattened_gir_list_handlers = []
         self.gir_data_model_handlers = []
-        self.def_use_handlers = []
-        self.state_flow_handlers = []
-        self.method_summary_handlers = []
-        self.entry_point_handlers = []
-        self.taint_analysis_handlers = []
         self.p2state_field_read_before_handlers = []
         self.p2state_field_read_after_handlers = []
         self.p2state_call_stmt_before_handlers = []
@@ -73,24 +64,6 @@ class EventManager:
         self.register_default_event_handlers()
         self.register_optional_event_handlers()
 
-        # if self.options.debug:
-        #     self.list_installed_handlers()
-
-    # Execute plugins in registration order.
-    # def add_handler(self, handler_list, func, langs):
-    #     # default_list = handler_list.get(config.ANY_LANG, [])
-    #     handler_list.append()
-
-    #     for each_lang in langs:
-    #         if each_lang not in handler_list:
-    #             # handler_list[each_lang] = default_list.copy()
-    #             handler_list[each_lang] = []
-    #         if each_lang == config.ANY_LANG:
-    #             for key in handler_list:
-    #                 handler_list[key].append(func)
-    #         else:
-    #             handler_list[each_lang].append(func)
-
     def add_handler(self, handler_list:list, func, langs):
         handler_list.append((langs, func))
         self._dispatch_cache.clear()
@@ -112,7 +85,7 @@ class EventManager:
         self._dispatch_cache[key] = matched
         return matched
 
-    def has_handlers(self, event, lang):
+    def has_handlers(self, event, lang) -> bool:
         return bool(self._get_handlers(event, lang))
 
     def notify(self, data:EventData):
@@ -201,7 +174,3 @@ class EventManager:
     def register_list(self, handler_list):
         for element in handler_list:
             self.register(element.event, element.handler, element.langs)
-
-    def list_installed_handlers(self):
-        for event in self.event_handlers:
-            util.debug(f"Event: {EVENT_KIND[event]}, handlers: {str(self.event_handlers[event])}")

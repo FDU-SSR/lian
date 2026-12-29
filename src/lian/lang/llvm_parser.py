@@ -767,7 +767,7 @@ class Parser(common_parser.Parser):
             "call_stmt": {
                 "target": target,
                 "name": shadow_callee,
-                "args": args_list,
+                "positional_args": args_list,
                 "data_type": shadow_type
             }
         })
@@ -902,7 +902,7 @@ class Parser(common_parser.Parser):
 
         self.append_stmts(statements, node, {"mem_read": {"target": target1, "address": address}})
         target2 = self.tmp_variable()
-        self.append_stmts(statements, node, {"call_stmt":{"target": target2, "name": "sizeof", "args": [shadow_type]}})
+        self.append_stmts(statements, node, {"call_stmt":{"target": target2, "name": "sizeof", "positional_args": [shadow_type]}})
         self.append_stmts(statements, node, {"assign_stmt":{"target": address, "operator": "+", "operand": address, "operand2": target2}})
 
         return target1
@@ -1384,8 +1384,6 @@ class Parser(common_parser.Parser):
 
         shadow_source = self.parse_only_value(type_and_value, statements)
         shadow_number = self.parse(number, statements)
-        if shadow_number.isdigit():
-            shadow_number = "_" + shadow_number
 
         self.append_stmts(statements, node, {"array_read": {"target": target, "array": shadow_source, "index": shadow_number}})
 

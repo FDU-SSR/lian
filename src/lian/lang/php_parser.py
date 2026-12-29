@@ -8,6 +8,10 @@ from lian.config.constants import (
 )
 
 class Parser(common_parser.Parser):
+    IDENTIFIER_NODE_TYPES = frozenset({"variable_name", "name"})
+    UPDATE_FIELD_NODE_TYPES = frozenset({"member_access_expression"})
+    UPDATE_ARRAY_NODE_TYPES = frozenset({"subscript_expression"})
+
     def init(self):
         self.CONSTANTS_MAP = {
             "." : "+",
@@ -71,8 +75,8 @@ class Parser(common_parser.Parser):
             "augmented_assignment_expression"   : self.assignment_expression, # T
             "reference_assignment_expression"   : self.assignment_expression, # T
             "conditional_expression"            : self.conditional_expression, # T
-            "member_access_expression"          : self.member_access_expression, # T
-            "nullsafe_member_access_expression" : self.nullsafe_member_access_expression, # T
+            "member_access_expression"          : self.field_read_expression, # T
+            "nullsafe_member_access_expression" : self.field_read_expression, # T
             "function_call_expression"          : self.call_expression, # T
             "scoped_call_expression"            : self.call_expression, # T
             "member_call_expression"            : self.call_expression, # T
@@ -233,9 +237,6 @@ class Parser(common_parser.Parser):
         expression(含literal)部分
     """
 
-    def is_identifier(self, node):
-        return node.type == "variable_name" or node.type == "name"
-
     def regular_literal(self, node: Node, statements: list, replacement: list):
         data = self.read_node_text(node)
         if data in self.CONSTANTS_MAP:
@@ -304,12 +305,6 @@ class Parser(common_parser.Parser):
             return self.global_super()
         else:
             return shadow_node
-
-    def summary_substitution(self, node: Node, statements: list, replacement: list):
-        expr = node.named_children[0]
-        shadow_expr = self.parse(expr, statements)
-        replacement.append((expr, shadow_expr))
-        return shadow_expr
 
     def throw_expression(self, node: Node, statements: list):
         shadow_expr = ""
@@ -404,61 +399,6 @@ class Parser(common_parser.Parser):
             shadow_expr = self.parse(expr, statements)
         return shadow_expr
 
-    def update_expression(self, node: Node, statements: list):
-        shadow_node = self.read_node_text(node)
-
-        operator = "-"
-        if "+" == shadow_node[0] or "+" == shadow_node[-1]:
-            operator = "+"
-
-        is_after = False
-        if shadow_node[-1] == operator:
-            is_after = True
-
-        tmp_var = self.tmp_variable()
-
-        expression = self.find_child_by_field(node, "argument")
-        # 等号左边为array[index]或object.field时，先读后写
-        if expression.type == "member_access_expression":
-            shadow_object, field = self.parse_field(expression, statements)
-
-            self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": field}})
-            tmp_var2 = self.tmp_variable()
-            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operator": operator, "operand": tmp_var, "operand2": "1"}})
-            self.append_stmts(statements, node, {"field_write": {"receiver_object": shadow_object, "field": field, "source": tmp_var2}})
-
-            if is_after:
-                return tmp_var
-            return tmp_var2
-
-        if expression.type == "subscript_expression":
-            shadow_array, shadow_index = self.parse_array(expression, statements)
-
-            self.append_stmts(statements, node, {"array_read": {"target": tmp_var, "array": shadow_array, "index": shadow_index}})
-            tmp_var2 = self.tmp_variable()
-            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operator": operator, "operand": tmp_var, "operand2": "1"}})
-            self.append_stmts(statements, node, {"array_write": {"array": shadow_array, "index": shadow_index, "source": tmp_var2}})
-
-            if is_after:
-                return tmp_var
-            return tmp_var2
-
-        shadow_expression = self.parse(expression, statements)
-
-        # 注意下面两条gir指令的顺序
-        # 如果++/--在后面，则tmp_var为原值
-        if is_after:
-            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_expression}})
-
-        self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_expression, "operator": operator,
-                                           "operand": shadow_expression, "operand2": "1"}})
-
-        # 如果++/--在前面，则tmp_var为更新后的值
-        if not is_after:
-            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_expression}})
-
-        return tmp_var
-
     def assignment_expression(self, node: Node, statements: list):
         left = self.find_child_by_field(node, "left")
         right = self.find_child_by_field(node, "right")
@@ -484,7 +424,7 @@ class Parser(common_parser.Parser):
 
             if is_ref:
                 tmp_var2 = self.tmp_variable()
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operand": "&" + shadow_right}})
+                self.append_stmts(statements, node, {"addr_of": {"target": tmp_var2, "source": shadow_right}})
                 self.append_stmts(statements, node, {"field_write": {"receiver_object": shadow_object, "field": field, "source": tmp_var2}})
                 return tmp_var2
 
@@ -511,7 +451,7 @@ class Parser(common_parser.Parser):
 
             if is_ref:
                 tmp_var2 = self.tmp_variable()
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operand": "&" + shadow_right}})
+                self.append_stmts(statements, node, {"addr_of": {"target": tmp_var2, "source": shadow_right}})
                 self.append_stmts(statements, node, {"array_write": {"array": shadow_array, "index": shadow_index, "source": tmp_var2}})
                 return tmp_var2
 
@@ -547,7 +487,7 @@ class Parser(common_parser.Parser):
         shadow_left = self.read_node_text(left)
         if is_ref:
             self.append_stmts(statements, node, {"variable_decl": {"name": shadow_left, "attrs": []}})
-            self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left, "operand": "&" + shadow_right}})
+            self.append_stmts(statements, node, {"addr_of": {"target": shadow_left, "source": shadow_right}})
         elif not shadow_operator:
             self.append_stmts(statements, node, {"variable_decl": {"name": shadow_left, "attrs": []}})
             self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left, "operand": shadow_right}})
@@ -566,18 +506,6 @@ class Parser(common_parser.Parser):
         field = self.find_child_by_field(node, "name")
         shadow_field = self.read_node_text(field)
         return (shadow_object, shadow_field)
-
-    def member_access_expression(self, node: Node, statements: list):
-        shadow_object, shadow_field = self.parse_field(node, statements)
-        tmp_var = self.tmp_variable()
-        self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": shadow_field}})
-        return tmp_var
-
-    def nullsafe_member_access_expression(self, node: Node, statements: list):
-        shadow_object, shadow_field = self.parse_field(node, statements)
-        tmp_var = self.tmp_variable()
-        self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": shadow_field}})
-        return tmp_var
 
     def subscript_expression(self, node: Node, statements: list):
         array = node.named_children[0]
@@ -755,12 +683,12 @@ class Parser(common_parser.Parser):
                 shadow_key = self.read_node_text(key)
             elif len(elem_children) == 1:
                 value = elem_children[0]
-                shadow_key = index
+                shadow_key = str(index)
             else:
                 continue
 
             shadow_child = self.parse(value, statements)
-            self.append_stmts(statements, node, {"field_write": {"receiver_object": tmp_var, "field": str(shadow_key), "source": shadow_child}})
+            self.append_stmts(statements, node, {"array_write": {"array": tmp_var, "index": shadow_key, "source": shadow_child}})
             index += 1
 
         return tmp_var
@@ -815,15 +743,6 @@ class Parser(common_parser.Parser):
         self.append_stmts(statements, node, {"new_object": gir_node})
 
         return tmp_var
-
-    def yield_expression(self, node: Node, statements: list):
-        shadow_expr = ""
-        named = [c for c in node.named_children if not self.is_comment(c)]
-        if named:
-            shadow_expr = self.parse(named[0], statements)
-
-        self.append_stmts(statements, node, {"yield_stmt": {"name": shadow_expr}})
-        return shadow_expr
 
     def conditional_expression(self, node: Node, statements: list):
         consequence = self.find_child_by_field(node, "body")
@@ -996,24 +915,6 @@ class Parser(common_parser.Parser):
 
         self.append_stmts(statements, node, {"if_stmt": {"condition": shadow_condition, "then_body": true_body, "else_body": false_body}})
 
-    def else_if_statement_list(self, node_list: list, statements: list):
-        if len(node_list) == 0:
-            return
-
-        stmt_list = statements
-
-        while len(node_list) != 0:
-            current_node = node_list.pop(0)
-            if current_node.type == "else_clause":
-                self.parse(self.find_child_by_field(current_node, "body"), stmt_list)
-                break
-
-            # else_if_clause
-            false_body = []
-            self.fake_if_statement(current_node, stmt_list, false_body)
-
-            stmt_list = false_body
-
     def for_statement(self, node: Node, statements: list):
         init = self.find_child_by_field(node, "initialize")
         condition = self.find_child_by_field(node, "condition")
@@ -1119,11 +1020,6 @@ class Parser(common_parser.Parser):
             shadow_expr = self.parse(child, statements)
             self.append_stmts(statements, node, {"unset_stmt": {"name": shadow_expr}})
 
-    def goto_statement(self, node: Node, statements: list):
-        name_node = self._first_named_child(node)
-        name = self.read_node_text(name_node) if name_node else ""
-        self.append_stmts(statements, node, {"goto_stmt": {"name": name}})
-
     def try_statement(self, node: Node, statements: list):
         try_op = {}
         try_body = []
@@ -1154,7 +1050,7 @@ class Parser(common_parser.Parser):
             self.parse(except_clause_body, shadow_except_clause_body)
 
             except_clause["body"] = shadow_except_clause_body
-            catch_body.append({"catch_stmt": except_clause})
+            catch_body.append({"catch_clause": except_clause})
 
         try_op["catch_body"] = catch_body
 
@@ -1511,15 +1407,6 @@ class Parser(common_parser.Parser):
                             continue
                         if sub.type == "namespace_use_clause":
                             self._emit_namespace_use_clause(node, sub, group_ns, statements)
-
-    def parse_namespace(self, child_list, subname):
-        tmp_var = self.tmp_variable()
-        for index, child in enumerate(child_list):
-            if index == 0:
-                shadow_name = tmp_var
-            else:
-                shadow_name += "\\" + self.read_node_text(child)
-        return shadow_name
 
     def global_declaration(self, node: Node, statements: list):
         for name in node.named_children:

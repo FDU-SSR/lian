@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
 from collections import deque
-import pprint
-import sys
-import traceback
 
 from lian.common_structs.state_space import (
     configure_state_id_stride,
@@ -10,29 +7,10 @@ from lian.common_structs.state_space import (
 )
 from lian.util import util
 from lian.util.parallel import can_fork_parallel, partition_lpt, run_fork_workers
-from lian.config import config
-import lian.util.data_model as dm
-from lian.config.constants import (
-    EXPORT_NODE_TYPE,
-    SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND,
-    LIAN_SYMBOL_KIND,
-    LIAN_SYMBOL_KIND,
-    EVENT_KIND,
-    CALLEE_TYPE,
-    BASIC_CALL_GRAPH_NODE_KIND
-)
+from lian.config.constants import BASIC_CALL_GRAPH_NODE_KIND
 from lian.common_structs import (
-    Symbol,
-    State,
     ComputeFrame,
-    ComputeFrameStack,
-    SimpleWorkList,
-    CallGraph,
     BasicCallGraph,
-    BasicGraph,
-    MethodDefUseSummary,
-    MethodSummaryTemplate,
-    MethodSummaryInstance,
     SimplyGroupedMethodTypes,
 )
 from lian.util.loader import Loader
@@ -68,11 +46,8 @@ def _p1_cfg_defuse_worker(state, worker_idx, num_workers, worker_units):
     for loader_obj in sharded_loaders:
         loader_obj.begin_worker_shard(worker_idx, num_workers)
 
-    p1.loader._method_id_to_method_decl_format_loader.method_id_to_method_decl_format = {}
-    p1.loader._call_stmt_id_to_call_format_info_loader.call_stmt_id_to_call_format_info = {}
     p1.loader._method_internal_callees_loader.method_internal_callees_records = {}
     p1.loader._method_def_use_summary_loader.method_summary_records = {}
-    p1.loader._external_symbol_id_collection_loader.method_id_to_external_symbol_id_collection = {}
 
     p1.basic_call_graph = BasicCallGraph()
     import_analysis.begin_delta_recording()
@@ -84,10 +59,7 @@ def _p1_cfg_defuse_worker(state, worker_idx, num_workers, worker_units):
         for method_id in all_unit_methods:
             if p1.options.strict_parse_mode:
                 external_symbol_id_collection = {}
-                p1.analyze_method(method_id, import_analysis, external_symbol_id_collection, False)
-                p1.loader.save_method_external_symbol_id_collection(method_id, external_symbol_id_collection)
-            else:
-                p1.analyze_method(method_id, import_analysis, external_symbol_id_collection, False)
+            p1.analyze_method(method_id, import_analysis, external_symbol_id_collection, False)
 
     sharded_results = {
         name: loader_obj.finish_worker_shard()
@@ -95,11 +67,8 @@ def _p1_cfg_defuse_worker(state, worker_idx, num_workers, worker_units):
     }
     return {
         "sharded_loaders": sharded_results,
-        "method_decl_format": p1.loader._method_id_to_method_decl_format_loader.method_id_to_method_decl_format,
-        "call_stmt_format": p1.loader._call_stmt_id_to_call_format_info_loader.call_stmt_id_to_call_format_info,
         "internal_callees": p1.loader._method_internal_callees_loader.method_internal_callees_records,
         "def_use_summary": p1.loader._method_def_use_summary_loader.method_summary_records,
-        "external_symbols": p1.loader._external_symbol_id_collection_loader.method_id_to_external_symbol_id_collection,
         "call_graph_edges": list(p1.basic_call_graph.graph.edges(data="weight")),
         "import_deltas": import_analysis.finish_delta_recording(),
         "next_state_id": get_global_state_id(),
@@ -110,7 +79,6 @@ def _p1_cfg_defuse_worker(state, worker_idx, num_workers, worker_units):
 class P1BasicSemanticAnalysis:
     def __init__(self, lian):
         self.lian = lian
-        self.analysis_phases = []
         self.options = lian.options
         self.event_manager = lian.event_manager
         self.extern_system = lian.extern_system
@@ -118,33 +86,10 @@ class P1BasicSemanticAnalysis:
         self.resolver: Resolver = lian.resolver
         self.entry_points = EntryPointGenerator(lian.options, lian.event_manager, lian.loader)
         self.basic_call_graph = BasicCallGraph()
-        self.analyzed_method_ids = set()
         self.incremental_checker = None
         self.unit_symbol_decl_summary = None
         if self.options.incremental:
             self.incremental_checker = UnitLevelIncrementalChecker.unit_level_incremental_checker()
-
-    def config(self):
-        pass
-
-    @profile
-    def analyze_and_save_method_decl_format(self, method_id, method_decl_stmt, parameter_decl_block):
-        unit_id = self.loader.convert_method_id_to_unit_id(method_id)
-        parameters_info = []
-        for each_parameter_stmt in parameter_decl_block.query_operation("parameter_decl"):
-            parameters_info.append({
-                "stmt_id": each_parameter_stmt.stmt_id,
-                "name": each_parameter_stmt.name,
-                "data_type": each_parameter_stmt.data_type
-            })
-        method_format = {
-            "unit_id" : unit_id,
-            "method_id" : method_id,
-            "name": method_decl_stmt.name,
-            "data_type": method_decl_stmt.data_type,
-            "parameters": str(parameters_info)
-        }
-        self.loader.save_method_id_to_method_decl_format(method_id, method_format)
 
     def add_condition_prebody_stmt_ids(self, frame, stmt_ids):
         for stmt in frame.unit_gir:
@@ -168,8 +113,6 @@ class P1BasicSemanticAnalysis:
         method_body_block = GIRBlockViewer(method_body)
         frame.unit_gir = GIRBlockViewer.from_parts(parameter_decl_block, method_body_block)
         self.loader._method_gir_viewer_cache.put(method_id, frame.unit_gir)
-
-        self.analyze_and_save_method_decl_format(method_id, method_decl_stmt, parameter_decl_block)
 
         if unit_is_analyzed:
             cfg = self.incremental_checker.fetch_cfg(method_id)
@@ -260,14 +203,6 @@ class P1BasicSemanticAnalysis:
         #     util.debug(f"Grouped methods:\n{types}")
         self.loader.save_grouped_methods(types)
         return types
-    @profile
-    def analyze_unit_method_parameters(self, unit_id, unit_gir):
-        unit_methods = self.loader.convert_unit_id_to_method_ids(unit_id)
-        for method_id in unit_methods:
-            method_decl_stmt, parameter_decls, method_body = self.loader.get_splitted_method_gir(method_id)
-            if util.is_available(parameter_decls):
-                for row in parameter_decls:
-                    self.loader.save_method_parameter(method_id, row)
 
     def is_cookiecutter_file(self, unit_path):
         if "{{" in unit_path:
@@ -275,7 +210,7 @@ class P1BasicSemanticAnalysis:
         return False
 
     def run(self):
-        if not self.options.quiet:
+        if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
             print("\n###########  # Phase I: Basic Analysis #  ###########")
         unit_list = []
         # Analyze each unit's scope hierarchy and entry points
@@ -333,10 +268,7 @@ class P1BasicSemanticAnalysis:
                 for method_id in all_unit_methods:
                     if self.options.strict_parse_mode:
                         external_symbol_id_collection = {}
-                        self.analyze_method(method_id, import_analysis, external_symbol_id_collection, unit_is_analyzed)
-                        self.loader.save_method_external_symbol_id_collection(method_id, external_symbol_id_collection)
-                    else:
-                        self.analyze_method(method_id, import_analysis, external_symbol_id_collection, unit_is_analyzed)
+                    self.analyze_method(method_id, import_analysis, external_symbol_id_collection, unit_is_analyzed)
         self.loader.save_classified_method_call(self.basic_call_graph)
         self.group_methods_by_callee_types()
 
@@ -355,13 +287,11 @@ class P1BasicSemanticAnalysis:
         for bucket in buckets:
             bucket.sort(key=lambda uid: gir_bundles.get(uid, -1))
 
+        self.loader.close()
         results = run_fork_workers((self, import_analysis), _p1_cfg_defuse_worker, buckets)
 
-        decl_loader = self.loader._method_id_to_method_decl_format_loader
-        call_loader = self.loader._call_stmt_id_to_call_format_info_loader
         callees_loader = self.loader._method_internal_callees_loader
         summary_loader = self.loader._method_def_use_summary_loader
-        ext_loader = self.loader._external_symbol_id_collection_loader
         id_assigner = self.loader._unique_symbol_id_assigner_loader
 
         max_next_state_id = get_global_state_id()
@@ -370,15 +300,8 @@ class P1BasicSemanticAnalysis:
                 written, next_bundle_id = res["sharded_loaders"][name]
                 getattr(self.loader, name).merge_worker_shard(written, next_bundle_id)
 
-            if res["method_decl_format"]:
-                decl_loader.method_id_to_method_decl_format.update(res["method_decl_format"])
-                decl_loader._dirty = True
-            if res["call_stmt_format"]:
-                call_loader.call_stmt_id_to_call_format_info.update(res["call_stmt_format"])
-                call_loader._dirty = True
             callees_loader.method_internal_callees_records.update(res["internal_callees"])
             summary_loader.method_summary_records.update(res["def_use_summary"])
-            ext_loader.method_id_to_external_symbol_id_collection.update(res["external_symbols"])
 
             for u, v, w in res["call_graph_edges"]:
                 self.basic_call_graph.graph.add_edge(u, v, weight=w)

@@ -1,25 +1,18 @@
 #!/usr/bin/env python3
 
 import gc
-import os, sys
 import time
-import pprint
-import copy
-from os.path import commonprefix
 
 import networkx as nx
 from lian.core.prelim_semantics import P2PrelimSemanticAnalysis
 from lian.util import util
 from lian.config import config
-import lian.util.data_model as dm
 from lian.config.constants import (
     LIAN_INTERNAL,
     STATE_TYPE_KIND,
-    SYMBOL_DEPENDENCY_GRAPH_EDGE_KIND,
     SYMBOL_OR_STATE,
     ANALYSIS_PHASE_ID,
     CALL_OPERATION,
-    SENSITIVE_OPERATIONS
 )
 from lian.common_structs import (
     BitVectorManager,
@@ -30,44 +23,27 @@ from lian.common_structs import (
     ComputeFrame,
     ComputeFrameStack,
     SimpleWorkList,
-    SummaryData,
     InterruptionData,
     MethodSummaryTemplate,
     SymbolDefNode,
     SymbolStateSpace,
-    BasicCallGraph,
-    CallGraph,
     PathManager,
     StateDefNode,
-    MethodSummaryInstance,
-    CallPath,
-    StmtStatus,
     StateFlowGraph,
     CallSite,
 )
-from lian.basics.entry_points import EntryPointGenerator
-from lian.basics.control_flow import ControlFlowAnalysis
-from lian.basics.stmt_def_use_analysis import StmtDefUseAnalysis
-from lian.core.stmt_states import StmtStates
-from lian.core.prelim_semantics import P2PrelimSemanticAnalysis
-from lian.util.gir_block import GIRBlockViewer
-from lian.util.loader import Loader
-from lian.core.resolver import Resolver
 from lian.core.global_stmt_states import GlobalStmtStates
 from lian.common_structs.state_space import (
     configure_state_id_stride,
     get_global_state_id,
 )
 from lian.util.parallel import can_fork_parallel, run_fork_dynamic
-from networkx.generators.classic import complete_graph
 
 
 _P3_SHARDED_LOADERS = (
     "_state_flow_graph_p3_loader",
     "_callee_parameter_mapping_p3_loader",
     "_class_id_to_members_loader",
-    "_stmt_status_p3_loader",
-    "_defined_symbols_p3_loader",
     "_symbol_state_space_p3_loader",
 )
 
@@ -133,9 +109,9 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         unit_path = "<unknown>"
 
         try:
-            method_format = self.loader.convert_method_id_to_method_decl_format(method_id)
-            if method_format and getattr(method_format, "name", None):
-                method_name = method_format.name
+            name = self.loader.convert_method_id_to_method_name(method_id)
+            if name:
+                method_name = name
         except Exception:
             pass
 
@@ -579,6 +555,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                             state_flow_graph = sfg,
                             call_site_analyze_counter=self.call_site_analyze_counter,
                             context_analyze_counter=self.context_analyze_counter,
+                            this_state_set=frame.callee_this_state_set,
                         )
                         pending_sigs = getattr(frame, "_pending_callee_sigs", None)
                         if pending_sigs and key in pending_sigs:
@@ -602,6 +579,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 frame.args_list = data.args_list
                 frame.callee_classes_of_method = data.classes_of_method
                 frame.callee_this_class_ids = data.this_class_ids
+                frame.callee_this_state_set = set(data.this_state_set or ())
                 frame.content_already_analyzed = {}
                 for callee_id in data.callee_ids:
                     key = CallSite(data.caller_id, data.call_stmt_id, callee_id)
@@ -626,11 +604,6 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 )
             if self.options.debug:
                 self.loader.save_method_summary_instance(context_id, summary)
-                self.loader.save_stmt_status_p3(context_id, frame.stmt_id_to_status)
-                self.loader.save_method_defined_symbols_p3(context_id, frame.defined_symbols)
-            # self.loader.save_symbol_bit_vector_p3(context_id, frame.symbol_bit_vector_manager)
-            # self.loader.save_state_bit_vector_p3(context_id, frame.state_bit_vector_manager)
-            # self.loader.save_method_symbol_graph_p3(context_id, frame.symbol_graph.graph)
 
             frame_stack.pop()
             frame.stmt_state_analysis = None
@@ -693,6 +666,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             entry_points,
             key=lambda ep: (-len(self.loader.convert_method_id_to_stmt_ids(ep)), ep),
         )
+        self.loader.close()
         results = run_fork_dynamic(self, ordered_entries, _p3_entry_worker, num_workers)
 
         summary_loader = self.loader._method_summary_instance_loader
@@ -713,7 +687,8 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         configure_state_id_stride(max_next_state_id, 1)
 
     def run(self):
-        if not self.options.quiet:
+        verbose = not self.options.quiet and getattr(self.options, "output_format", "text") == "text"
+        if verbose:
             print("\n########### # Phase III: Global (Top-down) Semantic Analysis ##########")
 
         if not self.options.enable_p2:
@@ -726,10 +701,10 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         else:
             entry_count = len(entry_points)
             for entry_index, entry_point in enumerate(entry_points, start=1):
-                if not self.options.quiet:
+                if verbose:
                     print(f"[P3] entry {entry_index}/{entry_count} started: {entry_point}")
                 self._analyze_single_entry(entry_point)
-                if not self.options.quiet:
+                if verbose:
                     print(f"[P3] entry {entry_index}/{entry_count} completed: {entry_point}")
 
         self.loader.save_call_paths_p3(self.path_manager.paths)

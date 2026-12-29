@@ -10,6 +10,14 @@ from lian.config.constants import LIAN_INTERNAL
 import os
 
 class Parser(common_parser.Parser):
+    IDENTIFIER_NODE_TYPES = frozenset({
+        "identifier",
+        "property_identifier",
+        "private_property_identifier",
+    })
+    UPDATE_FIELD_NODE_TYPES = frozenset({"member_expression"})
+    UPDATE_ARRAY_NODE_TYPES = frozenset({"subscript_expression"})
+
     def init(self):
         self._literal_map = {
             "number"                            : self.regular_number_literal,
@@ -21,7 +29,7 @@ class Parser(common_parser.Parser):
             "string"                            : self.string_literal,
             "string_fragment"                   : self.string_literal,
             "escape_sequence"                   : self.string_literal,
-            "template_string"                   : self.string_literal,
+            "template_string"                   : self.template_string,
             "template_substitution"             : self.template_substitution,
             "this"                              : self.this_literal,
             "super"                             : self.super_literal,
@@ -35,7 +43,7 @@ class Parser(common_parser.Parser):
         }
         self._expression_map = {
             "subscript_expression"              : self.subscript_expression,
-            "member_expression"                 : self.member_expression,
+            "member_expression"                 : self.field_read_expression,
             "object"                            : self.new_object,
             "array"                             : self.new_array,
             "function_expression"               : self.function_declaration,
@@ -73,45 +81,6 @@ class Parser(common_parser.Parser):
             "labeled_statement"           : self.labeled_statement,
         }
 
-    def parse_path(self, path):
-        """
-        解析文件路径，返回一个由目录组成的字符串（用点号分隔）和不带后缀的文件名。
-
-        :param path: 文件的完整路径（可以是绝对路径、相对路径或仅文件名）
-        :return: (dirpath, filename) 其中 dirpath 是由目录组成的字符串，filename 是不带后缀的文件名
-        """
-        # 处理相对路径
-        if path.startswith('./'):
-            path = path[2:]
-
-        # 分割路径为目录和文件名
-        dir_path, full_filename = os.path.split(path)
-
-        # 用于存储所有目录名
-        directories = []
-
-        # 如果路径是绝对路径，去掉开头的斜杠
-        if os.path.isabs(path):
-            dir_path = dir_path[1:]
-
-        # 循环分割目录，直到没有更多目录
-        while dir_path:
-            dir_path, dir_name = os.path.split(dir_path)
-            # 去掉路径起始位置的 .
-            if dir_name and dir_name != '".' and dir_name!= "'.":
-                directories.append(dir_name)
-
-        # 反转目录列表，使其从根目录到最内层目录
-        directories.reverse()
-
-        # 使用点号连接所有目录名
-        dirpath = '.'.join(directories) if directories else ''
-
-        # 分离文件名和后缀
-        filename, _ = os.path.splitext(full_filename)
-
-        return dirpath, filename
-
     def pack_args(self, node, statements: list):
         tmp_var = self.tmp_variable()
         self.append_stmts(statements, node, {
@@ -143,14 +112,6 @@ class Parser(common_parser.Parser):
         expression(含literal)部分
     """
 
-    def is_identifier(self, node):
-        identifier_list = [
-            "identifier",
-            "property_identifier",
-            "private_property_identifier"
-        ]
-        return node.type in identifier_list
-
     def string_literal(self, node: Node, statements: list, replacement: list):
         replacement = []
         for child in node.named_children:
@@ -168,24 +129,33 @@ class Parser(common_parser.Parser):
         return self.escape_string(ret)
 
     def template_string(self, node: Node, statements: list, replacement: list):
-        last_assign_result = ""
-        if node.named_child_count >= 2:
-            for index in range(len(node.named_children)):
-                tmp_var = self.tmp_variable()
-                shadow_operand = self.parse(node.named_children[index], statements)
-                if index == 0:
-                    last_assign_result = shadow_operand
-                    continue
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": last_assign_result, "operand2": shadow_operand}})
-                last_assign_result = tmp_var
+        named_children = [c for c in node.named_children if not self.is_comment(c)]
+        if not any(c.type == "template_substitution" for c in named_children):
+            return self.string_literal(node, statements, replacement)
+
+        parts = []
+        for child in named_children:
+            if child.type == "template_substitution":
+                part = self.template_substitution(child, statements, [])
+            else:
+                raw = self.handle_hex_string(self.read_node_text(child))
+                part = self.escape_string('"' + raw + '"')
+            if part:
+                parts.append(part)
+
+        if not parts:
+            return '""'
+        if len(parts) == 1:
+            tmp_var = self.tmp_variable()
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": parts[0]}})
             return tmp_var
 
-        else:
-            for child in node.named_children:
-                tmp_var = self.tmp_variable()
-                shadow_operand = self.parse(child, statements)
-                self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_operand}})
-                return tmp_var
+        acc = parts[0]
+        for part in parts[1:]:
+            tmp_var = self.tmp_variable()
+            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operator": "+", "operand": acc, "operand2": part}})
+            acc = tmp_var
+        return acc
 
     def template_substitution(self, node: Node, statements: list, replacement: list):
         expr = next((c for c in node.named_children if not self.is_comment(c)), None)
@@ -194,61 +164,6 @@ class Parser(common_parser.Parser):
         shadow_expr = self.parse(expr, statements)
         replacement.append((expr, shadow_expr))
         return shadow_expr
-
-    def update_expression(self, node: Node, statements: list):
-        shadow_node = self.read_node_text(node)
-
-        operator = "-"
-        if "+" == shadow_node[0] or "+" == shadow_node[-1]:
-            operator = "+"
-
-        is_after = False
-        if shadow_node[-1] == operator:
-            is_after = True
-
-        tmp_var = self.tmp_variable()
-
-        expression = self.find_child_by_field(node, "argument")
-        # 等号左边为array[index]或object.field时，先读后写
-        if expression.type == "member_expression":
-            shadow_object, field = self.parse_field(expression, statements)
-
-            self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": field}})
-            tmp_var2 = self.tmp_variable()
-            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operator": operator, "operand": tmp_var, "operand2": "1"}})
-            self.append_stmts(statements, node, {"field_write": {"receiver_object": shadow_object, "field": field, "source": tmp_var2}})
-
-            if is_after:
-                return tmp_var
-            return tmp_var2
-
-        if expression.type == "subscript_expression":
-            shadow_array, shadow_index = self.parse_array(expression, statements)
-
-            self.append_stmts(statements, node, {"array_read": {"target": tmp_var, "array": shadow_array, "index": shadow_index}})
-            tmp_var2 = self.tmp_variable()
-            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var2, "operator": operator, "operand": tmp_var, "operand2": "1"}})
-            self.append_stmts(statements, node, {"array_write": {"array": shadow_array, "index": shadow_index, "source": tmp_var2}})
-
-            if is_after:
-                return tmp_var
-            return tmp_var2
-
-        shadow_expression = self.parse(expression, statements)
-
-        # 注意下面两条gir指令的顺序
-        # 如果++/--在后面，则tmp_var为原值
-        if is_after:
-            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_expression}})
-
-        self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_expression, "operator": operator,
-                                           "operand": shadow_expression, "operand2": "1"}})
-
-        # 如果++/--在前面，则tmp_var为更新后的值
-        if not is_after:
-            self.append_stmts(statements, node, {"assign_stmt": {"target": tmp_var, "operand": shadow_expression}})
-
-        return tmp_var
 
     def assignment_expression(self, node: Node, statements: list):
         left = self.find_child_by_field(node, "left")
@@ -416,7 +331,6 @@ class Parser(common_parser.Parser):
 
         shadow_left = self.read_node_text(left)
         if not shadow_operator:
-            self.append_stmts(statements, node, {"variable_decl": {"name": shadow_left, "attrs": ["global"]}})
             self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left, "operand": shadow_right}})
         else:
             self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_left, "operator": shadow_operator,
@@ -430,12 +344,6 @@ class Parser(common_parser.Parser):
         shadow_field = self.parse(field, statements)
 
         return (shadow_object, shadow_field)
-
-    def member_expression(self, node: Node, statements: list):
-        shadow_object, shadow_field = self.parse_field(node, statements)
-        tmp_var = self.tmp_variable()
-        self.append_stmts(statements, node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": shadow_field}})
-        return tmp_var
 
     def parse_array(self, node: Node, statements: list):
         array = self.find_child_by_field(node, "object")
@@ -662,15 +570,6 @@ class Parser(common_parser.Parser):
 
         self.append_stmts(statements, node, {"new_object": gir_node})
         return tmp_var
-
-    def yield_expression(self, node: Node, statements: list):
-        shadow_expr = ""
-        expr = next((c for c in node.named_children if not self.is_comment(c)), None)
-        if expr is not None:
-            shadow_expr = self.parse(expr, statements)
-
-        self.append_stmts(statements, node, {"yield_stmt": {"name": shadow_expr}})
-        return shadow_expr
 
     """
         statement部分

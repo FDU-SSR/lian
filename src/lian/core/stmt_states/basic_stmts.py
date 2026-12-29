@@ -54,7 +54,7 @@ def _coerce_concrete_binary_value(value, data_type):
 
 class BasicStmtsMixin:
     def regular_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
-        if stmt.operation == "return_stmt":
+        if stmt.operation == "return_stmt" and self.event_manager.has_handlers(EVENT_KIND.P2STATE_RETURN_STMT_AFTER, self.lang):
             event = EventData(
                 self.lang,
                 EVENT_KIND.P2STATE_RETURN_STMT_AFTER,
@@ -70,6 +70,20 @@ class BasicStmtsMixin:
             self.event_manager.notify(event)
             if getattr(event.out_data, "interruption_flag", False):
                 return event.out_data
+        return P2ResultFlag()
+
+    def await_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
+        if status.defined_symbol >= 0 and status.used_symbols and status.used_symbols[0] >= 0:
+            defined_symbol = self.frame.symbol_state_space[status.defined_symbol]
+            if isinstance(defined_symbol, Symbol):
+                used_states = self.read_used_states(status.used_symbols[0], in_states)
+                defined_symbol.states = set(used_states)
+                if self.sfg and self.frame.stmt_counters[stmt_id] == config.FIRST_ROUND:
+                    self.sfg.add_edge(
+                        self.make_used_symbol_sfg_node(status.used_symbols[0]),
+                        self.make_symbol_sfg_node(status.defined_symbol),
+                        self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.SYMBOL_FLOW, name=stmt.operation),
+                    )
         return P2ResultFlag()
 
     def control_flow_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
@@ -659,27 +673,29 @@ class BasicStmtsMixin:
         type_state_to_new_index = {}
         type_state_to_callee_methods = {}
 
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_NEW_OBJECT_BEFORE,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "frame": self.frame,
-                "in_states": in_states,
-                "state_analysis": self,
-                "defined_symbol": defined_symbol,
-                "defined_states": defined_symbol.states,
-                "type_states": type_states,
-                "type_state_to_new_index": type_state_to_new_index,
-                "type_state_to_callee_methods": type_state_to_callee_methods,
-                "p2result_flag": p2result_flag,
-                "args": args
-            }
-        )
-        app_return = self.event_manager.notify(event)
+        app_return = er.config_event_unprocessed()
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_NEW_OBJECT_BEFORE, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_NEW_OBJECT_BEFORE,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "frame": self.frame,
+                    "in_states": in_states,
+                    "state_analysis": self,
+                    "defined_symbol": defined_symbol,
+                    "defined_states": defined_symbol.states,
+                    "type_states": type_states,
+                    "type_state_to_new_index": type_state_to_new_index,
+                    "type_state_to_callee_methods": type_state_to_callee_methods,
+                    "p2result_flag": p2result_flag,
+                    "args": args
+                }
+            )
+            app_return = self.event_manager.notify(event)
 
         # 如果需要先去分析callee，先中断
         if p2result_flag.interruption_flag:
@@ -707,27 +723,28 @@ class BasicStmtsMixin:
 
 
         p2result_flag = P2ResultFlag()
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_NEW_OBJECT_AFTER,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "frame": self.frame,
-                "in_states": in_states,
-                "state_analysis": self,
-                "defined_symbol": defined_symbol,
-                "defined_states": defined_symbol.states,
-                "type_states": type_states,
-                "type_state_to_new_index": type_state_to_new_index,
-                "type_state_to_callee_methods": type_state_to_callee_methods,
-                "p2result_flag": p2result_flag,
-                "args": args
-            }
-        )
-        self.event_manager.notify(event)
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_NEW_OBJECT_AFTER, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_NEW_OBJECT_AFTER,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "frame": self.frame,
+                    "in_states": in_states,
+                    "state_analysis": self,
+                    "defined_symbol": defined_symbol,
+                    "defined_states": defined_symbol.states,
+                    "type_states": type_states,
+                    "type_state_to_new_index": type_state_to_new_index,
+                    "type_state_to_callee_methods": type_state_to_callee_methods,
+                    "p2result_flag": p2result_flag,
+                    "args": args
+                }
+            )
+            self.event_manager.notify(event)
 
         return p2result_flag
 

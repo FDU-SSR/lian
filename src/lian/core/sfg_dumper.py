@@ -183,8 +183,6 @@ class SFGDumper:
             info.append(f"state_id={node.node_id}")
         if node.index >= 0:
             info.append(f"index={node.index}")
-        if node.def_stmt_id >= 0:
-            info.append(f"stmt_id={node.def_stmt_id}")
         if node.context_id >= 0:
             info.append(f"context={node.context_id}")
         if node.access_path:
@@ -280,7 +278,8 @@ class SFGDumper:
         if self.taint_manager is not None:
             try:
                 if node_type == SFG_NODE_KIND.SYMBOL:
-                    tag = self.taint_manager.get_symbol_tag(node.node_id)
+                    get_node_tag = getattr(self.taint_manager, "get_symbol_node_tag", None)
+                    tag = get_node_tag(node) if callable(get_node_tag) else self.taint_manager.get_symbol_tag(node.node_id)
                     if tag:
                         attrs["fillcolor"] = "#FDEDEC"
                         attrs["color"] = "#C0392B"

@@ -1,0 +1,599 @@
+# 第一组：Python 基础 Source 规则
+- lang: python
+  rules:
+    - operation: call_stmt
+      name: source
+      tag: ["%target"]  # 规范引号，移除多余空格
+# ######################################## 适配污点使用，勿删 ################################################
+# 25个CVE的source变量
+# 第二组：Java CVE 相关 Source 规则
+- lang: java
+  rules:
+    # CVE-2023-43654
+    - operation: parameter_decl
+      name: req
+      line_num: 35
+      unit_name: HttpRequestHandler.java
+    # CVE-2023-48299（同上，保留注释）
+    - operation: parameter_decl
+      name: req  # 沿用上方CVE-2023-43654的配置，可根据实际需求修改
+      line_num: 35
+      unit_path: "/home/rong/llm-driven-sec/tests/realcases/CVE-2023-43654/test/serve-0.8.0/frontend/server/src/main/java/org/pytorch/serve/http/HttpRequestHandler.java"
+
+- lang: go
+  rules:
+    # CVE-2024-12886
+    - operation: var_decl
+      name: req
+      line_num: 495
+      unit_name: routes.go
+
+
+# 第三组：Python CVE 相关 Source 规则
+- lang: python
+  rules:
+    - operation: call_stmt
+      name: source
+      tag: [ "%target" ]  # 规范引号，移除多余空格
+    # CVE-2023-51449
+    - operation: parameter_decl
+      name: path_or_url
+      line_num: 434
+      unit_name: routes.py
+    # CVE-2024-11822
+    - operation: parameter_decl
+      name: id
+      line_num: 72
+      unit_name: extension.py
+    # CVE-2024-11822
+    - operation: field_read
+      name: "%this.api_endpoint"
+      line_num: 25
+      unit_name: api_based_extension_requestor.py
+    # CVE-2023-6730
+    - operation: parameter_decl
+      name: retriever_name_or_path
+      line_num: 419
+      unit_name: retrieval_rag.py
+    - operation: field_read
+      name: "%this.index_path"
+      line_num: 133
+      unit_name: retrieval_rag.py
+    # CVE-2023-7018
+    - operation: parameter_decl
+      name: pretrained_model_name_or_path
+      line_num: 592
+      unit_name: tokenization_auto.py
+    # CVE-2024-10044
+    - operation: parameter_decl
+      name: request
+      line_num: 337
+      unit_path: "/home/rong/llm-driven-sec/tests/realcases/CVE-2024-10044/test/FastChat/fastchat/serve/controller.py"
+    # CVE-2024-10099
+    - operation: parameter_decl
+      name: request
+      line_num: 258
+      unit_name: server.py
+    - operation: parameter_decl
+      name: request
+      line_num: 307
+      unit_name: server.py
+    # CVE-2024-10457
+    - operation: parameter_decl
+      name: node_input
+      line_num: 522
+      unit_name: rest_api.py
+    - operation: field_read
+      name: "%this.queue"
+      line_num: 705
+      unit_name: manager.py
+      tag: ["%target"]
+    # CVE-2024-10940
+    - operation: parameter_decl
+      name: template
+      line_num: 491
+      unit_name: chat.py
+    - operation: parameter_decl
+      name: input
+      line_num: 192
+      unit_name: base.py
+    # CVE-2024-11041
+    - operation: object_call
+      name: "%this.remote_socket.recv" # 规范引号，移除多余反斜杠（YAML中无需转义%）
+      line_num: 442
+      unit_name: shm_broadcast.py
+      tag: ["%target"]
+    # CVE-2024-11042
+    - operation: parameter_decl
+      name: image_names
+      line_num: 346  # 修正原始错误：移除"l ine_num"中的多余空格
+      unit_name: images.py
+    # CVE-2024-11822
+    - operation: field_read
+      name: parser.parse_args
+      line_num: 82
+      unit_name: extension.py
+      tag: [\%target]
+    # CVE-2024-11958
+    - operation: parameter_decl
+      name: str_or_query_bundle
+      line_num: 222
+      unit_name: base_retriever.py
+    # CVE-2024-12029
+    - operation: parameter_decl
+      name: source
+      line_num: 450
+      unit_path: "/home/rong/llm-driven-sec/tests/realcases/CVE-2024-12029/test/InvokeAI-5.3.1/invokeai/app/api/routers/model_manager.py"
+    - operation: object_call
+      name: \%this._queue.get  # 规范引号，移除多余反斜杠
+      line_num: 280
+      unit_path: "/home/rong/llm-driven-sec/tests/realcases/CVE-2024-12029/test/InvokeAI-5.3.1/invokeai/app/services/download/download_default.py"
+      tag: ["%target"]
+    # CVE-2024-1558
+    - operation: call_stmt
+      name: _get_request_message
+      line_num: 1755
+      unit_name: handlers.py
+      tag: ["%target"]
+    - operation: object_call
+      name: request.query_string.decode  # 规范引号，移除多余反斜杠
+      line_num: 1786
+      unit_name: handlers.py
+      tag: ["%target"]
+    # CVE-2024-23731
+    - operation: parameter_decl
+      name: data_type
+      line_num: 136
+      unit_name: embedchain.py
+    - operation: parameter_decl
+      name: src
+      line_num: 16
+      unit_name: base_chunker.py
+    # CVE-2024-34359
+    - operation: parameter_decl
+      name: model_path
+      line_num: 66
+      unit_name: llama.py
+    - operation: field_read
+      name: "%this.chat_handler"  # 规范引号，移除多余反斜杠
+      line_num: 1722
+      unit_name: llama.py
+    # CVE-2024-4325
+    - operation: parameter_decl
+      name: request
+      line_num: 654
+      unit_name: routes.py
+    - operation: field_read
+      name: "%this.event_queue_per_concurrency_id"  # 规范引号，移除多余反斜杠
+      line_num: 246
+      unit_name: queueing.py
+    # CVE-2024-4941
+    - operation: parameter_decl
+      name: body
+      line_num: 668
+      unit_name: routes.py
+    # CVE-2024-5980
+    - operation: parameter_decl
+      name: run
+      line_num: 128
+      unit_path: plugin.py
+    # CVE-2024-8953
+    - operation: parameter_decl
+      name: request
+      line_num: 196
+      unit_name: api.py
+    # CVE-2024-9053
+    - operation: object_call
+      name: "%this.socket.recv_multipart" # 规范引号，移除多余反斜杠
+      line_num: 198
+      unit_name: server.py
+      tag: ["%target"]
+    # CVE-2025-1040
+    - operation: parameter_decl
+      name: data
+      line_num: 117
+      unit_name: v1.py
+    # CVE-2025-1497
+    - operation: parameter_decl
+      name: prompt
+      line_num: 27
+      unit_name: plotai.py
+    # CVE-2025-24357
+    - operation: parameter_decl
+      name: model
+      line_num: 152
+      unit_name: llm.py
+    # CVE-2025-25362
+    - operation: parameter_decl
+      name: docs
+      line_num: 57
+      unit_name: builtin_task.py
+    # CVE-2025-32375
+    - operation: parameter_decl
+      name: request
+      line_num: 291
+      unit_name: runner_app.py
+    # CVE-2022-21797
+    - operation: parameter_decl
+      name: pre_dispatch
+      line_num: 643
+      unit_name: parallel.py
+    - operation: field_read
+      name: "%this.pre_dispatch"
+      line_num: 1006
+      unit_name: parallel.py
+    # CVE-2025-62703
+    - operation: object_call 
+      name: 'request.form.get'
+      line_num: 93
+      unit_name: flask.py
+      tag: ["%target"]
+    # CVE-2025-66448
+    - operation: parameter_decl
+      name: model
+      line_num: 112
+      unit_name: config.py
+    # CVE-2026-0761
+    - operation: parameter_decl
+      name: ic
+      line_num: 206
+      unit_name: schema.py
+    # CVE-2026-0766
+    - operation: parameter_decl
+      name: form_data
+      line_num: 354
+      unit_name: tools.py
+    # CVE-2026-24779
+    - operation: parameter_decl
+      name: url
+      line_num: 149
+      unit_name: utils.py
+####################################### 适配野外使用，勿删 ##################################
+- lang: python
+  rules:
+    # CosyVoice
+    - operation: object_call
+      name: parser.parse_args
+      line_num: 186
+      unit_name: webui.py
+      tag: ["%target"]
+    # CosyVoice
+    - operation: object_call
+      name: parser.parse_args
+      line_num: 95
+      unit_name: server.py
+      tag: ["%target"]
+    # CosyVoice
+    - operation: object_call
+      name: parser.parse_args
+      line_num: 79
+      unit_name: make_parquet_list.py
+      tag: ["%target"]
+    # CosyVoice
+    - operation: object_call
+      name: parser.parse_args
+      line_num: 38
+      unit_name: average_model.py
+      tag: ["%target"]
+    # LightRAG
+    - operation: parameter_decl
+      name: request
+      line_num: 2491
+      unit_name: document_routes.py
+    # LightRAG
+    - operation: parameter_decl
+      name: request
+      line_num: 2526
+      unit_name: document_routes.py
+    # LightRAG
+    - operation: parameter_decl
+      name: request
+      line_num: 221
+      unit_name: graph_routes.py
+    # PySyft
+    - operation: parameter_decl
+      name: request
+      line_num: 131
+      unit_name: app_router.py
+    # PySyft
+    - operation: parameter_decl
+      name: data
+      line_num: 164
+      unit_name: routes.py
+    # TinyZero
+    - operation: parameter_decl
+      name: config
+      line_num: 107
+      unit_name: main_ppo.py
+    # adversarial-robustness-toolbox
+    - operation: object_call
+      name: parser.parse_args
+      line_num: 87
+      unit_name: robustness_evaluation_fgsm_pytorch.py
+      tag: ["%target"]
+    # cognee
+    - operation: parameter_decl
+      name: run_code
+      line_num: 70
+      unit_name: get_notebooks_router.py
+    # docling
+    - operation: parameter_decl
+      name: input_sources
+      line_num: 313
+      unit_name: main.py
+    # flash-attention
+    - operation: parameter_decl
+      name: config
+      line_num: 34
+      unit_name: run.py
+    # gpt-pilot
+    - operation: parameter_decl
+      name: confirm.text
+      line_num: 102
+      unit_name: executor.py
+    # guardrails
+    - operation: parameter_decl
+      name: package_uris
+      line_num: 21
+      unit_name: install.py
+    # horovod
+    - operation: field.read
+      name: resp.read
+      line_num: 30
+      unit_name: http_client.py
+      tag: ["%target"]
+    # imgaug
+    - operation: parameter_decl
+      name: batch_loader
+      line_num: 800
+      unit_name: multicore.py
+    # llm
+    - operation: parameter_decl
+      name: python_tools
+      line_num: 483
+      unit_name: cli.py
+    # ludwig
+    - operation: parameter_decl
+      name: dataset
+      line_num: 1086
+      unit_name: api.py
+    # ludwig
+    - operation: parameter_decl
+      name: model_path
+      line_num: 187
+      unit_name: serve.py
+    # mamba
+    - operation: object_call
+      name: parser.parse_args
+      line_num: 28
+      unit_name: benchmark_generation_mamba_simple.py
+      tag: ["%target"]
+    # mem0
+    - operation: parameter_decl
+      name: updated_memory
+      line_num: 153
+      unit_name: main.py
+    # mem0
+    - operation: parameter_decl
+      name: user_id
+      line_num: 193
+      unit_name: main.py
+    # mem0
+    - operation: parameter_decl
+      name: memory_create
+      line_num: 98
+      unit_name: main.py
+    # mem0
+    - operation: parameter_decl
+      name: memory_id
+      line_num: 181
+      unit_name: main.py
+    # ml-engineering
+    - operation: object_call
+      name: parser.parse_args
+      line_num: 87
+      unit_name: torch-checkpoint-shrink.py
+      tag: ["%target"]
+    # nexent
+    - operation: parameter_decl
+      name: index_name
+      line_num: 136
+      unit_name: elasticsearch_app.py
+    # nexent
+    - operation: parameter_decl
+      name: object_name
+      line_num: 205
+      unit_name: file_management_app.py
+    # optimate
+    - operation: object_call
+      name: parser.parse_args
+      line_num: 370
+      unit_name: neural_magic_training.py
+      tag: ["%target"]
+    # pytorch-lightning
+    - operation: parameter_decl
+      name: checkpoint_path
+      line_num: 1689
+      unit_name: module.py
+    # qlib
+    - operation: parameter_decl
+      name: config_path
+      line_num: 86
+      unit_name: run.py
+    # snorkel
+    - operation: parameter_decl
+      name: trainer_path
+      line_num: 539
+      unit_name: trainer.py
+    # snorkel
+    - operation: parameter_decl
+      name: source
+      line_num: 129
+      unit_name: base_labeler.py
+    # snorkel
+    - operation: parameter_decl
+      name: model_path
+      line_num: 514
+      unit_name: multitask_classifier.py
+    # superduper
+    - operation: parameter_decl
+      name: user_input
+      line_num: 59
+      unit_name: rag_plugin.py
+
+# CVE-2023-46604
+- lang: java
+  rules:
+    - operation: call_stmt
+      name: tightUnmarshalString
+      line_num: 190
+      unit_name: BaseDataStreamMarshaller.java
+      tag: ["%target"]
+    - operation: call_stmt
+      name: tightUnmarshalString
+      line_num: 191
+      unit_name: BaseDataStreamMarshaller.java
+      tag: ["%target"]
+
+# CVE-2024-42323
+- lang: java
+  rules:
+    - operation: object_call
+      name: defineDto.getDefine
+      line_num: 109
+      unit_name: AppController.java
+      tag: ["%target"]
+
+# CVE-2025-0851
+- lang: java
+  rules:
+    - operation: object_call
+      name: entry.getName
+      line_num: 55
+      unit_name: ZipUtils.java
+      tag: ["%target"]
+
+# CVE-2025-14518
+- lang: java
+  rules:
+    - operation: parameter_decl
+      name: targetIp
+      line_num: 70
+      unit_name: ServerController.java
+    - operation: parameter_decl
+      name: targetPort
+      line_num: 70
+      unit_name: ServerController.java
+
+# CVE-2025-24813
+- lang: java
+  rules:
+    - operation: call_stmt
+      name: getRelativePath
+      line_num: 602
+      unit_name: DefaultServlet.java
+      tag: ["%target"]
+    - operation: object_call
+      name: request.getPathInfo
+      line_num: 474
+      unit_name: DefaultServlet.java
+      tag: ["%target"]
+    - operation: object_call
+      name: request.getServletPath
+      line_num: 475
+      unit_name: DefaultServlet.java
+      tag: ["%target"]
+- lang: typescript
+  rules:
+    # - operation: call_stmt
+    #   name: android.telephony.TelephonyManager.getImei.
+    #   tag:
+    #     - [\%return,\%arg0,\%arg1]
+
+    # - operation: field_read
+    #   receiver: a
+    #   tag:  [\%receiver, \%target]
+    - operation: field_read
+      name: deviceInfo.brand
+      tag: [\%target]
+    - operation: parameter_decl
+      name: bundleVersion
+      unit_path: tests/arkts/benchmark/icc/icc4/ets/entrybackupability/EntryBackupAbility.ts
+      tag: [\%target]
+- lang: abc
+  rules:
+    # - operation: call_stmt
+    #   name: android.telephony.TelephonyManager.getImei.
+    #   tag:
+    #     - [\%return,\%arg0,\%arg1]
+
+    # - operation: field_read
+    #   receiver: a
+    #   tag:  [\%receiver, \%target]
+    - operation: call_stmt
+      name: Source
+      tag: [\%target]
+    - operation: field_read
+      target: deviceInfo.default.deviceType
+      tag: [\%target]
+    - operation: field_read
+      target: router.default.getParams
+      tag: [\%target]
+    - operation: field_read
+      name: deviceInfo.default.brand
+      tag: [\%target]
+    - operation: field_read
+      target: deviceInfo.default.productModel
+      tag: [\%target]
+
+    - operation: field_read
+      target: acc.getCalendar
+      tag: [\%target]
+    - operation: field_read
+      target: calendarMgr.getCalendar
+      tag: [ \%target ]
+
+    - operation: field_read
+      target: com.huawei.hmos.health.kit.HealthStore.ets.Index.default.healthSequenceHelper.sleepRecord.DATA_TYPE
+      tag: [\%target]
+
+
+    - operation: call_stmt
+      name: getPhoneNumber
+      # args: [\%arg0]
+      tag: [\%target]
+    - operation: field_read
+      target: utils.Index.getCurrentLocationWithPermissions
+      # args: [\%arg0]
+      tag: [\%target]
+
+    - operation: field_read
+      target: identifier.oaid.default.getOAID
+      tag: [\%target]
+
+    - operation: field_read
+      target: acc.onGetPhoneNumber
+      tag: [\%target]
+
+
+
+    - operation: field_read
+      target: "%this.netCon.on.connectionProperties"
+      tag: [\%target]
+    - operation: field_read
+      target: PostSignature.getDeviceInfo
+      tag: [\%target]
+    - operation: field_read
+      target: os.TextInput.onChange
+      tag: [\%target]
+    - operation: field_read
+      target: telephony.observer.default.on
+      tag: [\%target]
+    - operation: field_read
+      target: geoLocationManager.default.getLastLocation
+      tag: [\%target]
+    - operation: field_read
+      target: geoLocationManager.default.getAddressesFromLocation
+      tag: [\%target]
+  # field_read field_read call call
+  # @kit.LocationKit.geoLocationManager.on.arg2.param0

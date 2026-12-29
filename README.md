@@ -44,7 +44,7 @@ Despite vast syntactic differences across languages, program behaviors at the ex
 
 ### System Requirements
 
-* Linux environment  
+* Linux, macOS, or Windows (11 mainstream languages use official PyPI `tree-sitter-*` packages automatically; prebuilt `linux_x86_64` `.so` libraries remain bundled for `abc`, `smali`, `llvm`, and offline fallback; multi-core `-c` uses Linux `fork`)
 * Python 3.10+
 
 ### Download and Install
@@ -56,17 +56,50 @@ $ git clone https://github.com/yang-guangliang/lian.git
 $ cd lian
 ```
 
-Install dependencies:
+Install Lian (CLI only):
 
 ```shell
-$ pip install -r requirements.txt
+$ pip install -e .
+```
+
+Optional extras:
+
+```shell
+$ pip install -e ".[ui]"    # Streamlit Web UI
+$ pip install -e ".[mcp]"   # MCP agent support
+```
+
+Or run via Docker:
+
+```shell
+$ docker build -t lian .
+$ docker run --rm -v "$PWD":/work lian run /work
 ```
 
 ### Running Lian
 
-Lian supports both a graphical user interface and command-line mode:
+Lian supports both a command-line interface and a graphical web interface:
 
-**1. Launching the visual analysis tool:**
+**1. Performing analysis via command line:**
+
+```shell
+$ lian run <path_to_code>
+```
+
+Languages are auto-detected from source file extensions when `-l` is omitted (`.`-prefixed skip dirs and `.txt` are ignored; pass `-l abc` explicitly for ABC bytecode).
+
+Common options:
+
+```shell
+$ lian run --sarif --fail-on-finding <path_to_code>   # export SARIF 2.1.0 & exit 2 on findings
+$ lian run --format json <path_to_code>               # pure JSON findings on stdout
+$ lian run -l rust --enable-p2 -c 4 -f <path_to_code> # explicit language, P2 & multi-core
+$ lian taint --default-settings <rules_dir> -w <ws>   # re-run taint on an existing workspace
+```
+
+The wrapper script `./scripts/lian.sh` forwards all subcommands (`run`, `semantic`, `taint`, `lang`) and defaults to `run`.
+
+**2. Launching the visual analysis tool:**
 
 ```shell
 $ ./scripts/lian-ui.sh
@@ -74,27 +107,18 @@ $ ./scripts/lian-ui.sh
 
 <kbd>![](docs/cn/img/lian-ui.png)</kbd>
 
-**2. Performing analysis via command line:**
-
-```shell
-$ ./scripts/lian.sh -l <language> <path_to_code>
-```
-
 For ABC bytecode files, use:
 
 ```shell
-$ ./scripts/lian.sh -l abc <path_to_abc_bytecode.txt>
+$ lian run -l abc <path_to_abc_bytecode.txt>
 ```
 
-To enable Phase II interprocedural summary analysis and multi-core multiprocessing on Linux, use:
-
-```shell
-$ ./scripts/lian.sh -l rust --enable-p2 -c 4 -f <path_to_code>
-```
-
-- `-l <lang>`: Target language name(s), comma-separated (supports `python`, `java`, `javascript`, `typescript`, `go`, `rust`, `c`, `cpp`, `csharp`, `php`, `ruby`, `abc`, `llvm`, `smali`).
+- `-l <lang>`: Target language name(s), comma-separated (supports `python`, `java`, `javascript`, `typescript`, `go`, `rust`, `c`, `cpp`, `csharp`, `php`, `ruby`, `abc`, `llvm`, `smali`; auto-detected when omitted).
 - `--enable-p2`: Enables Phase II preliminary interprocedural summary analysis.
 - `-c <cores>`: Sets CPU worker count for parallel frontend parsing and P1/P2/P3 semantic analysis (Linux `fork`).
+- `--format text|json|sarif`: Controls terminal output format for taint findings.
+- `--fail-on-finding`: Exits with code `2` when taint findings are reported (useful in CI).
+- `--rules <dir>` (alias `--additional-settings`): Layers custom `source.yaml` / `sink.yaml` / `propagation.yaml` / `entry.yaml` on top of built-in rules in `default_settings/` (see [default_settings/README.md](default_settings/README.md)).
 
 **3. Bounding context-sensitive analysis with a context budget:**
 

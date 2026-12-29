@@ -49,7 +49,7 @@ class StmtStatesBase:
         "assert_stmt": "regular_stmt_state",
         "pass_stmt": "regular_stmt_state",
         "with_stmt": "regular_stmt_state",
-        "await_stmt": "regular_stmt_state",
+        "await_stmt": "await_stmt_state",
         "catch_clause": "regular_stmt_state",
         "unsafe_block": "regular_stmt_state",
 
@@ -297,7 +297,7 @@ class StmtStatesBase:
                 else:
                     fused.update(
                         self.fuse_states_to_one_state(
-                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey)
+                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey, frozenset(grp))
                         )
                     )
 
@@ -340,7 +340,7 @@ class StmtStatesBase:
                     fused = {widened_idx}
             else:
                 fused = self.fuse_states_to_one_state(
-                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top",)
+                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top", frozenset(fused))
                 )
 
         if len(passthrough) > limit:
@@ -426,28 +426,6 @@ class StmtStatesBase:
                 self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.STATE_INCLUSION, name=stmt.operation)
             )
 
-    def make_symbol_or_state_sfg_node(self, node_index):
-        node = self.frame.symbol_state_space[node_index]
-        if isinstance(node, Symbol):
-            return SFGNode(
-                node_type=SFG_NODE_KIND.SYMBOL,
-                def_stmt_id=node.stmt_id,
-                index=node_index,
-                node_id=node.symbol_id,
-                context=self.context,
-                name=node.name,
-            )
-        elif isinstance(node, State):
-            return SFGNode(
-                node_type=SFG_NODE_KIND.STATE,
-                def_stmt_id=node.stmt_id,
-                index=node_index,
-                node_id=node.state_id,
-                context=self.context,
-                access_path=node.access_path,
-            )
-        return None
-
     def make_symbol_sfg_node(self, node_index):
         node = self.frame.symbol_state_space[node_index]
         if isinstance(node, Symbol):
@@ -508,9 +486,19 @@ class StmtStatesBase:
     def make_stmt_sfg_edge(self, stmt_id, edge_type=SFG_EDGE_KIND.SYMBOL_FLOW, round=-1, name=""):
         return SFGEdge(edge_type=edge_type, stmt_id=stmt_id, round=round, name=name)
 
+    _NON_DECL_PRIMITIVE_DATA_TYPES = frozenset({
+        LIAN_INTERNAL.INT, LIAN_INTERNAL.FLOAT, LIAN_INTERNAL.STRING,
+        LIAN_INTERNAL.BOOL, LIAN_INTERNAL.NULL, LIAN_INTERNAL.UNDEFINED,
+        LIAN_INTERNAL.ARRAY, LIAN_INTERNAL.RECORD, LIAN_INTERNAL.SET,
+        LIAN_INTERNAL.TUPLE, LIAN_INTERNAL.POINTER,
+        "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+    })
+
     def is_state_a_class_decl(self, state):
         if state.data_type == LIAN_INTERNAL.CLASS_DECL:
             return True
+        if state.data_type in self._NON_DECL_PRIMITIVE_DATA_TYPES:
+            return False
         if self.loader.is_class_decl(state.value):
             return True
         return False
@@ -522,6 +510,8 @@ class StmtStatesBase:
     def is_state_a_method_decl(self, state):
         if state.data_type == LIAN_INTERNAL.METHOD_DECL:
             return True
+        if state.data_type in self._NON_DECL_PRIMITIVE_DATA_TYPES:
+            return False
         if self.loader is not None and self.loader.is_method_decl(state.value):
             return True
         return False
@@ -683,21 +673,6 @@ class StmtStatesBase:
         status.defined_states.add(index)
         return index
 
-    def create_copy_of_symbol_and_add_space(self, status: StmtStatus, stmt_id, symbol: Symbol):
-        new_symbol = symbol.copy(stmt_id)
-        new_symbol_index = self.frame.symbol_state_space.add(new_symbol)
-
-        util.add_to_dict_with_default_set(
-            self.frame.defined_symbols,
-            new_symbol.symbol_id,
-            SymbolDefNode(
-                index=new_symbol_index, symbol_id=new_symbol.symbol_id, stmt_id=stmt_id
-            )
-        )
-        status.implicitly_defined_symbols.append(new_symbol_index)
-
-        return new_symbol_index
-
     def create_unsolved_state_and_update_symbol(
         self, status, stmt_id, receiver_symbol, data_type="", state_type=STATE_TYPE_KIND.UNSOLVED
     ):
@@ -838,13 +813,6 @@ class StmtStatesBase:
                         last_state_indexes.add(idx)
 
         return last_state_indexes
-
-    def read_defined_symbol_states(self, status: StmtStatus):
-        defined_symbol = self.frame.symbol_state_space[status.defined_symbol]
-        if not isinstance(defined_symbol, Symbol):
-            return set()
-
-        return defined_symbol.states
 
     def unset_key_state_flag(self, symbol_id, state_index, stmt_id=-1):
         key_state = self.frame.symbol_state_space[state_index]

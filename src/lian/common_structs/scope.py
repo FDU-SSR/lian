@@ -5,14 +5,6 @@ import dataclasses
 from lian.config.constants import LIAN_SYMBOL_KIND
 from lian.common_structs.graph import BasicElement, BasicSpace
 
-@dataclasses.dataclass
-class ImportStmtInfo:
-    stmt_id: int            = -1
-    imported_unit_id: int   = -1
-    imported_stmt_id: int   = -1
-    is_parsed: bool         = False
-    is_unit: bool           = False
-
 @dataclasses.dataclass(slots=True)
 class Scope(BasicElement):
     unit_id: int = -1
@@ -62,7 +54,7 @@ class ScopeSpace(BasicSpace):
             results.append(row.to_dict())
         return results
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class SourceSymbolScopeInfo:
     source_unit_id:int = -1
     source_symbol_id:int = -1 # Also functions as source_decl_stmt_id
@@ -91,6 +83,8 @@ class UnitSymbolDeclSummary:
                 f"scope_id_to_available_scope_ids:{str(self.scope_id_to_available_scope_ids)})"
 
 class SymbolNodeInImportGraph:
+    __slots__ = ("scope_id", "symbol_type", "symbol_id", "symbol_name", "unit_id")
+
     def __init__(self, scope_id, symbol_type, symbol_id, symbol_name, unit_id=-1):
         self.scope_id:int = scope_id
         self.symbol_type:int = symbol_type
@@ -147,7 +141,7 @@ class SymbolNodeInImportGraph:
     def __repr__(self):
         return f"SymbolNode(scope_id={self.scope_id}, symbol_type={self.symbol_type}, symbol_id={self.symbol_id}, symbol_name={self.symbol_name}, unit_id={self.unit_id})"
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class MethodInClass:
     unit_id: int = -1
     class_id: int = -1
@@ -168,7 +162,7 @@ class MethodInClass:
     def __hash__(self) -> int:
         return hash((self.class_id, self.name, self.unit_id))
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class TypeNode:
     name: str = ""
     class_stmt_id: int = -1
@@ -190,7 +184,7 @@ class TypeNode:
     def __repr__(self) -> str:
         return f"TypeNode(class_stmt_id={self.class_stmt_id}, unit_id={self.unit_id}, parent_name={self.parent_name}, parent_id={self.parent_id}, parent_index={self.parent_index}, name={self.name})"
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class TypeGraphEdge:
     parent_name: str = ""
     name: str = ""
@@ -210,50 +204,3 @@ class TypeGraphEdge:
             "name": self.name,
             "parent_pos": self.parent_pos
         }
-
-@dataclasses.dataclass
-class CountStmtDefStateNode:
-    """Inspect the number of new states created by different statement types (for debugging purposes)"""
-    stmt_id : int
-    stmt_operation : str = ""
-    in_states : set[int] = dataclasses.field(default_factory=set)
-    new_out_states_len : int = 0
-
-
-    def add_new_states_count(self, len):
-        self.new_out_states_len += len
-
-
-    def print_as_beautiful_dict(self):
-        ordered_fields = [
-            'new_out_states_len',
-            'stmt_id',
-            'stmt_operation',
-            'in_states'
-        ]
-        node_dict = dataclasses.asdict(self)
-        print(f"{'='*20} Node {node_dict['stmt_id']} {'='*20}")
-        for field in ordered_fields:
-            value = node_dict[field]
-
-            if field == 'in_states':
-                print(f"{field:18} :")
-                if isinstance(value, dict):
-                    for key, val in value.items():
-                        print(f"{'':20}{key:6} : {val}")
-                else:
-                    print(f"{'':20}{value}")
-            else:
-                print(f"{field:18} : {value}")
-
-        print(f"{'='*50}")
-
-    def print_as_dict(self):
-        ordered_fields = [
-            'new_out_states_len',
-            'stmt_id',
-            'stmt_operation',
-            'in_states'
-        ]
-        node_dict = dataclasses.asdict(self)
-        ordered_dict = {field: node_dict[field] for field in ordered_fields}

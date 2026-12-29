@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 
 import os
-import sys
 import re
 import shutil
-import tempfile
 import subprocess
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
@@ -37,7 +35,7 @@ class WorkspaceBuilder:
             config.STATE_FLOW_GRAPH_P2_DIR, config.STATE_FLOW_GRAPH_P3_DIR,
             config.TAINT_OUTPUT_DIR,
         ]
-        self.header_keywords = [
+        self.header_keywords = sorted({
             "stdio.h", "stdlib.h", "string.h", "math.h", "ctype.h", "time.h",
             "assert.h", "errno.h", "limits.h", "locale.h", "setjmp.h", "signal.h",
             "stdarg.h", "stddef.h", "stdint.h", "stdio_ext.h", "float.h", "iso646.h",
@@ -49,15 +47,18 @@ class WorkspaceBuilder:
             "cfenv", "cstdalign", "cstdint", "cinttypes", "clocale", "ccomplex",
             "cuchar", "stdexcept", "string", "vector", "deque", "list", "set", "map",
             "unordered_map", "unordered_set", "stack", "queue", "algorithm", "iterator",
-            "numeric", "utility", "memory", "functional", "bitset", "locale", "stdexcept",
-            "cassert", "mutex", "thread", "future", "condition_variable", "chrono",
+            "numeric", "utility", "memory", "functional", "bitset", "locale",
+            "mutex", "thread", "future", "condition_variable", "chrono",
             "random", "ratio", "complex", "tuple", "array", "new", "type_traits",
             "typeinfo", "initializer_list", "scoped_allocator", "system_error", "iosfwd",
-            "ios", "istream", "ostream", "limits", "exception", "functional", "locale",
-            "codecvt", "cstddef", "cstdint", "compare", "coroutine", "iterator",
+            "ios", "istream", "ostream", "exception",
+            "codecvt", "cstddef", "compare", "coroutine",
             "memory_resource", "version", "concepts", "ranges", "span", "stop_token",
-            "syncstream", "any", "optional", "variant"
-        ]
+            "syncstream", "any", "optional", "variant",
+        })
+        self._header_keywords_re = re.compile(
+            r"\b(?:" + "|".join(re.escape(k) for k in self.header_keywords) + r")\b"
+        )
 
     def cleanup_directory(self, path):
         if not os.path.exists(path):
@@ -73,12 +74,16 @@ class WorkspaceBuilder:
                 util.error_and_quit(f"Failed to delete {file_path}. Reason: {e}")
 
     def prepare_directory(self, path):
-        if not self.options.quiet:
+        verbose = (
+            not self.options.quiet
+            and getattr(self.options, "output_format", "text") == "text"
+        )
+        if verbose:
             print(f"The workspace directory : {path}")
 
         if not os.path.exists(path):
             os.makedirs(path)
-            if not self.options.quiet:
+            if verbose:
                 print(f"Directory created at: {path}")
             return
 
@@ -92,20 +97,11 @@ class WorkspaceBuilder:
             if not self.options.incremental:
                 util.error_and_quit(f"The target directory already exists. Use --force/-f to overwrite.")
         else:
-            if not self.options.quiet:
+            if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                 util.warn(f"With the force mode flag, the workspace is being rewritten")
 
             self.prepare_directory(path)
-
-            for filename in os.listdir(path):
-                file_path = os.path.join(path, filename)
-                try:
-                    if os.path.isfile(file_path) or os.path.islink(file_path):
-                        os.unlink(file_path)
-                    elif os.path.isdir(file_path):
-                        shutil.rmtree(file_path)
-                except Exception as e:
-                    util.error_and_quit(f"Failed to delete {file_path}. Reason: {e}")
+            self.cleanup_directory(path)
 
     def obtain_file_extension(self, file_path):
         return os.path.splitext(file_path)[1].lower()
@@ -131,9 +127,7 @@ class WorkspaceBuilder:
                     if re.match(r'^\s*#include\s*<', line):
                         continue
                     # skip the keywords only on #include lines
-                    if line.lstrip().startswith('#include') and any(
-                        re.search(fr'\b{re.escape(keyword)}\b', line) for keyword in self.header_keywords
-                    ):
+                    if line.lstrip().startswith('#include') and self._header_keywords_re.search(line):
                         continue
 
                     new_file.write(line)
@@ -281,6 +275,10 @@ class WorkspaceBuilder:
                 continue
             subdir_bak_path = os.path.join(bak_subdir, subdir)
             shutil.copytree(subdir_path, subdir_bak_path)
+        metadata_db_path = os.path.join(workspace_path, config.METADATA_DB_PATH)
+        metadata_db_bak_path = os.path.join(bak_subdir, config.METADATA_DB_PATH)
+        if os.path.exists(metadata_db_path):
+            shutil.copy2(metadata_db_path, metadata_db_bak_path)
         module_symbol_path = os.path.join(workspace_path, config.MODULE_SYMBOLS_PATH)
         module_symbol_bak_path = os.path.join(bak_subdir, config.MODULE_SYMBOLS_PATH)
         if os.path.exists(module_symbol_path):
@@ -294,6 +292,20 @@ class WorkspaceBuilder:
         if self.options.incremental:
             util.debug("Running under incremental mode, backing up previous workspace")
             self.backup_workspace()
+            for subdir in self.required_subdirs:
+                subdir_path = os.path.join(workspace_path, subdir)
+                if os.path.exists(subdir_path):
+                    shutil.rmtree(subdir_path)
+            for fname in (
+                config.METADATA_DB_PATH,
+                config.METADATA_DB_PATH + "-wal",
+                config.METADATA_DB_PATH + "-shm",
+                config.METADATA_DB_PATH + "-journal",
+                config.MODULE_SYMBOLS_PATH,
+            ):
+                fpath = os.path.join(workspace_path, fname)
+                if os.path.isfile(fpath):
+                    os.unlink(fpath)
         # util.error_and_quit("Q")
         #build the sub-directories
         for subdir in self.required_subdirs:
@@ -302,12 +314,13 @@ class WorkspaceBuilder:
 
         place_src_files = not _use_direct_source_mode(self.options)
         src_dir_path = os.path.join(workspace_path, config.SOURCE_CODE_DIR)
+        workspace_real = os.path.realpath(workspace_path)
         for path in self.options.in_path:
             real_path = os.path.realpath(path)
-            if config.DEFAULT_WORKSPACE in real_path:
+            if real_path == workspace_real or real_path.startswith(workspace_real + os.sep):
                 continue
             if os.path.isdir(path):
-                path_name = os.path.basename(path)
+                path_name = os.path.basename(os.path.normpath(path))
                 self.copytree_with_extension(path, os.path.join(src_dir_path, path_name), place_files=place_src_files)
             else:
                 self.copytree_with_extension(path, src_dir_path, place_files=place_src_files)
@@ -326,10 +339,27 @@ class ModuleSymbolsBuilder:
         self.module_symbol_results = []
         self.options = options
         self.loader = loader
-        self.file_counter = 0
         self.dst_file_to_src_file = {} if dst_file_to_src_file is None else dst_file_to_src_file
 
         self.target_src_path = os.path.join(self.options.workspace, config.SOURCE_CODE_DIR)
+
+    @staticmethod
+    def _make_unit_record(unit_id, unit_name, unit_ext, parent_module_id, unit_path,
+                          original_path, is_extern, exported_name, unit_hash):
+        return {
+            "module_id": unit_id,
+            "unit_id": unit_id,
+            "symbol_name": unit_name,
+            "unit_ext": unit_ext,
+            "lang": EXTENSIONS_LANG.get(unit_ext, "unknown"),
+            "parent_module_id": parent_module_id,
+            "symbol_type": SymbolKind.UNIT_SYMBOL,
+            "unit_path": unit_path,
+            "original_path": original_path,
+            "is_extern": is_extern,
+            "exported_name": exported_name,
+            "hash": unit_hash,
+        }
 
     def generate_module_id(self):
         result = self.global_module_id
@@ -347,7 +377,6 @@ class ModuleSymbolsBuilder:
         if util.is_empty(module_path):
             return
 
-        incremental = bool(getattr(self.options, "incremental", False))
         # Only scan current directory, _not_ recursively
         for entry in os.scandir(module_path):
             # scan all folders and build the module-level symbols
@@ -365,7 +394,6 @@ class ModuleSymbolsBuilder:
 
             # scan each .gl file, and extract the unit-level symbols
             elif entry.is_file():
-                self.file_counter += 1
                 unit_id = self.generate_module_id()
                 unit_name, unit_ext = os.path.splitext(entry.name)
                 unit_ext = unit_ext.lower()
@@ -374,27 +402,17 @@ class ModuleSymbolsBuilder:
                 exported_name = os.path.splitext(exported_name)[0]
                 exported_name = exported_name.replace(os.path.sep, ".")
 
-                unit_hash = self.file_hash(entry.path) if incremental else ""
+                unit_hash = self.file_hash(entry.path)
                 norm_entry_path = os.path.abspath(entry.path)
                 original_path = (
                     self.dst_file_to_src_file.get(norm_entry_path)
                     or self.dst_file_to_src_file.get(entry.path, "")
                 )
 
-                self.module_symbol_results.append({
-                    "module_id": unit_id,
-                    "unit_id": unit_id,
-                    "symbol_name": unit_name,
-                    "unit_ext": unit_ext,
-                    "lang": EXTENSIONS_LANG.get(unit_ext, "unknown"),
-                    "parent_module_id": parent_module_id,
-                    "symbol_type": SymbolKind.UNIT_SYMBOL,
-                    "unit_path": entry.path,
-                    "original_path": original_path,
-                    "is_extern": is_extern,
-                    "exported_name": exported_name,
-                    "hash": unit_hash
-                })
+                self.module_symbol_results.append(self._make_unit_record(
+                    unit_id, unit_name, unit_ext, parent_module_id,
+                    entry.path, original_path, is_extern, exported_name, unit_hash,
+                ))
 
     def scan_modules_by_scanning_module_symbol_table(self):
         self.file_path_to_id = {}
@@ -429,29 +447,19 @@ class ModuleSymbolsBuilder:
                     })
                 else:
                     # this is unit file
-                    self.file_counter += 1
                     unit_id = module_id
                     unit_name, unit_ext = os.path.splitext(path_list[counter])
                     unit_ext = unit_ext.lower()
 
-                    exported_name = path_list[:-1]
-                    exported_name.append(unit_name)
-                    exported_name = ".".join(exported_name)
+                    exported_name = ".".join([*path_list[:-1], unit_name])
 
-                    self.module_symbol_results.append({
-                        "module_id": unit_id,
-                        "unit_id": unit_id,
-                        "symbol_name": unit_name,
-                        "unit_ext": unit_ext,
-                        "lang": EXTENSIONS_LANG.get(unit_ext, "unknown"),
-                        "parent_module_id": parent_module_id,
-                        "symbol_type": SymbolKind.UNIT_SYMBOL,
-                        "unit_path": dst_file,
-                        "original_path": self.dst_file_to_src_file.get(dst_file, ""),
-                        "is_extern": False,
-                        "exported_name": exported_name,
-                        "hash": "",
-                    })
+                    src_path = self.dst_file_to_src_file.get(dst_file, "")
+                    unit_hash = self.file_hash(src_path) if src_path and os.path.isfile(src_path) else ""
+                    self.module_symbol_results.append(self._make_unit_record(
+                        unit_id, unit_name, unit_ext, parent_module_id,
+                        dst_file, src_path,
+                        False, exported_name, unit_hash,
+                    ))
 
                 counter += 1
 
@@ -475,6 +483,7 @@ class ModuleSymbolsBuilder:
         self.loader.save_module_symbols(self.module_symbol_results)
 
 def run(options, loader):
+    loader.close()
     dst_file_to_src_file = WorkspaceBuilder(options).run()
     ModuleSymbolsBuilder(options, loader, dst_file_to_src_file).run()
     loader.export()

@@ -38,7 +38,7 @@
 
 ### 系统要求
 
-* Linux 环境
+* Linux、macOS 或 Windows（11 门主流语言默认通过官方 PyPI `tree-sitter-*` 包自动跨平台加载；`abc`、`smali`、`llvm` 及离线回退继续使用随仓库自带的 `linux_x86_64` `.so`；多核 `-c` 并行基于 Linux `fork`）
 * Python 3.10+
 
 ### 安装
@@ -50,44 +50,68 @@ $ git clone https://github.com/yang-guangliang/lian.git
 $ cd lian
 ```
 
-安装依赖:
+安装依赖（仅命令行核心）:
 
 ```shell
-$ pip install -r requirements.txt
+$ pip install -e .
+```
+
+可选扩展:
+
+```shell
+$ pip install -e ".[ui]"    # Streamlit 可视化界面
+$ pip install -e ".[mcp]"   # MCP Agent 支持
+```
+
+也可以通过 Docker 一键运行:
+
+```shell
+$ docker build -t lian .
+$ docker run --rm -v "$PWD":/work lian run /work
 ```
 
 ### 运行
 
-Lian 支持可视化界面与命令行两种模式：
+Lian 支持命令行与可视化界面两种模式：
 
-**1. 启动可视化工具：**
+**1. 命令行直接分析：**
+
+```shell
+$ lian run <path_to_code>
+```
+
+省略 `-l` 时会按源码后缀自动识别语言（跳过 `.git`、`node_modules`、`.venv` 等目录，且不从 `.txt` 误识别 `abc`；分析 ABC 字节码时显式传入 `-l abc`）。
+
+常用参数：
+
+```shell
+$ lian run --sarif --fail-on-finding <path_to_code>   # 输出 SARIF 2.1.0，扫出漏洞返回退出码 2
+$ lian run --format json <path_to_code>               # 终端输出纯净 JSON 结果
+$ lian run -l rust --enable-p2 -c 4 -f <path_to_code> # 指定语言、开启 P2 与多核并行
+$ lian taint --default-settings <rules_dir> -w <ws>   # 基于已有工作区单独重跑污点分析
+```
+
+`./scripts/lian.sh` 会自动转发所有子命令（`run`、`semantic`、`taint`、`lang`），省略子命令时默认按 `run` 处理。
+
+**2. 启动可视化工具：**
 
 ```shell
 $ ./scripts/lian-ui.sh
 ```
 <kbd>![](docs/cn/img/lian-ui.png)</kbd>
 
-**2. 命令行直接分析：**
-
-```shell
-$ ./scripts/lian.sh -l <language> <path_to_code>
-```
-
 分析 ABC 字节码文件时，使用：
 
 ```shell
-$ ./scripts/lian.sh -l abc <字节码文件路径.txt>
+$ lian run -l abc <字节码文件路径.txt>
 ```
 
-开启二阶段过程间摘要分析与 Linux 多核并行分析时，使用：
-
-```shell
-$ ./scripts/lian.sh -l rust --enable-p2 -c 4 -f <path_to_code>
-```
-
-- `-l <语言>`：目标语言标识，支持英文逗号分隔（可选 `python`、`java`、`javascript`、`typescript`、`go`、`rust`、`c`、`cpp`、`csharp`、`php`、`ruby`、`abc`、`llvm`、`smali`）。
+- `-l <语言>`：目标语言标识，支持英文逗号分隔（可选 `python`、`java`、`javascript`、`typescript`、`go`、`rust`、`c`、`cpp`、`csharp`、`php`、`ruby`、`abc`、`llvm`、`smali`；省略时自动识别）。
 - `--enable-p2`：开启 P2 过程间初步摘要分析。
 - `-c <核数>`：配置并行 CPU 核数，加速前端解析及 P1/P2/P3 语义分析阶段（Linux `fork`）。
+- `--format text|json|sarif`：控制污点分析的终端输出格式。
+- `--fail-on-finding`：发现污点结果时返回退出码 `2`（便于接入 CI）。
+- `--rules <目录>`（同 `--additional-settings`）：在内置规则 `default_settings/` 之上叠加自定义 `source.yaml` / `sink.yaml` / `propagation.yaml` / `entry.yaml`（示例见 [default_settings/README.md](default_settings/README.md)）。
 
 **3. 使用上下文预算限制上下文敏感分析：**
 

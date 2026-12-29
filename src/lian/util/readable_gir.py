@@ -327,9 +327,16 @@ class ReadableGir:
         return call_str
 
 
+    def clear_cache(self):
+        self._gir_str_cache.clean()
+
+
 # ---------------------------
 # Module-level API (compat for existing callers)
 # ---------------------------
 _DEFAULT_READABLE_GIR = ReadableGir()
 def get_gir_str(stmt: object) -> str:
     return _DEFAULT_READABLE_GIR.get_gir_str(stmt)
+
+def clear_gir_str_cache():
+    _DEFAULT_READABLE_GIR.clear_cache()

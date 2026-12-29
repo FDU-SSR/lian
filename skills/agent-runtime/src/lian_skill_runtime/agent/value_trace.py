@@ -8,23 +8,59 @@ import hashlib
 import json
 import math
 import os
+import time
 from pathlib import Path
 
 from lian_skill_runtime.agent.languages import scan_files
+
+_STAT_HASH_CACHE: dict[str, tuple[int, int, str]] = {}
+_STAT_HASH_CACHE_MAX = 50000
+_RACY_WINDOW_NS = 1_000_000_000
+
+
+def collect_file_stats(path, extensions, *, include=None, respect_gitignore=True):
+    """Return {rel_path: [mtime_ns, size]} when all files are older than the racy window, else None."""
+    root = Path(path).resolve(strict=True)
+    files = scan_files(root, extensions, include=include, respect_gitignore=respect_gitignore)
+    now_ns = time.time_ns()
+    stats = {}
+    for file in sorted(files):
+        st = file.stat()
+        if now_ns - st.st_mtime_ns <= _RACY_WINDOW_NS:
+            return None
+        name = file.name if file == root else file.relative_to(root).as_posix()
+        stats[name] = [st.st_mtime_ns, st.st_size]
+    return stats
 
 
 def project_snapshot(path, extensions, *, include=None, respect_gitignore=True):
     """Fingerprint the files Lian scans, including new or removed source files."""
     root = Path(path).resolve(strict=True)
     files = scan_files(root, extensions, include=include, respect_gitignore=respect_gitignore)
+    now_ns = time.time_ns()
     snapshot = hashlib.sha256()
     for file in sorted(files):
-        contents = hashlib.sha256()
-        with file.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(128 * 1024), b""):
-                contents.update(chunk)
+        st = file.stat()
+        cache_key = str(file)
+        cached = _STAT_HASH_CACHE.get(cache_key)
+        if (
+            cached is not None
+            and cached[0] == st.st_mtime_ns
+            and cached[1] == st.st_size
+            and now_ns - st.st_mtime_ns > _RACY_WINDOW_NS
+        ):
+            file_digest = cached[2]
+        else:
+            contents = hashlib.sha256()
+            with file.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(128 * 1024), b""):
+                    contents.update(chunk)
+            file_digest = contents.hexdigest()
+            if len(_STAT_HASH_CACHE) >= _STAT_HASH_CACHE_MAX:
+                _STAT_HASH_CACHE.clear()
+            _STAT_HASH_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, file_digest)
         name = file.name if file == root else file.relative_to(root).as_posix()
-        snapshot.update(json.dumps([name, contents.hexdigest()]).encode("utf-8"))
+        snapshot.update(json.dumps([name, file_digest]).encode("utf-8"))
     return snapshot.hexdigest()
 
 
@@ -84,33 +120,68 @@ def _match_use_nodes(symbols, use_edges, use, location):
     return use_nodes, use_stmt_ids
 
 
+def _forward_bfs(source_nodes, outgoing, up_edges, down_edges):
+    """Two-state BFS that prevents traversing down into sibling fields after walking up to a container."""
+    parents = {}
+    queue = deque()
+    for node in sorted(source_nodes, key=node_order):
+        state = (node, True)
+        if state not in parents:
+            parents[state] = (None, ())
+            queue.append(state)
+    while queue:
+        current, is_full = queue.popleft()
+        for neighbor, stmts in sorted(outgoing[current].items(), key=lambda kv: node_order(kv[0])):
+            nxt_state = (neighbor, is_full)
+            if nxt_state not in parents:
+                parents[nxt_state] = ((current, is_full), stmts)
+                queue.append(nxt_state)
+        if is_full:
+            for neighbor, stmts in sorted(down_edges[current].items(), key=lambda kv: node_order(kv[0])):
+                nxt_state = (neighbor, True)
+                if nxt_state not in parents:
+                    parents[nxt_state] = ((current, is_full), stmts)
+                    queue.append(nxt_state)
+        for neighbor, stmts in sorted(up_edges[current].items(), key=lambda kv: node_order(kv[0])):
+            nxt_state = (neighbor, False)
+            if nxt_state not in parents:
+                parents[nxt_state] = ((current, is_full), stmts)
+                queue.append(nxt_state)
+    return parents
+
+
+def _pick_reached_state(node, parents):
+    if (node, True) in parents:
+        return (node, True)
+    if (node, False) in parents:
+        return (node, False)
+    return None
+
+
+def _reconstruct_forward_stmts(state, parents, trailing_ids=()):
+    steps = []
+    cur = state
+    while parents[cur][0] is not None:
+        prev, edge_stmts = parents[cur]
+        steps.extend(reversed(edge_stmts))
+        cur = prev
+    return [cur[0].def_stmt_id, *reversed(steps), *trailing_ids]
+
+
 def trace_entry(graph, source, use, location, call_sites):
-    symbols, outgoing, use_edges = _build_symbol_maps(graph, location, call_sites)
+    symbols, outgoing, up_edges, down_edges, use_edges = _build_symbol_maps(graph, location, call_sites)
     source_nodes = [
         node for node in symbols
         if node.name == source["symbol"] and matches(location(node.def_stmt_id), source)
     ]
     use_nodes, _ = _match_use_nodes(symbols, use_edges, use, location)
-
-    parents = {node: None for node in source_nodes}
-    queue = deque(sorted(source_nodes, key=node_order))
-    while queue:
-        current = queue.popleft()
-        for neighbor in sorted(outgoing[current], key=node_order):
-            if neighbor not in parents:
-                parents[neighbor] = current
-                queue.append(neighbor)
+    parents = _forward_bfs(source_nodes, outgoing, up_edges, down_edges)
 
     paths = []
-    for target in sorted(use_nodes & parents.keys(), key=node_order):
-        steps = []
-        node = target
-        while parents[node] is not None:
-            parent = parents[node]
-            steps.extend(reversed(outgoing[parent][node]))
-            node = parent
-        steps = [node.def_stmt_id, *reversed(steps)]
-        paths.append(steps)
+    for target in sorted(use_nodes, key=node_order):
+        reached = _pick_reached_state(target, parents)
+        if reached is not None:
+            paths.append(_reconstruct_forward_stmts(reached, parents))
     return bool(source_nodes), use_nodes, paths
 
 
@@ -157,7 +228,12 @@ def trace_graphs(loader, root, source, use):
     }
 
 
-EXPR_PROPAGATION_OPS = {"assign_stmt", "type_cast_stmt", "array_read", "field_read", "slice_read"}
+CONTAINER_WRITE_OPS = {
+    "field_write", "array_write", "record_write",
+    "array_append", "array_extend", "array_insert", "record_extend",
+}
+CONTAINER_READ_OPS = {"field_read", "array_read", "slice_read"}
+EXPR_PROPAGATION_OPS = {"assign_stmt", "type_cast_stmt", "await_stmt"} | CONTAINER_WRITE_OPS | CONTAINER_READ_OPS
 
 
 def _build_symbol_maps(graph, location, call_sites):
@@ -166,11 +242,17 @@ def _build_symbol_maps(graph, location, call_sites):
     symbols = []
     symbols_by_site = defaultdict(list)
     states = defaultdict(set)
+    state_to_symbols = defaultdict(list)
+    state_children = defaultdict(set)
+    state_parents = defaultdict(set)
     returned = defaultdict(set)
     outgoing = defaultdict(dict)
+    up_edges = defaultdict(dict)
+    down_edges = defaultdict(dict)
     use_edges = []
     stmt_defined = defaultdict(list)
     stmt_used = defaultdict(list)
+    ext_call_used = defaultdict(list)
     for node in graph.nodes():
         if node.node_type == node_kind.SYMBOL:
             symbols.append(node)
@@ -181,6 +263,11 @@ def _build_symbol_maps(graph, location, call_sites):
         if (start.node_type == node_kind.STMT and end.node_type == node_kind.SYMBOL
                 and edge.edge_type == edge_kind.SYMBOL_IS_DEFINED):
             stmt_defined[(start.def_stmt_id, start.context_id)].append(end)
+            continue
+        if (start.node_type == node_kind.STATE and end.node_type == node_kind.STATE
+                and edge.edge_type in (edge_kind.STATE_INCLUSION, edge_kind.INDIRECT_STATE_INCLUSION)):
+            state_children[start.node_id].add(end.node_id)
+            state_parents[end.node_id].add(start.node_id)
             continue
         if start.node_type != node_kind.SYMBOL:
             continue
@@ -194,15 +281,37 @@ def _build_symbol_maps(graph, location, call_sites):
             outgoing[start][end] = statements
         elif end.node_type == node_kind.STATE and edge.edge_type == edge_kind.SYMBOL_STATE:
             states[start].add(end.node_id)
+            state_to_symbols[end.node_id].append(start)
         elif end.node_type == node_kind.STMT and edge.edge_type == edge_kind.SYMBOL_IS_USED:
             use_edges.append((start, end.def_stmt_id))
             use_location = location(end.def_stmt_id)
             if use_location:
-                if use_location["operation"] == "return_stmt":
+                op = use_location["operation"]
+                if op == "return_stmt":
                     returned[end.context_id].add((start, end.def_stmt_id))
-                elif use_location["operation"] in EXPR_PROPAGATION_OPS:
-                    stmt_used[(end.def_stmt_id, end.context_id)].append(start)
-    for (stmt_id, ctx_id), used_syms in stmt_used.items():
+                elif op in EXPR_PROPAGATION_OPS:
+                    stmt_used[(end.def_stmt_id, end.context_id)].append((start, op, getattr(edge, "pos", -1)))
+                elif op == "call_stmt" and end.def_stmt_id not in call_sites:
+                    if getattr(edge, "pos", -1) != 0:
+                        ext_call_used[(end.def_stmt_id, end.context_id)].append(start)
+                elif op == "object_call_stmt" and end.def_stmt_id not in call_sites:
+                    ext_call_used[(end.def_stmt_id, end.context_id)].append(start)
+    for (stmt_id, ctx_id), used_items in stmt_used.items():
+        for src_sym, op, pos in used_items:
+            for dst_sym in stmt_defined.get((stmt_id, ctx_id), ()):
+                if src_sym == dst_sym:
+                    continue
+                edge_stmts = (stmt_id, dst_sym.def_stmt_id)
+                if op in CONTAINER_WRITE_OPS:
+                    if pos == 0:
+                        outgoing[src_sym].setdefault(dst_sym, edge_stmts)
+                    else:
+                        up_edges[src_sym].setdefault(dst_sym, edge_stmts)
+                elif op in CONTAINER_READ_OPS:
+                    down_edges[src_sym].setdefault(dst_sym, edge_stmts)
+                else:
+                    outgoing[src_sym].setdefault(dst_sym, edge_stmts)
+    for (stmt_id, ctx_id), used_syms in ext_call_used.items():
         for src_sym in used_syms:
             for dst_sym in stmt_defined.get((stmt_id, ctx_id), ()):
                 if src_sym != dst_sym and dst_sym not in outgoing[src_sym]:
@@ -212,7 +321,69 @@ def _build_symbol_maps(graph, location, call_sites):
             for result in symbols_by_site[call_id]:
                 if result.context_id != call_id and states[returned_symbol] & states[result]:
                     outgoing[returned_symbol][result] = (return_id, call_id)
-    return symbols, outgoing, use_edges
+
+    def _walk_hops(start_id, adj, max_hops=2):
+        found = set()
+        frontier = {start_id}
+        seen = {start_id}
+        for _ in range(max_hops):
+            nxt = set()
+            for cur in frontier:
+                for nb in adj.get(cur, ()):
+                    if nb not in seen:
+                        seen.add(nb)
+                        found.add(nb)
+                        nxt.add(nb)
+            if not nxt:
+                break
+            frontier = nxt
+        return found
+
+    by_sym_id = defaultdict(list)
+    for sym in symbols:
+        if sym.node_id > 0:
+            by_sym_id[(sym.node_id, sym.context_id, sym.name)].append(sym)
+    for family in by_sym_id.values():
+        if len(family) < 2:
+            continue
+        family.sort(key=lambda s: s.def_stmt_id)
+        for i, sym in enumerate(family):
+            sym_loc = location(sym.def_stmt_id)
+            if not sym_loc:
+                continue
+            for other in family[i + 1:]:
+                if other.def_stmt_id <= sym.def_stmt_id:
+                    continue
+                other_loc = location(other.def_stmt_id)
+                if (
+                    other_loc
+                    and other_loc["operation"] == "variable_decl"
+                    and other_loc["file"] == sym_loc["file"]
+                    and other_loc["line"] == sym_loc["line"]
+                    and other not in outgoing[sym]
+                ):
+                    outgoing[sym][other] = (sym.def_stmt_id, other.def_stmt_id)
+
+    for sym in symbols:
+        sym_states = states.get(sym)
+        if not sym_states:
+            continue
+        for st_id in sym_states:
+            for other in state_to_symbols.get(st_id, ()):
+                if other != sym and (other.def_stmt_id > sym.def_stmt_id or other.context_id != sym.context_id):
+                    if other not in outgoing[sym]:
+                        outgoing[sym][other] = (sym.def_stmt_id, other.def_stmt_id)
+            for p_id in _walk_hops(st_id, state_parents):
+                for p_sym in state_to_symbols.get(p_id, ()):
+                    if p_sym != sym and (p_sym.def_stmt_id >= sym.def_stmt_id or p_sym.context_id != sym.context_id):
+                        if p_sym not in outgoing[sym] and p_sym not in up_edges[sym]:
+                            up_edges[sym][p_sym] = (sym.def_stmt_id, p_sym.def_stmt_id)
+            for c_id in _walk_hops(st_id, state_children):
+                for c_sym in state_to_symbols.get(c_id, ()):
+                    if c_sym != sym and (c_sym.def_stmt_id > sym.def_stmt_id or c_sym.context_id != sym.context_id):
+                        if c_sym not in outgoing[sym] and c_sym not in down_edges[sym]:
+                            down_edges[sym][c_sym] = (sym.def_stmt_id, c_sym.def_stmt_id)
+    return symbols, outgoing, up_edges, down_edges, use_edges
 
 
 def _edge_path_steps(chain, outgoing, trailing_ids, location):
@@ -232,23 +403,17 @@ def _edge_path_steps(chain, outgoing, trailing_ids, location):
 
 def forward_entry(graph, source, location, call_sites):
     """All read sites reachable from a source definition inside one entry graph."""
-    symbols, outgoing, use_edges = _build_symbol_maps(graph, location, call_sites)
+    symbols, outgoing, up_edges, down_edges, use_edges = _build_symbol_maps(graph, location, call_sites)
     source_nodes = [node for node in symbols
                     if node.name == source["symbol"] and matches(location(node.def_stmt_id), source)]
-    parents = {node: None for node in source_nodes}
-    queue = deque(sorted(source_nodes, key=node_order))
-    while queue:
-        current = queue.popleft()
-        for neighbor in sorted(outgoing[current], key=node_order):
-            if neighbor not in parents:
-                parents[neighbor] = current
-                queue.append(neighbor)
+    parents = _forward_bfs(source_nodes, outgoing, up_edges, down_edges)
     uses = []
     paths = []
     seen_uses = set()
     seen_paths = set()
     for start, stmt_id in use_edges:
-        if start not in parents:
+        reached = _pick_reached_state(start, parents)
+        if reached is None:
             continue
         if str(start.name).startswith("%"):
             continue
@@ -260,13 +425,12 @@ def forward_entry(graph, source, location, call_sites):
             seen_uses.add(key)
             uses.append({"file": position["file"], "line": position["line"],
                          "symbol": start.name, "operation": position["operation"]})
-        chain = []
-        node = start
-        while node is not None:
-            chain.append(node)
-            node = parents[node]
-        chain.reverse()
-        steps = _edge_path_steps(chain, outgoing, [stmt_id], location)
+        raw_ids = _reconstruct_forward_stmts(reached, parents, trailing_ids=(stmt_id,))
+        steps = []
+        for sid in raw_ids:
+            pos = location(sid)
+            if pos and (not steps or steps[-1] != pos):
+                steps.append(pos)
         path_key = tuple((s["file"], s["line"], s["operation"]) for s in steps)
         if path_key not in seen_paths:
             seen_paths.add(path_key)
@@ -276,27 +440,53 @@ def forward_entry(graph, source, location, call_sites):
 
 def backward_entry(graph, use, location, call_sites):
     """All definition sites that can reach a use inside one entry graph."""
-    symbols, outgoing, use_edges = _build_symbol_maps(graph, location, call_sites)
+    symbols, outgoing, up_edges, down_edges, use_edges = _build_symbol_maps(graph, location, call_sites)
     use_nodes, use_stmt_ids = _match_use_nodes(symbols, use_edges, use, location)
-    incoming = defaultdict(set)
+    rev_out = defaultdict(list)
+    rev_up = defaultdict(list)
+    rev_down = defaultdict(list)
     for start, targets in outgoing.items():
-        for end in targets:
-            incoming[end].add(start)
-    visited = set(use_nodes)
-    nxt = {}
-    queue = deque(sorted(use_nodes, key=node_order))
+        for end, stmts in targets.items():
+            rev_out[end].append((start, stmts))
+    for start, targets in up_edges.items():
+        for end, stmts in targets.items():
+            rev_up[end].append((start, stmts))
+    for start, targets in down_edges.items():
+        for end, stmts in targets.items():
+            rev_down[end].append((start, stmts))
+
+    visited = {}
+    queue = deque()
+    for node in sorted(use_nodes, key=node_order):
+        state = (node, False)
+        if state not in visited:
+            visited[state] = (None, ())
+            queue.append(state)
     while queue:
-        current = queue.popleft()
-        for predecessor in sorted(incoming[current], key=node_order):
-            if predecessor not in visited:
-                visited.add(predecessor)
-                nxt[predecessor] = current
-                queue.append(predecessor)
+        current, came_from_down = queue.popleft()
+        for prev, stmts in sorted(rev_out[current], key=lambda kv: node_order(kv[0])):
+            prev_state = (prev, came_from_down)
+            if prev_state not in visited:
+                visited[prev_state] = ((current, came_from_down), stmts)
+                queue.append(prev_state)
+        for prev, stmts in sorted(rev_down[current], key=lambda kv: node_order(kv[0])):
+            prev_state = (prev, True)
+            if prev_state not in visited:
+                visited[prev_state] = ((current, came_from_down), stmts)
+                queue.append(prev_state)
+        if not came_from_down:
+            for prev, stmts in sorted(rev_up[current], key=lambda kv: node_order(kv[0])):
+                prev_state = (prev, False)
+                if prev_state not in visited:
+                    visited[prev_state] = ((current, came_from_down), stmts)
+                    queue.append(prev_state)
+
+    visited_nodes = {state[0] for state in visited}
     sources = []
     seen_sources = set()
     paths = []
     seen_paths = set()
-    for node in sorted(visited, key=node_order):
+    for node in sorted(visited_nodes, key=node_order):
         if str(node.name).startswith("%"):
             continue
         position = location(node.def_stmt_id)
@@ -309,16 +499,21 @@ def backward_entry(graph, use, location, call_sites):
                             "symbol": node.name, "operation": position["operation"]})
         if node in use_nodes:
             continue
-        chain = [node]
-        current = node
+        cur = (node, False) if (node, False) in visited else (node, True)
+        raw_ids = [node.def_stmt_id]
         guard = 0
-        while current not in use_nodes and current in nxt and guard < 200:
+        while visited[cur][0] is not None and guard < 200:
             guard += 1
-            following = nxt[current]
-            chain.append(following)
-            current = following
-        trailing = use_stmt_ids.get(current, []) if current in use_nodes else []
-        steps = _edge_path_steps(chain, outgoing, trailing, location)
+            nxt_state, edge_stmts = visited[cur]
+            raw_ids.extend(edge_stmts)
+            cur = nxt_state
+        if cur[0] in use_nodes:
+            raw_ids.extend(use_stmt_ids.get(cur[0], ()))
+        steps = []
+        for sid in raw_ids:
+            pos = location(sid)
+            if pos and (not steps or steps[-1] != pos):
+                steps.append(pos)
         path_key = tuple((s["file"], s["line"], s["operation"]) for s in steps)
         if path_key not in seen_paths:
             seen_paths.add(path_key)

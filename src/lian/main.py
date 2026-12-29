@@ -30,7 +30,6 @@ from lian import (
     args_parser
 )
 
-from lian.config import constants, config
 from lian.events.event_manager import EventManager
 from lian.config import config, constants, lang_config
 from lian.util import util
@@ -54,6 +53,7 @@ class Lian:
         self.extern_system: ExternSystem = None
         self.resolver: Resolver = None
         self.problem_monitor = None
+        self.last_taint_flows = []
         self.lang_table = lang_config.LANG_TABLE
         self.command_handler = {
             "lang"           :     self.lang_cmd,
@@ -94,7 +94,13 @@ class Lian:
 
     def set_workspace_dir(self, default_workspace_dir = config.DEFAULT_WORKSPACE):
         self.set_workspace_dir_flag = True
-        if default_workspace_dir not in self.options.workspace:
+        if self.options.sub_command == "taint" and (
+            os.path.isfile(os.path.join(self.options.workspace, config.METADATA_DB_PATH))
+            or os.path.isdir(os.path.join(self.options.workspace, config.FRONTEND_DIR))
+        ):
+            self.options.default_workspace_dir = default_workspace_dir
+            return self
+        if os.path.basename(os.path.normpath(self.options.workspace)) != default_workspace_dir:
             self.options.workspace = os.path.join(self.options.workspace, default_workspace_dir)
         self.options.default_workspace_dir = default_workspace_dir
         return self
@@ -125,10 +131,27 @@ class Lian:
         self.extern_system = ExternSystem(self.options, self.loader, self.resolver)
         self.event_manager.register_extern_system(self.extern_system)
 
-        # prepare folders and unit info tables
-        preparation.run(self.options, self.loader)
-        if self.options.incremental:
-            UnitLevelIncrementalChecker.init(self.options, self.event_manager, self.loader)
+        if self.options.sub_command == "taint":
+            if not os.path.isdir(self.options.workspace):
+                util.error_and_quit(f"Workspace not found for taint analysis: {self.options.workspace}")
+            self.loader.restore(lazy=True)
+            if not self.options.lang:
+                self.loader._module_symbols_loader._ensure_restored()
+                inferred = sorted({
+                    lang_name
+                    for lang_name in self.loader._module_symbols_loader.unit_id_to_lang.values()
+                    if lang_name and lang_name != "unknown"
+                })
+                if not inferred:
+                    util.error_and_quit("Could not infer target language from workspace; specify -l <lang>.")
+                self.options.lang = inferred
+                self.options._auto_detected_lang = True
+                self.update_lang_config()
+        else:
+            # prepare folders and unit info tables
+            preparation.run(self.options, self.loader)
+            if self.options.incremental:
+                UnitLevelIncrementalChecker.init(self.options, self.event_manager, self.loader)
         if not self.options.nomock:
             self.extern_system.init()
 
@@ -176,6 +199,7 @@ class Lian:
 
     def taint_analysis(self):
         taint_analysis = TaintAnalysis(self, self.options).run()
+        self.last_taint_flows = getattr(taint_analysis, "flows", [])
         return taint_analysis
 
     def lang_cmd(self):
@@ -194,26 +218,32 @@ class Lian:
             self.taint_analysis()
         return self
 
-    # def run_all(self):
-    #     self.semantic_analysis()
-    #     self.taint_analysis()
-    #     return self
-
     def run(self):
         self.parse_cmds().init_submodules()
 
-        if not self.options.quiet:
+        text_output = (
+            not self.options.quiet
+            and getattr(self.options, "output_format", "text") == "text"
+        )
+        if text_output:
+            if getattr(self.options, "_auto_detected_lang", False):
+                print(f"Auto-detected languages: {', '.join(self.options.lang)}")
             print("Start analysis...")
 
-        self.dispatch_command()
+        try:
+            self.dispatch_command()
+        finally:
+            UnitLevelIncrementalChecker.close_instance()
 
-        if not self.options.quiet:
+        if text_output:
             print("\nThe analysis is done. Please check the output folder: " + os.path.abspath(self.options.workspace))
 
         return self
 
 def main():
-    Lian().run()
+    lian_inst = Lian().run()
+    if getattr(lian_inst.options, "fail_on_finding", False) and lian_inst.last_taint_flows:
+        sys.exit(2)
 
 if __name__ == "__main__":
     main()

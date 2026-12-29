@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 
 from collections import deque
-import pprint
 import re
 import networkx as nx
-import pdb
-from lian.config import config
-from lian.core.resolver import Resolver
 from lian.config.constants import (
     IMPORT_GRAPH_EDGE_KIND,
     LIAN_SYMBOL_KIND
@@ -64,9 +60,10 @@ class ImportHierarchy:
             unit_id = unit_id
         )
         self.symbol_id_to_symbol_node[symbol_id] = import_node
-        if symbol_name not in self.module_name_to_symbol_nodes:
-            self.module_name_to_symbol_nodes[symbol_name] = []
-        self.module_name_to_symbol_nodes[symbol_name].append(import_node)
+        if symbol_type != LIAN_SYMBOL_KIND.UNKNOWN_KIND:
+            if symbol_name not in self.module_name_to_symbol_nodes:
+                self.module_name_to_symbol_nodes[symbol_name] = []
+            self.module_name_to_symbol_nodes[symbol_name].append(import_node)
         if self._delta_log is not None:
             self._delta_log.append(("node", symbol_type, symbol_id, symbol_name, parent_node_id, unit_id))
             saved_log = self._delta_log
@@ -475,16 +472,6 @@ class ImportHierarchy:
 
 
         self.loader.save_unit_export_symbols(unit_id, results)
-
-    def debug_import_graph(self):
-        graph = self.import_graph
-        # 打印所有边
-        print("All edges in the import graph:")
-
-        for each_node in graph.nodes:
-            out_edges = graph[each_node]
-            for each_out_edge in out_edges:
-                print(f"  {each_node} -> {each_out_edge}")
 
     @profile
     def run(self):
