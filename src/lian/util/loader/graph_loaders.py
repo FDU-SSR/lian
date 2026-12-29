@@ -75,10 +75,12 @@ class CallGraphLoader:
         self.metadata_store = metadata_store
         self.phase = phase or os.path.basename(path)
         self.call_graph = None
+        self._dirty = False
         self._lazy_db = False
         self._fully_restored = False
 
     def mark_lazy_restore(self):
+        self._dirty = False
         self._lazy_db = True
         self._fully_restored = False
 
@@ -88,6 +90,7 @@ class CallGraphLoader:
 
     def save(self, basic_call_graph: CallGraph):
         self.call_graph = basic_call_graph
+        self._dirty = True
         self._lazy_db = False
         self._fully_restored = True
 
@@ -137,23 +140,23 @@ class CallGraphLoader:
                         "SELECT source_method_id, target_method_id, stmt_id FROM call_graph_edges WHERE phase = ?",
                         (self.phase,),
                     ).fetchall()
-                    self._lazy_db = False
-                    self._fully_restored = True
-                    if not rows:
-                        return
                     self.call_graph = CallGraph()
                     for src, dst, stmt_id in rows:
                         self.call_graph.add_edge(src, dst, stmt_id)
+                    self._dirty = False
+                    self._lazy_db = False
+                    self._fully_restored = True
                     return
         df = DataModel().load(self.path)
         self.call_graph = CallGraph()
         for row in df:
             self.call_graph.add_edge(row.source_method_id, row.target_method_id, row.stmt_id)
+        self._dirty = False
         self._lazy_db = False
         self._fully_restored = True
 
     def export(self):
-        if util.is_empty(self.call_graph):
+        if not self._dirty or util.is_empty(self.call_graph):
             return
 
         if self.metadata_store is not None:
@@ -169,6 +172,7 @@ class CallGraphLoader:
                         "INSERT INTO call_graph_edges(phase, source_method_id, target_method_id, stmt_id) VALUES (?, ?, ?, ?)",
                         rows,
                     )
+            self._dirty = False
             return
 
         results = []
@@ -179,6 +183,7 @@ class CallGraphLoader:
                 "stmt_id": edge[2]
             })
         DataModel(results).save(self.path)
+        self._dirty = False
 
 
 class CallPathLoader:
@@ -489,10 +494,12 @@ class ImportGraphLoader:
         self.import_deps_save_path = new_save_path
 
         self.EdgeNodePair = namedtuple("EdgeNodePair", ["edge", "node"])
+        self._dirty = False
         self._lazy_db = False
         self._fully_restored = False
 
     def mark_lazy_restore(self):
+        self._dirty = False
         self._lazy_db = True
         self._fully_restored = False
 
@@ -501,7 +508,9 @@ class ImportGraphLoader:
             self.restore()
 
     def save(self, import_graph):
+        self._ensure_restored()
         self.import_graph = import_graph
+        self._dirty = True
         self._lazy_db = False
         self._fully_restored = True
 
@@ -510,6 +519,7 @@ class ImportGraphLoader:
         return self.import_graph
 
     def save_nodes(self, symbol_id_to_symbol_node):
+        self._ensure_restored()
         # 定义排序键函数，根据节点的 unit_id 和 symbol_id 进行排序
         def sort_key(node_key):
             node = symbol_id_to_symbol_node[node_key]
@@ -522,9 +532,12 @@ class ImportGraphLoader:
         # 对图节点的键按照排序规则进行排序
         self.import_graph_nodes = result
         self.symbol_id_to_import_node = symbol_id_to_symbol_node
+        self._dirty = True
 
     def save_deps(self, import_deps):
+        self._ensure_restored()
         self.import_deps = import_deps
+        self._dirty = True
 
     def get_deps(self):
         self._ensure_restored()
@@ -544,6 +557,8 @@ class ImportGraphLoader:
     def get_edges_and_nodes_with_edge_attrs(self, node_id, attr_dict: dict):
         """attr可以是：real_name, weight(edge_kind), site(import_stmt_id), symbol_type(该Node type)"""
         self._ensure_restored()
+        if self.import_graph is None:
+            return []
         edge_node_list = util.graph_successors_with_edge_attrs(self.import_graph, node_id, attr_dict)
         return [self.EdgeNodePair(edge, self.get_successor_nodes_from_ids(node_index)) for edge, node_index in edge_node_list]
 
@@ -569,10 +584,6 @@ class ImportGraphLoader:
                     dep_rows = conn.execute(
                         "SELECT unit_id, imported_unit_id FROM import_deps"
                     ).fetchall()
-                    self._lazy_db = False
-                    self._fully_restored = True
-                    if not edge_rows and not node_rows and not dep_rows:
-                        return
                     self.import_graph = nx.DiGraph()
                     for parent_node, child_node, edge_type, real_name, site, symbol_type in edge_rows:
                         attrs = {"weight": edge_type}
@@ -598,6 +609,9 @@ class ImportGraphLoader:
                     self.import_deps = nx.DiGraph()
                     for unit_id, imported_unit_id in dep_rows:
                         self.import_deps.add_edge(unit_id, imported_unit_id)
+                    self._dirty = False
+                    self._lazy_db = False
+                    self._fully_restored = True
                     return
 
         df = DataModel().load(self.path)
@@ -611,6 +625,7 @@ class ImportGraphLoader:
             self.import_graph.add_edge(row.parent_node, row.child_node, **attrs)
 
         self.import_graph_nodes = DataModel().load(self.import_graph_nodes_save_path)
+        self.symbol_id_to_import_node = {}
         for each_node in self.import_graph_nodes:
             self.symbol_id_to_import_node[each_node.symbol_id] = each_node
 
@@ -618,11 +633,12 @@ class ImportGraphLoader:
         self.import_deps = nx.DiGraph()
         for row in df:
             self.import_deps.add_edge(row.unit_id, row.imported_unit_id)
+        self._dirty = False
         self._lazy_db = False
         self._fully_restored = True
 
     def export(self):
-        if util.is_empty(self.import_graph):
+        if not self._dirty or util.is_empty(self.import_graph):
             return
 
         if self.metadata_store is not None:
@@ -672,6 +688,7 @@ class ImportGraphLoader:
                         "INSERT INTO import_deps(unit_id, imported_unit_id) VALUES (?, ?)",
                         dep_rows,
                     )
+            self._dirty = False
             return
 
         results = []
@@ -701,6 +718,7 @@ class ImportGraphLoader:
                     "imported_unit_id": edge[1]
                 })
         DataModel(results).save(self.import_deps_save_path)
+        self._dirty = False
 
 class TypeGraphLoader:
     def __init__(self, path, metadata_store=None):

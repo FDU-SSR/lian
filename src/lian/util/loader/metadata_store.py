@@ -177,6 +177,8 @@ CREATE TABLE IF NOT EXISTS loader_bundle_index (
 def clean_val(v):
     if v is None:
         return None
+    if isinstance(v, str):
+        return v
     if isinstance(v, (bool, numpy.bool_)):
         return bool(v)
     if isinstance(v, (int, numpy.integer)):
@@ -193,7 +195,7 @@ def clean_val(v):
 
 def to_int(v, default=-1):
     cv = clean_val(v)
-    if cv is None:
+    if cv is None or cv == "":
         return default
     return int(cv)
 
@@ -282,11 +284,15 @@ class MetadataStore:
         if parent:
             os.makedirs(parent, exist_ok=True)
         conn = sqlite3.connect(self.db_path, timeout=30.0, isolation_level=None)
-        conn.execute("PRAGMA journal_mode=DELETE")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA temp_store=MEMORY")
-        self._ensure_schema(conn)
-        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            self._ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            conn.close()
+            raise
         self._active_conn = conn
         self._active_pid = os.getpid()
         self._active_readonly = False
@@ -385,7 +391,11 @@ class MetadataStore:
         if not self.exists():
             return None
         conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.execute("PRAGMA query_only=ON")
+        try:
+            conn.execute("PRAGMA query_only=ON")
+        except BaseException:
+            conn.close()
+            raise
         self._lazy_read_conn = conn
         self._lazy_read_pid = os.getpid()
         return conn

@@ -209,6 +209,7 @@ class GeneralLoader:
 
     def merge_worker_shard(self, written, next_bundle_id):
         if written:
+            self._ensure_index_restored()
             for item_id, bundle_id in written.items():
                 self.item_id_to_bundle_id[item_id] = bundle_id
                 self.item_cache.remove(item_id)
@@ -601,9 +602,11 @@ class OneToManyMapLoader:
             if conn is None:
                 return []
             if self.key_is_str:
+                if not isinstance(one, str):
+                    return []
                 rows = conn.execute(
                     "SELECT item_id FROM name_to_id_map WHERE map_name = ? AND name = ? ORDER BY rowid",
-                    (self.map_name, str(one)),
+                    (self.map_name, one),
                 ).fetchall()
             else:
                 if isinstance(one, bool) or not isinstance(one, (int, numpy.integer)):
@@ -711,6 +714,8 @@ class OneToManyMapLoader:
                             "SELECT one_id, many_id FROM one_to_many_int WHERE map_name = ? ORDER BY rowid",
                             (self.map_name,),
                         ).fetchall()
+                    self.one_to_many = {}
+                    self.many_to_one = {}
                     for one, item_in_many in rows:
                         self.one_to_many.setdefault(one, []).append(item_in_many)
                         self.many_to_one[item_in_many] = one
@@ -721,6 +726,8 @@ class OneToManyMapLoader:
                     self._missing_manys.clear()
                     return
         df = DataModel().load(self.path)
+        self.one_to_many = {}
+        self.many_to_one = {}
         for row in df:
             one, many = row.raw_data()
             if isinstance(many, numpy.ndarray):
@@ -733,6 +740,8 @@ class OneToManyMapLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = True
+        self._missing_ones.clear()
+        self._missing_manys.clear()
 
 
 class MethodLevelAnalysisResultLoader(GeneralLoader):

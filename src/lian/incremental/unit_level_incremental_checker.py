@@ -33,8 +33,8 @@ class UnitLevelIncrementalChecker:
                 sym_type = getattr(row, "symbol_type", None)
                 if sym_type is not None and sym_type != SymbolKind.UNIT_SYMBOL:
                     continue
-                identity, is_extern = self._unit_identity_key(row)
-                self._backup_index[(identity, is_extern, unit_hash)] = int(row.module_id)
+                identity, unit_ext, lang, is_extern = self._unit_identity_key(row)
+                self._backup_index[(identity, unit_ext, lang, is_extern, unit_hash)] = int(row.module_id)
 
         self.max_stmt_id = -1
 
@@ -88,8 +88,14 @@ class UnitLevelIncrementalChecker:
             identity = os.path.normpath(original_path)
         else:
             identity = os.path.normpath(unit_path) if unit_path else ""
+        unit_ext = (getattr(unit_info, "unit_ext", "") or "").lower()
+        if not unit_ext:
+            src_path = original_path or unit_path
+            if src_path:
+                unit_ext = os.path.splitext(src_path)[1].lower()
+        lang = getattr(unit_info, "lang", "") or ""
         is_extern = bool(getattr(unit_info, "is_extern", False))
-        return identity, is_extern
+        return identity, unit_ext, lang, is_extern
 
     def check_unit_analyzed(self, unit_info):
         if not self._backup_index:
@@ -100,8 +106,8 @@ class UnitLevelIncrementalChecker:
         unit_hash = getattr(unit_info, "hash", "")
         if not unit_hash:
             return None
-        identity, is_extern = self._unit_identity_key(unit_info)
-        previous_uid = self._backup_index.get((identity, is_extern, unit_hash))
+        identity, unit_ext, lang, is_extern = self._unit_identity_key(unit_info)
+        previous_uid = self._backup_index.get((identity, unit_ext, lang, is_extern, unit_hash))
         if previous_uid is None or previous_uid in self._claimed_prev_uids:
             self._unit_id_to_prev_uid[cur_uid] = None
             return None

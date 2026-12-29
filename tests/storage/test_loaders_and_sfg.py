@@ -1445,6 +1445,309 @@ class TestLoadersAndSFG(unittest.TestCase):
         self.assertEqual(st_dm[10].used_symbols, st_ns[10].used_symbols)
 
 
+class TestBatch1StorageAuditFixes(unittest.TestCase):
+    def test_summary_loaders_lazy_read_then_export_preserves_unread_rows(self):
+        from lian.common_structs import MethodDefUseSummary, MethodInternalCallee, MethodSummaryTemplate
+        from lian.util.loader.semantic_loaders import (
+            MethodDefUseSummaryLoader,
+            MethodInternalCalleesLoader,
+            MethodSummaryLoader,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+
+            du = MethodDefUseSummaryLoader(os.path.join(tmp, "du"), metadata_store=store)
+            du.save(10, MethodDefUseSummary(10, {(1, 2)}, {3}, {4}, {5}, {6}, 7))
+            du.save(20, MethodDefUseSummary(20, {(8, 9)}, {10}, {11}, {12}, {13}, 14))
+            du.export()
+
+            du2 = MethodDefUseSummaryLoader(os.path.join(tmp, "du"), metadata_store=store)
+            du2.mark_lazy_restore()
+            self.assertIsNotNone(du2.get(10))
+            du2.export()
+            du3 = MethodDefUseSummaryLoader(os.path.join(tmp, "du"), metadata_store=store)
+            du3.restore()
+            self.assertEqual(set(du3.method_summary_records.keys()), {10, 20})
+
+            ms = MethodSummaryLoader(
+                os.path.join(tmp, "ms"),
+                metadata_store=store,
+                kind=config.METHOD_SUMMARY_TEMPLATE_PATH,
+            )
+            ms.save(10, MethodSummaryTemplate(10, {}, {}, {}, {}, {}, set(), {}, {}))
+            ms.save(20, MethodSummaryTemplate(20, {}, {}, {}, {}, {}, set(), {}, {}))
+            ms.export()
+
+            ms2 = MethodSummaryLoader(
+                os.path.join(tmp, "ms"),
+                metadata_store=store,
+                kind=config.METHOD_SUMMARY_TEMPLATE_PATH,
+            )
+            ms2.mark_lazy_restore()
+            self.assertIsNotNone(ms2.get(10))
+            ms2.export()
+            ms3 = MethodSummaryLoader(
+                os.path.join(tmp, "ms"),
+                metadata_store=store,
+                kind=config.METHOD_SUMMARY_TEMPLATE_PATH,
+            )
+            ms3.restore()
+            self.assertEqual(set(ms3.method_summary_records.keys()), {10, 20})
+
+            mic = MethodInternalCalleesLoader(os.path.join(tmp, "mic"), metadata_store=store)
+            mic.save(10, {MethodInternalCallee(10, 1, 100, 5, 0)})
+            mic.save(20, {MethodInternalCallee(20, 1, 200, 6, 0)})
+            mic.export()
+
+            mic2 = MethodInternalCalleesLoader(os.path.join(tmp, "mic"), metadata_store=store)
+            mic2.mark_lazy_restore()
+            self.assertIsNotNone(mic2.get(10))
+            mic2.export()
+            mic3 = MethodInternalCalleesLoader(os.path.join(tmp, "mic"), metadata_store=store)
+            mic3.restore()
+            self.assertEqual(set(mic3.method_internal_callees_records.keys()), {10, 20})
+            store.close()
+
+    def test_general_loader_merge_worker_shard_preserves_lazy_sqlite_index(self):
+        class DummyLoader(GeneralLoader):
+            def flatten_item_when_saving(self, _id, item_content):
+                return [{"method_id": _id, "val": item_content}]
+
+            def query_flattened_item_when_loading(self, _id, bundle_data):
+                return bundle_data.query_index_column_value("method_id", _id)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            summary_path = os.path.join(tmp, "dummy")
+            gl = DummyLoader(
+                options=SimpleNamespace(),
+                item_schema=["method_id", "val"],
+                bundle_path_summary=summary_path,
+                item_cache_capacity=4,
+                bundle_cache_capacity=4,
+                metadata_store=store,
+                loader_name="dummy_idx",
+            )
+            gl.save(100, "a")
+            gl.save(101, "b")
+            gl.export()
+            gl.export_indexing()
+
+            gl2 = DummyLoader(
+                options=SimpleNamespace(),
+                item_schema=["method_id", "val"],
+                bundle_path_summary=summary_path,
+                item_cache_capacity=4,
+                bundle_cache_capacity=4,
+                metadata_store=store,
+                loader_name="dummy_idx",
+            )
+            gl2.mark_lazy_restore_indexing()
+            gl2.merge_worker_shard({200: 1}, 2)
+            gl2.export_indexing()
+
+            gl3 = DummyLoader(
+                options=SimpleNamespace(),
+                item_schema=["method_id", "val"],
+                bundle_path_summary=summary_path,
+                item_cache_capacity=4,
+                bundle_cache_capacity=4,
+                metadata_store=store,
+                loader_name="dummy_idx",
+            )
+            gl3.restore_indexing()
+            self.assertEqual(set(gl3.item_id_to_bundle_id.keys()), {100, 101, 200})
+            store.close()
+
+    def test_one_to_many_and_class_methods_restore_no_duplication_and_none_str_key(self):
+        from lian.common_structs import MethodInClass
+        from lian.util.loader.base import OneToManyMapLoader
+        from lian.util.loader.basic_loaders import ClassIDToMethodsLoader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            m = OneToManyMapLoader(
+                os.path.join(tmp, "u2m"),
+                schema.unit_id_to_method_id_schema,
+                metadata_store=store,
+                map_name="u2m",
+            )
+            m.save(1, [10, 20])
+            m.export()
+
+            m2 = OneToManyMapLoader(
+                os.path.join(tmp, "u2m"),
+                schema.unit_id_to_method_id_schema,
+                metadata_store=store,
+                map_name="u2m",
+            )
+            m2.mark_lazy_restore()
+            self.assertEqual(m2.convert_one_to_many(1), [10, 20])
+            m2.restore()
+            self.assertEqual(m2.convert_one_to_many(1), [10, 20])
+
+            sm = OneToManyMapLoader(
+                os.path.join(tmp, "name2id"),
+                schema.method_id_to_method_name_schema,
+                metadata_store=store,
+                map_name="name2id",
+                key_is_str=True,
+            )
+            sm.save("None", [99])
+            sm.export()
+
+            sm2 = OneToManyMapLoader(
+                os.path.join(tmp, "name2id"),
+                schema.method_id_to_method_name_schema,
+                metadata_store=store,
+                map_name="name2id",
+                key_is_str=True,
+            )
+            sm2.mark_lazy_restore()
+            self.assertEqual(sm2.convert_one_to_many(None), [])
+            self.assertEqual(sm2.convert_one_to_many(123), [])
+            self.assertEqual(sm2.convert_one_to_many("None"), [99])
+
+            cm = ClassIDToMethodsLoader(os.path.join(tmp, "cm"), metadata_store=store)
+            cm.save(5, [MethodInClass(1, 5, "foo", 50), MethodInClass(1, 5, "bar", 51)])
+            cm.export()
+
+            cm2 = ClassIDToMethodsLoader(os.path.join(tmp, "cm"), metadata_store=store)
+            cm2.mark_lazy_restore()
+            self.assertEqual([x.stmt_id for x in cm2.convert_one_to_many(5)], [50, 51])
+            cm2.restore()
+            self.assertEqual([x.stmt_id for x in cm2.convert_one_to_many(5)], [50, 51])
+            store.close()
+
+    def test_import_and_call_graph_empty_restore_and_lazy_save_preserve_nodes_deps(self):
+        from lian.common_structs import CallGraph, SymbolNodeInImportGraph
+        from lian.util.loader.graph_loaders import CallGraphLoader, ImportGraphLoader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            with store.write_session() as sess:
+                sess.conn()
+
+            cg_empty = CallGraphLoader(os.path.join(tmp, "cg"), metadata_store=store, phase="p1")
+            cg_empty.restore()
+            self.assertIsNotNone(cg_empty.call_graph)
+            self.assertEqual(cg_empty.get_callee_ids(1), set())
+
+            ig_empty = ImportGraphLoader(os.path.join(tmp, "ig"), metadata_store=store)
+            ig_empty.restore()
+            self.assertIsNotNone(ig_empty.import_graph)
+            self.assertIsNotNone(ig_empty.import_deps)
+            self.assertIsNone(ig_empty.get_import_node_with_name(100, "foo"))
+
+            ig = ImportGraphLoader(os.path.join(tmp, "ig"), metadata_store=store)
+            g = nx.DiGraph()
+            g.add_edge(100, 200, weight=1, real_name="foo", site=10, symbol_type=2)
+            node = SymbolNodeInImportGraph(scope_id=1, symbol_type=2, symbol_id=200, symbol_name="foo", unit_id=100)
+            deps = nx.DiGraph()
+            deps.add_edge(100, 101)
+            ig.save(g)
+            ig.save_nodes({200: node})
+            ig.save_deps(deps)
+            ig.export()
+
+            ig2 = ImportGraphLoader(os.path.join(tmp, "ig"), metadata_store=store)
+            ig2.mark_lazy_restore()
+            g_new = nx.DiGraph()
+            g_new.add_edge(100, 200, weight=1, real_name="foo", site=11, symbol_type=2)
+            ig2.save(g_new)
+            ig2.export()
+
+            ig3 = ImportGraphLoader(os.path.join(tmp, "ig"), metadata_store=store)
+            ig3.restore()
+            self.assertEqual(len(ig3.import_graph_nodes), 1)
+            self.assertEqual(list(ig3.import_deps.edges()), [(100, 101)])
+
+            cg = CallGraphLoader(os.path.join(tmp, "cg"), metadata_store=store, phase="p1")
+            c = CallGraph()
+            c.add_edge(1, 2, 10)
+            cg.save(c)
+            cg.export()
+            store.close()
+
+    def test_unit_stmt_loader_get_all_after_save_and_strict_int_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            u2s = UnitIDToStmtIDLoader(os.path.join(tmp, "u2s"), metadata_store=store)
+            u2s.save(100, [100, 101, 102])
+            u2s.export()
+
+            u2s2 = UnitIDToStmtIDLoader(os.path.join(tmp, "u2s"), metadata_store=store)
+            u2s2.restore()
+            self.assertEqual(u2s2.get("not_an_int"), -1)
+            self.assertEqual(u2s2.get(100.5), -1)
+            self.assertEqual(u2s2.get(100.0), 100)
+            self.assertEqual(u2s2.get(np.int64(101)), 100)
+            u2s2.save(101, [200, 201])
+            self.assertEqual(set(u2s2.get_all_stmt_ids()), {100, 101, 102, 200, 201})
+            store.close()
+
+    def test_metadata_store_clean_val_empty_str_and_missing_kv_and_conn_leak_guard(self):
+        from unittest.mock import MagicMock, patch
+        from lian.util.loader.basic_loaders import ModuleSymbolsLoader, UniqueSymbolIDAssignerLoader
+        from lian.util.loader.metadata_store import clean_val, to_int
+
+        self.assertEqual(clean_val(""), "")
+        self.assertEqual(to_int("", default=-7), -7)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            ms = ModuleSymbolsLoader(SimpleNamespace(), os.path.join(tmp, "ms"), metadata_store=store)
+            ms.save(
+                DataModel(
+                    [{
+                        "module_id": 100,
+                        "unit_id": 100,
+                        "symbol_name": "m",
+                        "unit_ext": "",
+                        "lang": "c",
+                        "parent_module_id": -1,
+                        "symbol_type": 1,
+                        "original_path": "",
+                        "unit_path": "/tmp/m.i",
+                        "exported_name": "",
+                        "hash": "",
+                        "is_extern": False,
+                    }]
+                )
+            )
+            ms.export()
+
+            ms2 = ModuleSymbolsLoader(SimpleNamespace(), os.path.join(tmp, "ms"), metadata_store=store)
+            ms2.restore()
+            info = ms2.convert_module_id_to_module_info(100)
+            self.assertEqual(info.original_path, "")
+            self.assertEqual(info.unit_ext, "")
+            self.assertEqual(info.hash, "")
+
+            uniq = UniqueSymbolIDAssignerLoader(os.path.join(tmp, "missing_uniq"), metadata_store=store)
+            uniq.mark_lazy_restore()
+            uniq.restore()
+            self.assertFalse(uniq._lazy_db)
+            store.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_conn = MagicMock()
+            fake_conn.execute.side_effect = RuntimeError("pragma boom")
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            with patch("lian.util.loader.metadata_store.sqlite3.connect", return_value=fake_conn):
+                with self.assertRaises(RuntimeError):
+                    store._open_write_conn()
+            fake_conn.close.assert_called()
+
+            fake_qconn = MagicMock()
+            fake_qconn.execute.side_effect = RuntimeError("query pragma boom")
+            store.exists = lambda: True
+            with patch("lian.util.loader.metadata_store.sqlite3.connect", return_value=fake_qconn):
+                with self.assertRaises(RuntimeError):
+                    store.query_conn()
+            fake_qconn.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
