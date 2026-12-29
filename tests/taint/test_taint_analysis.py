@@ -290,6 +290,86 @@ class TestTaintAnalysis(unittest.TestCase):
             self.assertEqual(sarif["runs"][0]["results"][0]["ruleId"], "CMDI")
             self.assertIn("codeFlows", sarif["runs"][0]["results"][0])
 
+    def test_partial_container_symbol_bounce_does_not_leak_to_sibling_field(self):
+        sfg = nx.DiGraph()
+        sym_box = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=10, name="box")
+        s_box = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=1, index=1, node_id=100)
+        s_secret = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=2, index=2, node_id=101)
+        s_clean = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=3, index=3, node_id=102)
+        st_read_clean = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=4, index=-1, name="field_read")
+        sym_clean_out = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=4, index=4, node_id=20, name="clean_out")
+
+        sfg.add_edge(sym_box, s_box, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_STATE, stmt_id=1))
+        sfg.add_edge(s_box, s_secret, weight=SFGEdge(edge_type=SFG_EDGE_KIND.STATE_INCLUSION, stmt_id=2))
+        sfg.add_edge(s_box, s_clean, weight=SFGEdge(edge_type=SFG_EDGE_KIND.STATE_INCLUSION, stmt_id=3))
+        sfg.add_edge(sym_box, st_read_clean, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=4, pos=0))
+        sfg.add_edge(st_read_clean, sym_clean_out, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=4))
+
+        ta = TaintAnalysis.__new__(TaintAnalysis)
+        ta.loader = SimpleNamespace(
+            convert_stmt_id_to_unit_id=lambda _sid: 1,
+            convert_module_id_to_module_info=lambda _uid: SimpleNamespace(original_path="/repo/app.py"),
+            convert_unit_id_to_lang_name=lambda _uid: "python",
+        )
+        ta.options = SimpleNamespace(default_settings="")
+        ta.rule_manager = SimpleNamespace(all_sources=[], all_sinks=[], all_propagations=[], all_sources_from_code=[], all_sinks_from_code=[])
+        ta.sfg = sfg
+        ta.taint_manager = TaintEnv()
+        ta.rule_applier = TaintRuleApplier(ta)
+        ta.path_finder = PathFinder(ta)
+
+        tag = ta.path_finder.propagate_taint(s_secret)
+        self.assertTrue(ta.taint_manager.get_state_tag(100) & tag)
+        self.assertTrue(ta.taint_manager.get_symbol_node_tag(sym_box) & tag)
+        self.assertEqual(ta.taint_manager.get_state_tag(102), 0)
+        self.assertEqual(ta.taint_manager.get_symbol_node_tag(sym_clean_out), 0)
+
+    def test_per_def_symbol_taint_isolates_reassignment(self):
+        sfg = nx.DiGraph()
+        st_def1 = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=1, index=-1, name="assign_stmt")
+        x_def1 = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=10, name="x")
+        st_def2 = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=2, index=-1, name="assign_stmt")
+        x_def2 = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=2, index=1, node_id=10, name="x")
+        st_sink = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=3, index=-1, name="call_stmt")
+
+        sfg.add_edge(st_def1, x_def1, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=1))
+        sfg.add_edge(st_def2, x_def2, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=2))
+        sfg.add_edge(x_def2, st_sink, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=3, pos=1))
+
+        ta = TaintAnalysis.__new__(TaintAnalysis)
+        ta.loader = SimpleNamespace(
+            convert_stmt_id_to_unit_id=lambda _sid: 1,
+            convert_module_id_to_module_info=lambda _uid: SimpleNamespace(original_path="/repo/app.js"),
+            convert_unit_id_to_lang_name=lambda _uid: "javascript",
+        )
+        ta.options = SimpleNamespace(default_settings="")
+        ta.rule_manager = SimpleNamespace(all_sources=[], all_sinks=[], all_propagations=[], all_sources_from_code=[], all_sinks_from_code=[])
+        ta.sfg = sfg
+        ta.taint_manager = TaintEnv()
+        ta.rule_applier = TaintRuleApplier(ta)
+        ta.path_finder = PathFinder(ta)
+
+        tag = ta.path_finder.propagate_taint(x_def1)
+        self.assertTrue(ta.taint_manager.get_symbol_node_tag(x_def1) & tag)
+        self.assertEqual(ta.taint_manager.get_symbol_node_tag(x_def2), 0)
+        self.assertEqual(ta.get_symbol_with_states_tag(x_def2), 0)
+        self.assertIsNone(ta.path_finder.reconstruct_define_use_path(x_def1, st_sink))
+
+    def test_sarif_report_deduplicates_identical_flows(self):
+        from lian.taint.taint_analysis import build_sarif_report
+
+        dup_flow = {
+            "vuln_type": "SQLI",
+            "source_file_path": "/repo/app.py",
+            "sink_file_path": "/repo/app.py",
+            "source_line": 7,
+            "sink_line": 11,
+            "data_flow": [],
+        }
+        sarif = build_sarif_report([dup_flow, dict(dup_flow)])
+        self.assertEqual(len(sarif["runs"][0]["results"]), 1)
+        self.assertEqual(sarif["runs"][0]["results"][0]["ruleId"], "SQLI")
+
 
 
 if __name__ == "__main__":

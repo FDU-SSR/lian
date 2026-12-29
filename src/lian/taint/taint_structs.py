@@ -15,11 +15,38 @@ class TaintEnv:
     def __init__(self):
         self.states_to_bv = {} # state_id -> tagbitvector
         self.symbols_to_bv = {} # symbol_id -> tagbitvector
+        self.symbol_defs_to_bv = {} # (def_stmt_id, symbol_id) -> tagbitvector
+        self._def_tracked_symbol_ids = set()
         self.bit_vector_manager = TagBitVectorManager()
         self.tag_info_hash_to_data = {}
         # 记录“本次污点传播过程中实际出队处理过”的节点，用于图可视化染色（与是否 tainted 无关）。
         # 存储为 node.to_tuple() 的结果，避免直接持有图节点对象导致跨图/跨进程不一致。
         self.processed_nodes = set()
+
+    @staticmethod
+    def symbol_node_key(node):
+        return (getattr(node, "def_stmt_id", -1), getattr(node, "node_id", -1))
+
+    def set_symbol_node_tag(self, node, tag):
+        key = self.symbol_node_key(node)
+        self.symbol_defs_to_bv[key] = tag
+        self._def_tracked_symbol_ids.add(key[1])
+        if tag == 0:
+            agg = 0
+            for (_sid, nid), val in self.symbol_defs_to_bv.items():
+                if nid == key[1]:
+                    agg |= val
+            self.symbols_to_bv[key[1]] = agg
+        else:
+            self.symbols_to_bv[key[1]] = self.symbols_to_bv.get(key[1], 0) | tag
+
+    def get_symbol_node_tag(self, node):
+        key = self.symbol_node_key(node)
+        if key in self.symbol_defs_to_bv:
+            return self.symbol_defs_to_bv[key]
+        if key[1] in self._def_tracked_symbol_ids:
+            return 0
+        return self.symbols_to_bv.get(key[1], 0)
 
     @staticmethod
     def _node_key(node):

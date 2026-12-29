@@ -32,25 +32,51 @@ class PathFinder:
 
     def __init__(self, taint_analysis):
         self.ta = taint_analysis
-        self._node_id_index = {}
+        self._state_id_index = {}
+        self._symbol_def_index = {}
+        self._symbol_undef_index = {}
+        self._symbol_def_stmt_ids = {}
         self._indexed_sfg_key = None
 
     def invalidate_index(self):
-        self._node_id_index = {}
+        self._state_id_index = {}
+        self._symbol_def_index = {}
+        self._symbol_undef_index = {}
+        self._symbol_def_stmt_ids = {}
         self._indexed_sfg_key = None
 
     def _ensure_node_id_index(self):
         sfg = self.sfg
-        key = None if sfg is None else (id(sfg), sfg.number_of_nodes())
+        key = None if sfg is None else (id(sfg), sfg.number_of_nodes(), sfg.number_of_edges())
         if self._indexed_sfg_key == key:
             return
-        index = {}
+        state_index = {}
+        sym_def_index = {}
+        sym_undef_index = {}
+        sym_def_stmt_ids = {}
         if sfg is not None:
+            defined_syms = set()
+            for _u, v, d in sfg.edges(data="weight"):
+                if d is not None and d.edge_type == SFG_EDGE_KIND.SYMBOL_IS_DEFINED and v.node_type == SFG_NODE_KIND.SYMBOL:
+                    defined_syms.add(v)
+            def_sid_sets = {}
             for node in sfg.nodes():
                 node_id = getattr(node, "node_id", None)
-                if node_id is not None and node_id >= 0:
-                    index.setdefault((node.node_type, node_id), []).append(node)
-        self._node_id_index = index
+                if node_id is None or node_id < 0:
+                    continue
+                if node.node_type == SFG_NODE_KIND.STATE:
+                    state_index.setdefault(node_id, []).append(node)
+                elif node.node_type == SFG_NODE_KIND.SYMBOL:
+                    sym_def_index.setdefault((node.def_stmt_id, node_id), []).append(node)
+                    if node in defined_syms:
+                        def_sid_sets.setdefault(node_id, set()).add(node.def_stmt_id)
+                    else:
+                        sym_undef_index.setdefault(node_id, []).append(node)
+            sym_def_stmt_ids = {nid: sorted(sids) for nid, sids in def_sid_sets.items()}
+        self._state_id_index = state_index
+        self._symbol_def_index = sym_def_index
+        self._symbol_undef_index = sym_undef_index
+        self._symbol_def_stmt_ids = sym_def_stmt_ids
         self._indexed_sfg_key = key
 
     @property
@@ -68,7 +94,7 @@ class PathFinder:
     def _get_node_tag(self, u):
         """获取节点的污点标记。对于 STMT 节点，其标记来源于它所使用的 SYMBOL。"""
         if u.node_type == SFG_NODE_KIND.SYMBOL:
-            return self.taint_manager.get_symbol_tag(u.node_id)
+            return self.taint_manager.get_symbol_node_tag(u)
         elif u.node_type == SFG_NODE_KIND.STATE:
             return self.taint_manager.get_state_tag(u.node_id)
         elif u.node_type == SFG_NODE_KIND.STMT:
@@ -78,7 +104,7 @@ class PathFinder:
                 if edge_data:
                     for data in edge_data.values():
                         if data.edge_type == SFG_EDGE_KIND.SYMBOL_IS_USED:
-                            u_tag |= self.taint_manager.get_symbol_tag(pred.node_id)
+                            u_tag |= self.taint_manager.get_symbol_node_tag(pred)
             return u_tag
         return 0
 
@@ -94,102 +120,130 @@ class PathFinder:
         if parents is not None and child != parent and child not in parents:
             parents[child] = parent
 
+    def _taint_symbol_node(self, node, tag, parent, worklist, in_worklist, full=False):
+        cur = self.taint_manager.get_symbol_node_tag(node)
+        new_tag = cur | tag
+        key = TaintEnv.symbol_node_key(node)
+        full_syms = getattr(self, "_full_tainted_symbols", None)
+        newly_full = bool(full and full_syms is not None and key not in full_syms)
+        if new_tag != cur or newly_full:
+            self.taint_manager.set_symbol_node_tag(node, new_tag)
+            if newly_full:
+                full_syms.add(key)
+            if parent is not None:
+                self._record_parent(node, parent)
+            self._enqueue(worklist, in_worklist, node)
+            return True
+        return False
+
+    def _taint_state_node(self, node, tag, parent, worklist, in_worklist, full=False):
+        cur = self.taint_manager.get_state_tag(node.node_id)
+        new_tag = cur | tag
+        full_states = getattr(self, "_full_tainted_states", None)
+        newly_full = bool(full and full_states is not None and node.node_id not in full_states)
+        if new_tag != cur or newly_full:
+            self.taint_manager.set_states_tag([node.node_id], new_tag)
+            if newly_full:
+                full_states.add(node.node_id)
+            if parent is not None:
+                self._record_parent(node, parent)
+            self._enqueue(worklist, in_worklist, node)
+            return True
+        return False
+
     def _init_source_contamination(self, source, tag, worklist, in_worklist):
         """对初始 source 节点进行污染标记"""
-        full_tainted = getattr(self, "_full_tainted_states", None)
         if source.node_type == SFG_NODE_KIND.SYMBOL:
-            self.taint_manager.set_symbol_tag(source.node_id, tag)
-            self._enqueue(worklist, in_worklist, source)
+            self._taint_symbol_node(source, tag, None, worklist, in_worklist, full=True)
             # 污染变量对应的初始状态
             for v in self.sfg.successors(source):
                 edge_data = self.sfg.get_edge_data(source, v)
                 if edge_data:
                     for data in edge_data.values():
                         if data.edge_type == SFG_EDGE_KIND.SYMBOL_STATE:
-                            self.taint_manager.set_states_tag([v.node_id], tag)
-                            if full_tainted is not None:
-                                full_tainted.add(v.node_id)
-                            self._record_parent(v, source)
-                            self._enqueue(worklist, in_worklist, v)
+                            self._taint_state_node(v, tag, source, worklist, in_worklist, full=True)
         elif source.node_type == SFG_NODE_KIND.STATE:
-            self.taint_manager.set_states_tag([source.node_id], tag)
-            if full_tainted is not None:
-                full_tainted.add(source.node_id)
-            self._enqueue(worklist, in_worklist, source)
+            self._taint_state_node(source, tag, None, worklist, in_worklist, full=True)
         elif source.node_type == SFG_NODE_KIND.STMT:
             self._enqueue(worklist, in_worklist, source)
 
     def _node_family(self, node):
-        """返回与该节点共享同一 node_id 的全部 SFG 节点实例。
-
-        SFG 中同一个符号/状态可能同时存在"带 context_id"与"不带 context_id"
-        的两个实例，且出边往往只挂在其中一个实例上。污点标记本身是按 node_id
-        存储的（见 TaintEnv.set_symbol_tag/set_states_tag），因此遍历时也必须
-        按 node_id 聚合，否则会漏掉挂在另一个实例上的边，导致传播链中断。
+        """按节点语义聚合关联实例：
+        - STATE 按 state_id 聚合（兼容带/不带 context_id 的双实例）；
+        - SYMBOL 按 (def_stmt_id, symbol_id) 聚合，避免跨重赋值串染，同时桥接
+          同一次定义后未被重新定义覆盖的无定义占位节点（如 JS const 的 decl 节点）。
         """
         node_id = getattr(node, "node_id", None)
         if node_id is None or node_id < 0:
             return [node]
-        family = self._node_id_index.get((node.node_type, node_id))
-        return family if family else [node]
+        if node.node_type == SFG_NODE_KIND.STATE:
+            family = self._state_id_index.get(node_id)
+            return family if family else [node]
+        if node.node_type == SFG_NODE_KIND.SYMBOL:
+            result = list(self._symbol_def_index.get((node.def_stmt_id, node_id)) or [node])
+            undef_nodes = self._symbol_undef_index.get(node_id)
+            if undef_nodes:
+                def_sids = self._symbol_def_stmt_ids.get(node_id, ())
+                src_sid = node.def_stmt_id
+                for w in undef_nodes:
+                    w_sid = w.def_stmt_id
+                    if w_sid == src_sid or w_sid <= src_sid:
+                        continue
+                    if any(src_sid < d < w_sid for d in def_sids):
+                        continue
+                    result.append(w)
+            return result
+        return [node]
 
     def _propagate_from_symbol(self, u, u_tag, worklist, in_worklist):
         """处理从 SYMBOL 节点向下的传播"""
-        full_tainted = getattr(self, "_full_tainted_states", None)
+        full_syms = getattr(self, "_full_tainted_symbols", None)
+        u_is_full = True if full_syms is None else (TaintEnv.symbol_node_key(u) in full_syms)
         for instance in self._node_family(u):
+            if instance != u:
+                cur_i = self.taint_manager.get_symbol_node_tag(instance)
+                new_i = cur_i | u_tag
+                key_i = TaintEnv.symbol_node_key(instance)
+                newly_full_i = bool(u_is_full and full_syms is not None and key_i not in full_syms)
+                if new_i != cur_i or newly_full_i:
+                    self.taint_manager.set_symbol_node_tag(instance, new_i)
+                    if newly_full_i:
+                        full_syms.add(key_i)
+                    self._record_parent(instance, u)
             for v in self.sfg.successors(instance):
                 edge_data = self.sfg.get_edge_data(instance, v)
                 if edge_data:
                     for data in edge_data.values():
                         etype = data.edge_type
-                        # 传播到状态或使用该变量的语句
+                        # 传播到状态或使用该变量的语句（保留整对象/部分污染标记，避免串染兄弟字段）
                         if etype == SFG_EDGE_KIND.SYMBOL_STATE:
-                            v_tag = self.taint_manager.get_state_tag(v.node_id)
-                            if (u_tag | v_tag) != v_tag:
-                                self.taint_manager.set_states_tag([v.node_id], u_tag | v_tag)
-                                if full_tainted is not None:
-                                    full_tainted.add(v.node_id)
-                                self._record_parent(v, u)
-                                self._enqueue(worklist, in_worklist, v)
+                            self._taint_state_node(v, u_tag, instance, worklist, in_worklist, full=u_is_full)
                         elif etype == SFG_EDGE_KIND.SYMBOL_IS_USED:
                             # STMT 的 tag 来自其 use 的 SYMBOL；当 SYMBOL 的 tag 发生变化时，重新处理该 STMT。
-                            self._record_parent(v, u)
+                            self._record_parent(v, instance)
                             self._enqueue(worklist, in_worklist, v)
                         elif etype in (SFG_EDGE_KIND.SYMBOL_FLOW, SFG_EDGE_KIND.INDIRECT_SYMBOL_FLOW):
                             # SYMBOL -> SYMBOL 的数据流传播
                             if v.node_type != SFG_NODE_KIND.SYMBOL:
                                 continue
-                            v_tag = self.taint_manager.get_symbol_tag(v.node_id)
-                            if (u_tag | v_tag) != v_tag:
-                                self.taint_manager.set_symbol_tag(v.node_id, u_tag | v_tag)
-                                self._record_parent(v, u)
-                                self._enqueue(worklist, in_worklist, v)
+                            self._taint_symbol_node(v, u_tag, instance, worklist, in_worklist, full=u_is_full)
 
     def _propagate_from_state(self, u, u_tag, worklist, in_worklist):
         """处理从 STATE 节点向下的传播"""
-        full_tainted = getattr(self, "_full_tainted_states", None)
-        # 1. 传播到指向该值的变量及父容器 (逆向回溯；不将父容器标记为整对象污染，避免扩散到兄弟字段)
-        for instance in [u]:
-            for v in self.sfg.predecessors(instance):
-                edge_data = self.sfg.get_edge_data(v, instance)
-                if edge_data:
-                    for data in edge_data.values():
-                        if data.edge_type in (SFG_EDGE_KIND.SYMBOL_STATE, SFG_EDGE_KIND.STATE_INCLUSION):
-                            if v.node_type == SFG_NODE_KIND.SYMBOL:
-                                v_tag = self.taint_manager.get_symbol_tag(v.node_id)
-                                if (u_tag | v_tag) != v_tag:
-                                    self.taint_manager.set_symbol_tag(v.node_id, u_tag | v_tag)
-                                    self._record_parent(v, u)
-                                    self._enqueue(worklist, in_worklist, v)
-                            elif v.node_type == SFG_NODE_KIND.STATE:
-                                v_tag = self.taint_manager.get_state_tag(v.node_id)
-                                if (u_tag | v_tag) != v_tag:
-                                    self.taint_manager.set_states_tag([v.node_id], u_tag | v_tag)
-                                    self._record_parent(v, u)
-                                    self._enqueue(worklist, in_worklist, v)
+        full_states = getattr(self, "_full_tainted_states", None)
+        u_is_full = True if full_states is None else (u.node_id in full_states)
+        # 1. 传播到指向该值的变量及父容器 (逆向回溯；父容器只记部分污染，避免扩散到兄弟字段)
+        for v in self.sfg.predecessors(u):
+            edge_data = self.sfg.get_edge_data(v, u)
+            if edge_data:
+                for data in edge_data.values():
+                    if data.edge_type == SFG_EDGE_KIND.SYMBOL_STATE and v.node_type == SFG_NODE_KIND.SYMBOL:
+                        self._taint_symbol_node(v, u_tag, u, worklist, in_worklist, full=u_is_full)
+                    elif data.edge_type == SFG_EDGE_KIND.STATE_INCLUSION and v.node_type == SFG_NODE_KIND.STATE:
+                        self._taint_state_node(v, u_tag, u, worklist, in_worklist, full=False)
 
         # 2. 仅当当前 state 本身是被整对象污染时，才向下传播到其包含的子状态 (inclusion)
-        if full_tainted is not None and u.node_id not in full_tainted:
+        if not u_is_full:
             return
         for instance in self._node_family(u):
             for v in self.sfg.successors(instance):
@@ -198,67 +252,79 @@ class PathFinder:
                     if edge_data:
                         for data in edge_data.values():
                             if data.edge_type in (SFG_EDGE_KIND.STATE_INCLUSION,
-                                                                SFG_EDGE_KIND.INDIRECT_STATE_INCLUSION):
-                                v_tag = self.taint_manager.get_state_tag(v.node_id)
-                                if (u_tag | v_tag) != v_tag:
-                                    self.taint_manager.set_states_tag([v.node_id], u_tag | v_tag)
-                                    if full_tainted is not None:
-                                        full_tainted.add(v.node_id)
-                                    self._record_parent(v, u)
-                                    self._enqueue(worklist, in_worklist, v)
+                                                  SFG_EDGE_KIND.INDIRECT_STATE_INCLUSION):
+                                self._taint_state_node(v, u_tag, u, worklist, in_worklist, full=True)
 
     def _propagate_from_stmt(self, u, u_tag, worklist, in_worklist):
         """处理从 STMT 节点向下的传播"""
         # 根据规则判断语句是否传播污点
-        if self.rule_applier.apply_propagation_rules(u):
-            for v in self.sfg.successors(u):
-                edge_data = self.sfg.get_edge_data(u, v)
-                if edge_data:
-                    for data in edge_data.values():
-                        # 传播到该语句定义的变量
-                        if data.edge_type == SFG_EDGE_KIND.SYMBOL_IS_DEFINED:
-                            v_tag = self.taint_manager.get_symbol_tag(v.node_id)
-                            if (u_tag | v_tag) != v_tag:
-                                self.taint_manager.set_symbol_tag(v.node_id, u_tag | v_tag)
-                                self._record_parent(v, u)
-                                # 只有当目标 SYMBOL 的 tag 发生变化时才入队，避免环路导致无限传播。
-                                self._enqueue(worklist, in_worklist, v)
-                            else:
-                                # 逻辑补丁：如果该 SYMBOL 已经带着相同 tag，但本轮从未被处理过，
-                                # 仍需入队一次以触发其后继 STMT 的分析（否则可能“永远不入队”）。
-                                if getattr(self, "_processed_nodes", None) is not None and v not in self._processed_nodes:
-                                    self._record_parent(v, u)
-                                    self._enqueue(worklist, in_worklist, v)
-            # object_call_stmt: target = receiver.name(args)
-            # 当 args 携带污点时，receiver 也可能被副作用污染（常见于可变对象的 method call）。
-            # 在 SFG 中 receiver_symbol 是该 STMT 的前驱（SYMBOL_IS_USED, pos==0），这里将 u_tag 回写到 receiver。
-            if getattr(u, "name", None) == "object_call_stmt":
-                for pred in self.sfg.predecessors(u):
-                    edge_data = self.sfg.get_edge_data(pred, u)
-                    if not edge_data:
+        if not self.rule_applier.apply_propagation_rules(u):
+            return
+
+        full_syms = getattr(self, "_full_tainted_symbols", None)
+        full_used_tag = 0
+        recv_is_full = False
+        for pred in self.sfg.predecessors(u):
+            if pred.node_type != SFG_NODE_KIND.SYMBOL:
+                continue
+            edge_data = self.sfg.get_edge_data(pred, u)
+            if not edge_data:
+                continue
+            for data in edge_data.values():
+                if data is None or data.edge_type != SFG_EDGE_KIND.SYMBOL_IS_USED:
+                    continue
+                pred_tag = self.taint_manager.get_symbol_node_tag(pred)
+                if pred_tag == 0:
+                    continue
+                pred_full = True if full_syms is None else (TaintEnv.symbol_node_key(pred) in full_syms)
+                if pred_full:
+                    full_used_tag |= pred_tag
+                    if getattr(data, "pos", -1) == 0:
+                        recv_is_full = True
+
+        op = getattr(u, "name", None)
+        if op in ("field_read", "array_read"):
+            if full_used_tag == 0:
+                return
+            prop_tag = full_used_tag
+            defined_is_full = True
+        elif op in ("field_write", "record_write", "array_write", "array_append"):
+            prop_tag = u_tag
+            defined_is_full = recv_is_full
+        else:
+            prop_tag = u_tag
+            defined_is_full = (full_used_tag != 0)
+
+        processed = getattr(self, "_processed_nodes", None)
+        for v in self.sfg.successors(u):
+            edge_data = self.sfg.get_edge_data(u, v)
+            if edge_data:
+                for data in edge_data.values():
+                    # 传播到该语句定义的变量
+                    if data.edge_type == SFG_EDGE_KIND.SYMBOL_IS_DEFINED:
+                        changed = self._taint_symbol_node(v, prop_tag, u, worklist, in_worklist, full=defined_is_full)
+                        if not changed and processed is not None and v not in processed:
+                            self._record_parent(v, u)
+                            self._enqueue(worklist, in_worklist, v)
+        # object_call_stmt: target = receiver.name(args)
+        # 当 args 携带污点时，receiver 也可能被副作用污染（仅标记部分污染，避免误伤其他字段）。
+        if op == "object_call_stmt":
+            for pred in self.sfg.predecessors(u):
+                edge_data = self.sfg.get_edge_data(pred, u)
+                if not edge_data:
+                    continue
+                for data in edge_data.values():
+                    if not data or data.edge_type != SFG_EDGE_KIND.SYMBOL_IS_USED:
                         continue
-                    for data in edge_data.values():
-                        weight = data
-                        if not weight:
-                            continue
-                        if weight.edge_type != SFG_EDGE_KIND.SYMBOL_IS_USED:
-                            continue
-                        # object_call 的 receiver 占用 pos==0
-                        if getattr(weight, "pos", -1) != 0:
-                            continue
-                        if pred.node_type != SFG_NODE_KIND.SYMBOL:
-                            continue
-                        pred_tag = self.taint_manager.get_symbol_tag(pred.node_id)
-                        if (u_tag | pred_tag) != pred_tag:
-                            self.taint_manager.set_symbol_tag(pred.node_id, u_tag | pred_tag)
-                            self._record_parent(pred, u)
-                            self._enqueue(worklist, in_worklist, pred)
-                        else:
-                            if getattr(self, "_processed_nodes", None) is not None and pred not in self._processed_nodes:
-                                self._record_parent(pred, u)
-                                self._enqueue(worklist, in_worklist, pred)
-                        # receiver 只有一个，找到即可
-                        break
+                    if getattr(data, "pos", -1) != 0:
+                        continue
+                    if pred.node_type != SFG_NODE_KIND.SYMBOL:
+                        continue
+                    changed = self._taint_symbol_node(pred, u_tag, u, worklist, in_worklist, full=False)
+                    if not changed and processed is not None and pred not in processed:
+                        self._record_parent(pred, u)
+                        self._enqueue(worklist, in_worklist, pred)
+                    break
 
 
     def propagate_taint(self, source):
@@ -276,9 +342,7 @@ class PathFinder:
         self._processed_nodes = set()
         self._taint_parents = {}
         self._full_tainted_states = set()
-        # 建立 node_id -> 节点实例列表 的索引：SFG 中同一符号/状态可能存在
-        # 带 context_id 与不带 context_id 的两个实例，出边只挂在其中一个实例上，
-        # 遍历时需按 node_id 聚合才能不漏边（详见 _node_family）。
+        self._full_tainted_symbols = set()
         self._ensure_node_id_index()
         self._init_source_contamination(source, tag, worklist, in_worklist)
 
@@ -306,6 +370,7 @@ class PathFinder:
         # 清理本轮处理集，保留 _taint_parents 供随后 reconstruct_define_use_path 回溯真实见证路径
         self._processed_nodes = set()
         self._full_tainted_states = set()
+        self._full_tainted_symbols = set()
         return tag
 
     def _trace_parents_path(self, source, sink):
@@ -926,17 +991,22 @@ class TaintRuleApplier:
 def build_sarif_report(flow_json: list[dict]) -> dict:
     rules_by_id = {}
     results = []
+    seen_results = set()
     for flow in flow_json:
         rule_id = flow.get("vuln_type") or "TAINT_FLOW"
+        source_file = flow.get("source_file_path") or ""
+        sink_file = flow.get("sink_file_path") or ""
+        source_line = max(1, int(flow.get("source_line") or 1))
+        sink_line = max(1, int(flow.get("sink_line") or 1))
+        dedup_key = (rule_id, source_file, source_line, sink_file, sink_line)
+        if dedup_key in seen_results:
+            continue
+        seen_results.add(dedup_key)
         if rule_id not in rules_by_id:
             rules_by_id[rule_id] = {
                 "id": rule_id,
                 "shortDescription": {"text": rule_id},
             }
-        source_file = flow.get("source_file_path") or ""
-        sink_file = flow.get("sink_file_path") or ""
-        source_line = max(1, int(flow.get("source_line") or 1))
-        sink_line = max(1, int(flow.get("sink_line") or 1))
         thread_locations = []
         for step in flow.get("data_flow") or ():
             step_line = max(1, int(step.get("start_line") or 1))
@@ -1110,7 +1180,7 @@ class TaintAnalysis:
 
     def get_symbol_with_states_tag(self, symbol_node):
         """获取 symbol 节点及其指向的所有 state 节点的污点标记总和"""
-        tag = self.taint_manager.get_symbol_tag(symbol_node.node_id)
+        tag = self.taint_manager.get_symbol_node_tag(symbol_node)
         for v in self.sfg.successors(symbol_node):
             v_edge_data = self.sfg.get_edge_data(symbol_node, v)
             if v_edge_data:
@@ -1393,6 +1463,20 @@ class TaintAnalysis:
 
             flows = self.find_flows(sources, sinks)
             all_flows.extend(flows)
+
+        if all_flows:
+            deduped = {}
+            for flow in all_flows:
+                key = (flow.source_stmt_id, flow.sink_stmt_id, flow.vuln_type or "")
+                prev = deduped.get(key)
+                if prev is None:
+                    deduped[key] = flow
+                else:
+                    prev_len = len(prev.parent_to_source) + len(prev.parent_to_sink)
+                    cur_len = len(flow.parent_to_source) + len(flow.parent_to_sink)
+                    if cur_len > prev_len:
+                        deduped[key] = flow
+            all_flows = list(deduped.values())
 
         if len(all_flows) == 0:
             if not self.options.quiet:

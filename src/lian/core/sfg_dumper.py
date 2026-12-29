@@ -278,7 +278,8 @@ class SFGDumper:
         if self.taint_manager is not None:
             try:
                 if node_type == SFG_NODE_KIND.SYMBOL:
-                    tag = self.taint_manager.get_symbol_tag(node.node_id)
+                    get_node_tag = getattr(self.taint_manager, "get_symbol_node_tag", None)
+                    tag = get_node_tag(node) if callable(get_node_tag) else self.taint_manager.get_symbol_tag(node.node_id)
                     if tag:
                         attrs["fillcolor"] = "#FDEDEC"
                         attrs["color"] = "#C0392B"

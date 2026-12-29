@@ -57,11 +57,12 @@ class TestMultilangE2E(unittest.TestCase):
                 "    data = get_src()\n"
                 "    box = Box()\n"
                 "    box.secret = wrap(data)\n"
+                "    box.clean = 'safe'\n"
                 "    sink_vuln(box.secret)\n"
+                "    sink_clean(box.clean)\n"
+                "    sink_whole(box)\n"
                 "    safe = sanitize(data)\n"
-                "    sink_sanitized(safe)\n"
-                "    clean = 'safe'\n"
-                "    sink_clean(clean)\n\n"
+                "    sink_sanitized(safe)\n\n"
                 "main()\n",
             )
             self._write_file(
@@ -82,13 +83,17 @@ class TestMultilangE2E(unittest.TestCase):
                 '      target: ["%arg0"]\n'
                 "      vuln_type: SQLI\n"
                 "    - operation: call_stmt\n"
-                "      name: sink_sanitized\n"
-                '      target: ["%arg0"]\n'
-                "      vuln_type: FALSE_POS_SANITIZED\n"
-                "    - operation: call_stmt\n"
                 "      name: sink_clean\n"
                 '      target: ["%arg0"]\n'
-                "      vuln_type: FALSE_POS_CLEAN\n",
+                "      vuln_type: FALSE_POS_SIBLING\n"
+                "    - operation: call_stmt\n"
+                "      name: sink_whole\n"
+                '      target: ["%arg0"]\n'
+                "      vuln_type: WHOLE_OBJ\n"
+                "    - operation: call_stmt\n"
+                "      name: sink_sanitized\n"
+                '      target: ["%arg0"]\n'
+                "      vuln_type: FALSE_POS_SANITIZED\n",
             )
             self._write_file(
                 rules_dir,
@@ -117,14 +122,15 @@ class TestMultilangE2E(unittest.TestCase):
             sink_lines = {fl["sink_line"] for fl in flows}
 
             self.assertIn("SQLI", rule_ids, f"Expected SQLI flow, got {results}")
+            self.assertIn("WHOLE_OBJ", rule_ids, f"Expected WHOLE_OBJ flow, got {results}")
+            self.assertNotIn("FALSE_POS_SIBLING", rule_ids, f"Sibling field leaked: {results}")
             self.assertNotIn("FALSE_POS_SANITIZED", rule_ids, f"Sanitizer failed: {results}")
-            self.assertNotIn("FALSE_POS_CLEAN", rule_ids, f"Unrelated clean var reported: {results}")
-            self.assertIn(10, sink_lines, f"Expected sink_vuln line 10 in {flows}")
-            self.assertNotIn(12, sink_lines, f"Sanitized line 12 reported: {flows}")
-            self.assertNotIn(14, sink_lines, f"Clean line 14 reported: {flows}")
+            self.assertEqual(len(flows), 2, f"Expected deduplicated 2 flows, got {flows}")
+            self.assertEqual(len(results), 2, f"Expected deduplicated 2 SARIF results, got {results}")
+            self.assertEqual(sink_lines, {11, 13}, f"Unexpected sink lines in {flows}")
             self.assertTrue(any("codeFlows" in r for r in results if r["ruleId"] == "SQLI"))
 
-    def test_javascript_taint_e2e_flow_and_clean_isolation(self):
+    def test_javascript_taint_e2e_flow_and_clean_reassignment(self):
         with tempfile.TemporaryDirectory() as tmp:
             proj = os.path.join(tmp, "proj")
             ws_root = os.path.join(tmp, "ws")
@@ -141,8 +147,9 @@ class TestMultilangE2E(unittest.TestCase):
                 "  const holder = { data: forward(raw) };\n"
                 "  const payload = `q=${holder.data}`;\n"
                 "  sinkJsVuln(payload);\n"
-                '  const clean = "safe";\n'
-                "  sinkJsSafe(clean);\n"
+                "  let x = raw;\n"
+                '  x = "safe";\n'
+                "  sinkJsSafe(x);\n"
                 "}\n"
                 "main();\n",
             )
@@ -166,7 +173,7 @@ class TestMultilangE2E(unittest.TestCase):
                 "    - operation: call_stmt\n"
                 "      name: sinkJsSafe\n"
                 '      target: ["%arg0"]\n'
-                "      vuln_type: FALSE_POS_CLEAN\n",
+                "      vuln_type: FALSE_POS_REASSIGN\n",
             )
 
             self._run_lian([
@@ -186,9 +193,10 @@ class TestMultilangE2E(unittest.TestCase):
             sink_lines = {fl["sink_line"] for fl in flows}
 
             self.assertIn("XSS", rule_ids, f"Expected XSS flow, got {results}")
-            self.assertNotIn("FALSE_POS_CLEAN", rule_ids, f"Clean var leaked: {results}")
-            self.assertIn(8, sink_lines, f"Expected sinkJsVuln line 8 in {flows}")
-            self.assertNotIn(10, sink_lines, f"Clean line 10 reported: {flows}")
+            self.assertNotIn("FALSE_POS_REASSIGN", rule_ids, f"Reassigned clean value leaked: {results}")
+            self.assertEqual(len(flows), 1, f"Expected deduplicated 1 flow, got {flows}")
+            self.assertEqual(len(results), 1, f"Expected deduplicated 1 SARIF result, got {results}")
+            self.assertEqual(sink_lines, {8}, f"Unexpected sink lines in {flows}")
 
     def test_java_and_c_multifile_analysis_and_lazy_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
