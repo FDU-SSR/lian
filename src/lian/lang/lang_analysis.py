@@ -484,7 +484,7 @@ class LangAnalysis:
         3. 执行解析和扁平化处理
         4. 导出最终分析结果
         """
-        if not self.options.quiet:
+        if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
             print("\n###########  # Language Parsing #  ###########")
 
         gir_parser = GIRParser(

@@ -1053,6 +1053,8 @@ class TaintAnalysis:
         self.rule_manager = RuleManager(options.default_settings)
         self.current_entry_point = -1
         self.sfg = None
+        self.flows = []
+        self.flow_json = []
         self.rule_applier = TaintRuleApplier(self)
         self.path_finder = PathFinder(self)
 
@@ -1318,12 +1320,26 @@ class TaintAnalysis:
                 taint_manager=taint_manager,
             )
 
+    def _format_display_path(self, path: str) -> str:
+        if not path:
+            return "<unknown>"
+        workspace = getattr(self.options, "workspace", "") or ""
+        src_root = os.path.join(workspace, config.SOURCE_CODE_DIR)
+        try:
+            abs_path = os.path.abspath(path)
+            if workspace and os.path.commonpath([os.path.abspath(src_root), abs_path]) == os.path.abspath(src_root):
+                return os.path.relpath(abs_path, src_root)
+            if workspace and os.path.commonpath([os.path.abspath(workspace), abs_path]) == os.path.abspath(workspace):
+                return os.path.relpath(abs_path, workspace)
+        except ValueError:
+            pass
+        return os.path.basename(path) or path
+
     def print_and_write_flows(self, flows):
         quiet = getattr(self.options, "quiet", False)
-        if not quiet:
-            print(f"Found {len(flows)} taint flows.")
+        output_format = getattr(self.options, "output_format", "text")
         flow_json = []
-        # 打印所有的污点流
+        summary_entries = []
         for each_flow in flows:
             source_stmt = self.loader.get_stmt_gir(each_flow.source_stmt_id)
             source_gir = get_gir_str(source_stmt) if source_stmt is not None else ""
@@ -1342,41 +1358,28 @@ class TaintAnalysis:
             sink_unit_id = self.loader.convert_stmt_id_to_unit_id(each_flow.sink_stmt_id)
             sink_file_path = self.loader.convert_unit_id_to_unit_path(sink_unit_id)
 
-            if not quiet:
-                print(f"Found a flow to sink {sink_gir} on line {sink_line_no + 1}")
-                print("\tSource :", source_gir, f"(in {source_method_name})")
-
             line_no = -1
-            path_parent_source_node_list = []
             path_parent_source_file_node_list = []
             for node in reversed(each_flow.parent_to_source):
                 stmt_id = node.def_stmt_id
                 stmt = self.loader.get_stmt_gir(stmt_id)
-                # 框架调用模型可能产生无源码位置的合成状态；它们不应出现在源码路径中。
                 if stmt is None or not isinstance(stmt.start_row, (int, float)) or not math.isfinite(stmt.start_row):
                     continue
                 if stmt.start_row == line_no:
                     continue
                 line_no = stmt.start_row
                 gir_str = get_gir_str(stmt)
-
-                method_id = self.loader.convert_stmt_id_to_method_id(stmt_id)
-                method_name = self.loader.convert_method_id_to_method_name(method_id)
-                path_node = "(" + gir_str + ")" + " on line " + str(int(line_no) + 1)
                 unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
                 file_path = self.loader.convert_unit_id_to_unit_path(unit_id)
-                path_node_in_file = {
+                path_parent_source_file_node_list.append({
                     "start_line": int(stmt.start_row + 1),
                     "end_line": int(stmt.end_row + 1) if isinstance(stmt.end_row, (int, float)) and math.isfinite(stmt.end_row) else int(stmt.start_row + 1),
                     "file_path": file_path,
                     "gir": gir_str,
                     "stmt_id": int(stmt_id),
-                }
-                path_parent_source_node_list.append(path_node)
-                path_parent_source_file_node_list.append(path_node_in_file)
+                })
 
             last_loc = None
-            path_parent_sink_node_list = []
             path_parent_sink_file_node_list = []
             for node in each_flow.parent_to_sink:
                 stmt_id = node.def_stmt_id
@@ -1389,30 +1392,19 @@ class TaintAnalysis:
                 if loc == last_loc:
                     continue
                 last_loc = loc
-                line_no = stmt.start_row
                 gir_str = get_gir_str(stmt)
-
-                method_id = self.loader.convert_stmt_id_to_method_id(stmt_id)
-                method_name = self.loader.convert_method_id_to_method_name(method_id)
-                path_node = "(" + gir_str + ")" + " on line " + str(int(line_no) + 1)
-                path_node_in_file = {
+                path_parent_sink_file_node_list.append({
                     "start_line": int(stmt.start_row + 1),
                     "end_line": int(stmt.end_row + 1) if isinstance(stmt.end_row, (int, float)) and math.isfinite(stmt.end_row) else int(stmt.start_row + 1),
                     "file_path": file_path,
                     "gir": gir_str,
                     "stmt_id": int(stmt_id),
-                }
-                path_parent_sink_node_list.append(path_node)
-                path_parent_sink_file_node_list.append(path_node_in_file)
+                })
 
-            if not self.is_sublist(path_parent_source_node_list, path_parent_sink_node_list):
-                path_parent_sink_node_list = path_parent_source_node_list + path_parent_sink_node_list
             if not self.is_sublist(path_parent_source_file_node_list, path_parent_sink_file_node_list):
                 path_parent_sink_file_node_list = path_parent_source_file_node_list + path_parent_sink_file_node_list
-            if not quiet:
-                print("\t\tData Flow:", path_parent_sink_node_list)
 
-            flow_json.append({
+            item = {
                 "source_stmt_id": int(each_flow.source_stmt_id),
                 "sink_stmt_id": int(each_flow.sink_stmt_id),
                 "source": source_gir,
@@ -1423,25 +1415,56 @@ class TaintAnalysis:
                 "sink_file_path": sink_file_path,
                 "data_flow": path_parent_sink_file_node_list,
                 "vuln_type": each_flow.vuln_type,
-            })
+            }
+            flow_json.append(item)
+            summary_entries.append((item, source_method_name))
 
+        self.flow_json = flow_json
         output_dir = os.path.join(self.options.workspace, config.TAINT_OUTPUT_DIR)
         os.makedirs(output_dir, exist_ok=True)
         output_file = os.path.join(output_dir, "taint_data_flow.json")
         with open(output_file, "w", encoding="utf-8") as f:
             json.dump(flow_json, f, ensure_ascii=False, indent=2)
+        sarif_file = None
         if getattr(self.options, "sarif", False):
             sarif_file = os.path.join(output_dir, "taint_results.sarif")
             with open(sarif_file, "w", encoding="utf-8") as f:
                 json.dump(build_sarif_report(flow_json), f, ensure_ascii=False, indent=2)
-        if not quiet:
-            print(f"Wrote taint data flows to {output_file}")
+
+        if quiet:
+            return
+        if output_format == "json":
+            print(json.dumps(flow_json, ensure_ascii=False, indent=2))
+            return
+        if output_format == "sarif":
+            print(json.dumps(build_sarif_report(flow_json), ensure_ascii=False, indent=2))
+            return
+
+        print(f"\nFound {len(flow_json)} taint finding(s):")
+        for idx, (item, source_method_name) in enumerate(summary_entries, start=1):
+            vuln_label = item["vuln_type"] or "TAINT_FLOW"
+            src_rel = self._format_display_path(item["source_file_path"])
+            sink_rel = self._format_display_path(item["sink_file_path"])
+            print(f"  [{idx}] [{vuln_label}] {src_rel}:{item['source_line']} -> {sink_rel}:{item['sink_line']}")
+            print(f"      Source: {item['source']} (in {source_method_name})")
+            print(f"      Sink  : {item['sink']}")
+            steps = [
+                f"{os.path.basename(step['file_path'])}:{step['start_line']}"
+                for step in item["data_flow"]
+                if step.get("file_path")
+            ]
+            if steps:
+                print(f"      Path  : {' -> '.join(steps)}")
+        print(f"Results written to: {output_file}")
+        if sarif_file:
+            print(f"SARIF written to: {sarif_file}")
 
     def is_sublist(self, sub, lst):
         return str(sub)[1:-1] in str(lst)[1:-1]
 
     def run(self):
-        if not self.options.quiet:
+        output_format = getattr(self.options, "output_format", "text")
+        if not self.options.quiet and output_format == "text":
             print("\n########### # Phase IV: Taint Analysis # ##########")
 
         all_flows = []
@@ -1478,9 +1501,9 @@ class TaintAnalysis:
                         deduped[key] = flow
             all_flows = list(deduped.values())
 
+        self.flows = all_flows
         if len(all_flows) == 0:
-            if not self.options.quiet:
-                print("No taint flows found.")
+            self.flow_json = []
             workspace = getattr(self.options, "workspace", None)
             if workspace:
                 output_dir = os.path.join(workspace, config.TAINT_OUTPUT_DIR)
@@ -1490,6 +1513,13 @@ class TaintAnalysis:
                 if getattr(self.options, "sarif", False):
                     with open(os.path.join(output_dir, "taint_results.sarif"), "w", encoding="utf-8") as f:
                         json.dump(build_sarif_report([]), f, ensure_ascii=False, indent=2)
+            if not self.options.quiet:
+                if output_format == "json":
+                    print("[]")
+                elif output_format == "sarif":
+                    print(json.dumps(build_sarif_report([]), ensure_ascii=False, indent=2))
+                else:
+                    print("No taint findings found.")
         else:
             self.print_and_write_flows(all_flows)
 

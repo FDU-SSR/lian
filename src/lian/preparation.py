@@ -74,12 +74,16 @@ class WorkspaceBuilder:
                 util.error_and_quit(f"Failed to delete {file_path}. Reason: {e}")
 
     def prepare_directory(self, path):
-        if not self.options.quiet:
+        verbose = (
+            not self.options.quiet
+            and getattr(self.options, "output_format", "text") == "text"
+        )
+        if verbose:
             print(f"The workspace directory : {path}")
 
         if not os.path.exists(path):
             os.makedirs(path)
-            if not self.options.quiet:
+            if verbose:
                 print(f"Directory created at: {path}")
             return
 
@@ -93,7 +97,7 @@ class WorkspaceBuilder:
             if not self.options.incremental:
                 util.error_and_quit(f"The target directory already exists. Use --force/-f to overwrite.")
         else:
-            if not self.options.quiet:
+            if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                 util.warn(f"With the force mode flag, the workspace is being rewritten")
 
             self.prepare_directory(path)

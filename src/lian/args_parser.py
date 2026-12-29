@@ -3,7 +3,7 @@
 import sys
 import argparse
 import types
-from lian.config import config
+from lian.config import config, lang_config
 from lian.util import util
 
 class ArgsParser:
@@ -39,7 +39,7 @@ class ArgsParser:
             parser.add_argument("-c", "--cores", default=1, type=int, help="Configure the available CPU cores")
             parser.add_argument("--android", action="store_true", help="Enable the Android analysis mode")
             parser.add_argument("-e", "--event-handlers", default=[], action='append', help="Config the event handlers dir")
-            parser.add_argument('-l', "--lang", default="", type=str, help='programming lang', required=True)
+            parser.add_argument('-l', "--lang", default="", type=str, help='Target language(s), comma-separated (auto-detected when omitted)')
             parser.add_argument("--strict-parse-mode", action="store_true", help="Enable the strict way to parse code")
             parser.add_argument("-inc", "--incremental", action="store_true", help="Reuse previous analysis results for GIR, scope and cfg")
             parser.add_argument("--default-settings", type=str, help="Specify the default settings folder")
@@ -52,6 +52,8 @@ class ArgsParser:
 
             parser.add_argument("--nomock", action="store_true", help="Disable the external processing module")
             parser.add_argument("--sarif", action="store_true", help="Also export taint flows in SARIF 2.1.0 format")
+            parser.add_argument("--format", dest="output_format", choices=["text", "json", "sarif"], default="text", help="Terminal output format for taint findings (default: text)")
+            parser.add_argument("--fail-on-finding", action="store_true", help="Exit with code 2 when taint analysis reports any findings")
 
         return self
 
@@ -89,6 +91,8 @@ class ArgsParser:
             enable_context_budget = False,
             strict_parse_mode = False,
             sarif = False,
+            output_format = "text",
+            fail_on_finding = False,
         )
 
     def print_help(self):
@@ -99,7 +103,7 @@ class ArgsParser:
         if not self.options.sub_command:
             correctness = False
         else:
-            if not self.options.lang:
+            if self.options.sub_command != "taint" and not self.options.lang:
                 correctness = False
             elif self.options.sub_command != "taint" and not self.options.in_path:
                 correctness = False
@@ -112,16 +116,25 @@ class ArgsParser:
             sys.exit(1)
 
     def adjust_lang(self):
-        self.options.lang = self.options.lang.split(",")
-        if len(self.options.lang) == 0:
-            util.error_and_quit("The target lang should be specified.")
+        if self.options.lang:
+            lang_list = [item.strip() for item in self.options.lang.split(",") if item.strip()]
+            if not lang_list:
+                util.error_and_quit("The target lang should be specified.")
+            self.options.lang = lang_list
+            return
 
-        lang_list = []
-        for lang_option in self.options.lang:
-            lang_option = lang_option.strip()
-            if lang_option:
-                lang_list.append(lang_option)
-        self.options.lang = lang_list
+        if self.options.sub_command != "taint" and self.options.in_path:
+            detected = lang_config.detect_languages(self.options.in_path)
+            if not detected:
+                util.error_and_quit(
+                    f"No supported source files found in {self.options.in_path}. "
+                    "Specify target language explicitly with -l <lang>."
+                )
+            self.options.lang = detected
+            self.options._auto_detected_lang = True
+            return
+
+        self.options.lang = []
 
     def parse_cmds(self):
         args = self.main_parser.parse_args()

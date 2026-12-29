@@ -210,7 +210,7 @@ class P1BasicSemanticAnalysis:
         return False
 
     def run(self):
-        if not self.options.quiet:
+        if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
             print("\n###########  # Phase I: Basic Analysis #  ###########")
         unit_list = []
         # Analyze each unit's scope hierarchy and entry points

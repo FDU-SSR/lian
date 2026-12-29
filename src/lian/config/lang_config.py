@@ -86,6 +86,69 @@ for lang in LANG_TABLE:
 
 LANG_EXTENSIONS = {}
 EXTENSIONS_LANG = {}
+AUTO_DETECT_SKIP_DIRS = {
+    ".git", ".hg", ".svn", "__pycache__", "node_modules",
+    ".venv", "venv", "lian_workspace", "dist", "build",
+}
+AUTO_DETECT_EXCLUDED_LANGS = {"abc"}
+
+
+def detect_languages(in_paths) -> list[str]:
+    if isinstance(in_paths, str):
+        paths = [in_paths]
+    else:
+        paths = list(in_paths or ())
+
+    ext_to_lang = {}
+    for entry in LANG_TABLE:
+        if entry.name in AUTO_DETECT_EXCLUDED_LANGS:
+            continue
+        for ext in (entry.extension or ()):
+            ext_to_lang.setdefault(ext.lower(), entry.name)
+
+    cpp_exts = {".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".ii"}
+    found_exts = set()
+
+    def _scan(path: str):
+        if not path or os.path.islink(path):
+            return
+        if os.path.isfile(path):
+            ext = os.path.splitext(path)[1].lower()
+            if ext in ext_to_lang:
+                found_exts.add(ext)
+            return
+        if not os.path.isdir(path):
+            return
+        stack = [path]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for item in it:
+                        if item.is_dir(follow_symlinks=False):
+                            if item.name not in AUTO_DETECT_SKIP_DIRS:
+                                stack.append(item.path)
+                        elif item.is_file(follow_symlinks=False):
+                            ext = os.path.splitext(item.name)[1].lower()
+                            if ext in ext_to_lang:
+                                found_exts.add(ext)
+            except OSError:
+                continue
+
+    for p in paths:
+        _scan(p)
+
+    detected = set()
+    has_c = ".c" in found_exts or ".i" in found_exts
+    has_cpp = bool(found_exts & cpp_exts)
+    for ext in found_exts:
+        if ext == ".h":
+            detected.add("cpp" if (has_cpp and not has_c) else "c")
+        else:
+            detected.add(ext_to_lang[ext])
+    return sorted(detected)
+
+
 def update_lang_extensions(lang_table, lang_list):
     global LANG_EXTENSIONS
     global EXTENSIONS_LANG

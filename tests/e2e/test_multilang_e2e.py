@@ -263,6 +263,67 @@ class TestMultilangE2E(unittest.TestCase):
             finally:
                 loader.close()
 
+    def test_cli_auto_detect_lang_format_json_and_fail_on_finding(self):
+        import io
+        from contextlib import redirect_stdout
+        from lian.main import main as cli_main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = os.path.join(tmp, "proj")
+            ws_root = os.path.join(tmp, "ws")
+            rules_dir = os.path.join(tmp, "rules")
+            clean_rules_dir = os.path.join(tmp, "clean_rules")
+
+            self._write_file(
+                proj,
+                "app.py",
+                "def main():\n"
+                "    data = get_src()\n"
+                "    sink_vuln(data)\n\n"
+                "main()\n",
+            )
+            self._write_file(
+                rules_dir,
+                "source.yaml",
+                "- lang: python\n  rules:\n    - operation: call_stmt\n      name: get_src\n",
+            )
+            self._write_file(
+                rules_dir,
+                "sink.yaml",
+                "- lang: python\n  rules:\n    - operation: call_stmt\n      name: sink_vuln\n"
+                '      target: ["%arg0"]\n      vuln_type: CMDI\n',
+            )
+            self._write_file(clean_rules_dir, "source.yaml", "[]\n")
+            self._write_file(clean_rules_dir, "sink.yaml", "[]\n")
+
+            # semantic WITHOUT -l (auto-detects python)
+            self._run_lian([
+                "lian", "semantic", "--enable-p2", "--nomock", "-q", "-f", "-w", ws_root, proj,
+            ])
+            real_ws = os.path.join(ws_root, "lian_workspace")
+
+            # taint WITHOUT -l (infers python from workspace) + --format json + --fail-on-finding
+            buf = io.StringIO()
+            with patch.object(sys, "argv", [
+                "lian", "taint", "--format", "json", "--fail-on-finding",
+                "--default-settings", rules_dir, "-w", real_ws,
+            ]), redirect_stdout(buf):
+                with self.assertRaises(SystemExit) as ctx:
+                    cli_main()
+            self.assertEqual(ctx.exception.code, 2)
+            parsed = json.loads(buf.getvalue())
+            self.assertEqual(len(parsed), 1)
+            self.assertEqual(parsed[0]["vuln_type"], "CMDI")
+
+            # clean run with --fail-on-finding must NOT exit non-zero
+            buf_clean = io.StringIO()
+            with patch.object(sys, "argv", [
+                "lian", "taint", "--format", "json", "--fail-on-finding",
+                "--default-settings", clean_rules_dir, "-w", real_ws,
+            ]), redirect_stdout(buf_clean):
+                cli_main()
+            self.assertEqual(json.loads(buf_clean.getvalue()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

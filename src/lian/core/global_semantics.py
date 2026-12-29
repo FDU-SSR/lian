@@ -687,7 +687,8 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         configure_state_id_stride(max_next_state_id, 1)
 
     def run(self):
-        if not self.options.quiet:
+        verbose = not self.options.quiet and getattr(self.options, "output_format", "text") == "text"
+        if verbose:
             print("\n########### # Phase III: Global (Top-down) Semantic Analysis ##########")
 
         if not self.options.enable_p2:
@@ -700,10 +701,10 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         else:
             entry_count = len(entry_points)
             for entry_index, entry_point in enumerate(entry_points, start=1):
-                if not self.options.quiet:
+                if verbose:
                     print(f"[P3] entry {entry_index}/{entry_count} started: {entry_point}")
                 self._analyze_single_entry(entry_point)
-                if not self.options.quiet:
+                if verbose:
                     print(f"[P3] entry {entry_index}/{entry_count} completed: {entry_point}")
 
         self.loader.save_call_paths_p3(self.path_manager.paths)

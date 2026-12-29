@@ -209,6 +209,39 @@ class TestEntryPointsAndPreparation(unittest.TestCase):
         indented = "  - lang: python\n    method_name: ind_run\n"
         self.assertEqual(epg._filter_yaml_by_active_langs(indented), indented)
 
+    def test_detect_languages_multilang_skip_dirs_txt_and_headers(self):
+        from lian.config import lang_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Multi-language + .txt (must NOT trigger abc) + skipped dirs
+            for rel in (
+                "app.py",
+                "web/index.js",
+                "README.txt",
+                "node_modules/pkg/dep.ts",
+                ".git/hook.rb",
+                ".venv/lib/site.go",
+            ):
+                p = os.path.join(tmp, rel)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                Path(p).write_text("", encoding="utf-8")
+            self.assertEqual(lang_config.detect_languages(tmp), ["javascript", "python"])
+
+            # .h paired with .cpp only -> cpp
+            cpp_dir = os.path.join(tmp, "cpp_only")
+            os.makedirs(cpp_dir)
+            Path(os.path.join(cpp_dir, "a.hpp")).write_text("", encoding="utf-8")
+            Path(os.path.join(cpp_dir, "b.h")).write_text("", encoding="utf-8")
+            Path(os.path.join(cpp_dir, "c.cpp")).write_text("", encoding="utf-8")
+            self.assertEqual(lang_config.detect_languages(cpp_dir), ["cpp"])
+
+            # .h paired with .c -> c
+            c_dir = os.path.join(tmp, "c_only")
+            os.makedirs(c_dir)
+            Path(os.path.join(c_dir, "a.h")).write_text("", encoding="utf-8")
+            Path(os.path.join(c_dir, "b.c")).write_text("", encoding="utf-8")
+            self.assertEqual(lang_config.detect_languages(c_dir), ["c"])
+
 
 
 if __name__ == "__main__":

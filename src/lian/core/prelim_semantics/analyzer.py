@@ -1041,7 +1041,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
             self._merge_p2_worker_results(results)
 
     def run(self):
-        if not self.options.quiet:
+        if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
             print("\n############ # Phase II: Preliminary (Bottom-up) Analysis # ##########")
 
         # analyze all methods
