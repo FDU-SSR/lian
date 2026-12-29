@@ -1484,6 +1484,13 @@ class TaintAnalysis:
                 taint_manager=taint_manager,
             )
 
+    def _resolve_report_file_path(self, unit_id):
+        unit_info = self.loader.convert_module_id_to_module_info(unit_id)
+        orig_path = getattr(unit_info, "original_path", None) if unit_info is not None else None
+        if isinstance(orig_path, str) and orig_path:
+            return orig_path
+        return self.loader.convert_unit_id_to_unit_path(unit_id)
+
     def _format_display_path(self, path: str) -> str:
         if not path:
             return "<unknown>"
@@ -1495,6 +1502,16 @@ class TaintAnalysis:
                 return os.path.relpath(abs_path, src_root)
             if workspace and os.path.commonpath([os.path.abspath(workspace), abs_path]) == os.path.abspath(workspace):
                 return os.path.relpath(abs_path, workspace)
+            in_paths = getattr(self.options, "in_path", None) or ()
+            if isinstance(in_paths, str):
+                in_paths = (in_paths,)
+            for in_path in in_paths:
+                if not in_path:
+                    continue
+                abs_in = os.path.abspath(in_path)
+                in_dir = os.path.dirname(abs_in) if os.path.isfile(abs_in) else abs_in
+                if os.path.commonpath([in_dir, abs_path]) == in_dir:
+                    return os.path.relpath(abs_path, in_dir)
         except ValueError:
             pass
         return os.path.basename(path) or path
@@ -1518,9 +1535,9 @@ class TaintAnalysis:
             source_line_no = int(src_row) if isinstance(src_row, (int, float)) and math.isfinite(src_row) else -1
 
             source_unit_id = self.loader.convert_stmt_id_to_unit_id(each_flow.source_stmt_id)
-            source_file_path = self.loader.convert_unit_id_to_unit_path(source_unit_id)
+            source_file_path = self._resolve_report_file_path(source_unit_id)
             sink_unit_id = self.loader.convert_stmt_id_to_unit_id(each_flow.sink_stmt_id)
-            sink_file_path = self.loader.convert_unit_id_to_unit_path(sink_unit_id)
+            sink_file_path = self._resolve_report_file_path(sink_unit_id)
 
             line_no = -1
             path_parent_source_file_node_list = []
@@ -1534,7 +1551,7 @@ class TaintAnalysis:
                 line_no = stmt.start_row
                 gir_str = get_gir_str(stmt)
                 unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
-                file_path = self.loader.convert_unit_id_to_unit_path(unit_id)
+                file_path = self._resolve_report_file_path(unit_id)
                 path_parent_source_file_node_list.append({
                     "start_line": int(stmt.start_row + 1),
                     "end_line": int(stmt.end_row + 1) if isinstance(stmt.end_row, (int, float)) and math.isfinite(stmt.end_row) else int(stmt.start_row + 1),
@@ -1551,7 +1568,7 @@ class TaintAnalysis:
                 if stmt is None or not isinstance(stmt.start_row, (int, float)) or not math.isfinite(stmt.start_row):
                     continue
                 unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
-                file_path = self.loader.convert_unit_id_to_unit_path(unit_id)
+                file_path = self._resolve_report_file_path(unit_id)
                 loc = (file_path, stmt.start_row)
                 if loc == last_loc:
                     continue

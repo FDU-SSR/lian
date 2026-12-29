@@ -117,10 +117,8 @@ class UnitLevelIncrementalChecker:
 
     def fetch_gir(self, previous_uid, current_node_id):
         unit_gir_df = self.bak_loader.get_unit_gir(previous_uid)
-        if not unit_gir_df:
-            return current_node_id, None
-        if len(unit_gir_df) == 0:
-            return current_node_id, None
+        if not unit_gir_df or len(unit_gir_df) == 0:
+            return current_node_id, []
         unit_gir_list = [
             {k: v for k, v in stmt.items() if k != "unit_id"}
             for stmt in unit_gir_df.convert_to_dict_list()

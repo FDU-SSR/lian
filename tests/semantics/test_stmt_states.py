@@ -1244,6 +1244,66 @@ class TestBatch2SemanticsAndExternFixes(unittest.TestCase):
             self.assertEqual(st.array, [])
             self.assertEqual(st.tangping_elements, set())
 
+    def test_recursive_field_merge_skips_covered_and_bounds_cycles(self):
+        from lian.common_structs import AccessPoint
+        from lian.config import config
+
+        space = SymbolStateSpace()
+        # (a) P3 covered-fields fast path does not clone
+        child_idx = space.add(State(stmt_id=1, state_id=201))
+        arg_idx = space.add(State(stmt_id=1, state_id=200, fields={"f": {child_idx}}))
+        sum_idx = space.add(State(stmt_id=2, state_id=200, fields={"f": {child_idx}}))
+
+        # (b) Cyclic struct A.next -> B, B.next -> A terminates cleanly
+        a_idx = space.add(State(stmt_id=3, state_id=300))
+        b_idx = space.add(State(stmt_id=4, state_id=301))
+        c_idx = space.add(State(stmt_id=5, state_id=302))
+        d_idx = space.add(State(stmt_id=6, state_id=303))
+        space[a_idx].fields["next"] = {b_idx}
+        space[b_idx].fields["next"] = {a_idx}
+        space[c_idx].fields["next"] = {d_idx}
+        space[d_idx].fields["next"] = {c_idx}
+
+        frame = SimpleNamespace(
+            symbol_state_space=space,
+            stmt_id_to_status={},
+            defined_states={},
+            all_state_defs=set(),
+            state_bit_vector_manager=BitVectorManager(),
+            state_flow_graph=None,
+            frame_stack=ComputeFrameStack(),
+            method_id=1,
+            unit_id=1,
+            lang="c",
+            get_context=lambda: None,
+        )
+        event_manager = EventManager(SimpleNamespace(event_handlers=[]))
+        loader = SimpleNamespace()
+        sa = StmtStates(
+            analysis_phase_id=ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS,
+            event_manager=event_manager,
+            loader=loader,
+            resolver=Resolver(SimpleNamespace(), event_manager, loader),
+            compute_frame=frame,
+            call_graph=None,
+        )
+        status = StmtStatus(stmt_id=10)
+
+        before_len = len(space)
+        covered_res = sa.recursively_collect_children_fields(
+            10, SimpleNamespace(operation="call_stmt"), status,
+            {sum_idx}, {arg_idx}, -1, [AccessPoint(key="x")],
+        )
+        self.assertEqual(covered_res, {arg_idx})
+        self.assertEqual(len(space), before_len)
+
+        cyc_res = sa.recursively_collect_children_fields(
+            11, SimpleNamespace(operation="call_stmt"), status,
+            {c_idx}, {a_idx}, -1, [AccessPoint(key="node")],
+        )
+        self.assertTrue(cyc_res)
+        self.assertLessEqual(len(space) - before_len, 2 * config.MAX_FIELD_MERGE_DEPTH + 10)
+
 
 if __name__ == "__main__":
     unittest.main()

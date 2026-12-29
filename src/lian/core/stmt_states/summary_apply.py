@@ -61,6 +61,8 @@ class SummaryApplyMixin:
         available_state_indexes_cache=None,
         callee_effects=None,
         skip_if_no_effects=True,
+        shared_cache=None,
+        shared_fuse_memo=None,
     ):
         if old_to_latest_old_arg_state is None:
             old_to_latest_old_arg_state = {}
@@ -114,7 +116,8 @@ class SummaryApplyMixin:
         self.merge_callee_arrays_into_arg_state(new_arg_state, callee_state_arrays)
         self.merge_callee_tangping_into_arg_state(new_arg_state, tangping_flag, tangping_elements, stmt_id, callee_id)
         touched_fields = self.merge_callee_fields_into_arg_state(
-            stmt_id, stmt, status, new_arg_state, callee_state_fields, parameter_symbol_id
+            stmt_id, stmt, status, new_arg_state, callee_state_fields, parameter_symbol_id,
+            shared_cache=shared_cache, shared_fuse_memo=shared_fuse_memo,
         )
         if touched_fields:
             self.resolve_anything_in_arg_fields(
@@ -226,12 +229,15 @@ class SummaryApplyMixin:
         arg_state.tangping_elements = self._cap_tangping_elements(arg_state.tangping_elements)
 
     def merge_callee_fields_into_arg_state(
-        self, stmt_id, stmt, status, arg_state: State, callee_state_fields: dict, parameter_symbol_id
+        self, stmt_id, stmt, status, arg_state: State, callee_state_fields: dict, parameter_symbol_id,
+        shared_cache=None, shared_fuse_memo=None,
     ):
         arg_fields = arg_state.fields
         arg_base_access_path = arg_state.access_path
-        shared_cache = {}
-        shared_fuse_memo = {}
+        if shared_cache is None:
+            shared_cache = {}
+        if shared_fuse_memo is None:
+            shared_fuse_memo = {}
         touched_fields = set()
         is_p3 = self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
 
@@ -567,6 +573,8 @@ class SummaryApplyMixin:
             )
 
         callee_effects_cache = {}
+        shared_field_cache = {}
+        shared_fuse_memo = {}
         for each_mapping in parameter_mapping_list:
             if each_mapping.is_default_value:
                 self.apply_default_parameter_mapping(
@@ -628,6 +636,8 @@ class SummaryApplyMixin:
                 old_to_latest_old_arg_state,
                 available_state_indexes_cache,
                 callee_effects=cached_effects,
+                shared_cache=shared_field_cache,
+                shared_fuse_memo=shared_fuse_memo,
             )
 
         self.resolver.update_deferred_index(

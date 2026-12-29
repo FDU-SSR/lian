@@ -126,6 +126,59 @@ class TestIncrementalAnalysis(unittest.TestCase):
             UnitLevelIncrementalChecker._unit_identity_key(js_unit),
         )
 
+    def test_incremental_reuses_empty_file_without_reparsing(self):
+        from lian.incremental.unit_level_incremental_checker import UnitLevelIncrementalChecker
+        from lian.lang.lang_analysis import LangAnalysis
+        from lian.main import Lian
+        from lian.util.loader import Loader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_parent = os.path.join(tmp, "ws")
+            proj = os.path.join(tmp, "proj")
+            os.makedirs(proj)
+            with open(os.path.join(proj, "__init__.py"), "w", encoding="utf-8") as f:
+                f.write("")
+            with open(os.path.join(proj, "app.py"), "w", encoding="utf-8") as f:
+                f.write("def hello(x):\n    return x\n")
+
+            argv_base = ["lian", "run", "-l", "python", "--nomock", "-q", "-f", "-w", ws_parent, proj + os.sep]
+            with patch.object(sys, "argv", argv_base):
+                Lian().run()
+
+            real_ws = os.path.join(ws_parent, "lian_workspace")
+            ld = Loader(SimpleNamespace(workspace=real_ws, debug=False, quiet=True, lang_extensions=[".py"]))
+            ld.restore(lazy=True)
+            checker = UnitLevelIncrementalChecker(
+                SimpleNamespace(workspace=real_ws, debug=False, quiet=True, lang_extensions=[".py"]),
+                None,
+                ld,
+            )
+            # Reuse bak loader pointing at real_ws directly to simulate unchanged empty unit
+            checker.bak_loader.close()
+            checker.bak_loader = ld
+            checker._backup_index = {}
+            init_unit = None
+            for u in ld.get_all_unit_info():
+                if u.original_path.endswith("__init__.py"):
+                    init_unit = u
+                ident, ext, lang, is_ext = checker._unit_identity_key(u)
+                checker._backup_index[(ident, ext, lang, is_ext, u.hash)] = int(u.module_id)
+            self.assertIsNotNone(init_unit)
+            _, prev_gir = checker.previous_lang_analysis_results(init_unit, 100)
+            self.assertEqual(prev_gir, [])
+            ld.close()
+
+            # Also verify LangAnalysis.run() treats [] as a hit (0 units re-parsed on unchanged rerun)
+            parsed = []
+            orig_deal = LangAnalysis.run
+            import io
+            import contextlib
+            buf = io.StringIO()
+            argv_inc = ["lian", "run", "-l", "python", "--nomock", "--incremental", "-w", ws_parent, proj + os.sep]
+            with patch.object(sys, "argv", argv_inc), contextlib.redirect_stdout(buf):
+                Lian().run()
+            self.assertNotIn("GIR-Parsing:", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

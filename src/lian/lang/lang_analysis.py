@@ -503,10 +503,10 @@ class LangAnalysis:
             for unit_info in all_units:
                 returned_id, previous_results = unit_level_checker.previous_lang_analysis_results(unit_info, current_node_id)
                 current_node_id = max(current_node_id, returned_id)
-                if previous_results:
-                    gir_parser.add_unit_gir(unit_info, previous_results)
-                    current_node_id = self.adjust_node_id(current_node_id)
-
+                if previous_results is not None:
+                    if previous_results:
+                        gir_parser.add_unit_gir(unit_info, previous_results)
+                        current_node_id = self.adjust_node_id(current_node_id)
                 else:
                     units_to_analyze.append(unit_info)
 

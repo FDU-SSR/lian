@@ -194,17 +194,23 @@ class StmtStatesBase:
 
     def _find_subsuming_state_index(self, grp):
         space = self.frame.symbol_state_space
+        raw_space = space.space
+        space_len = len(raw_space)
+
+        def _get(idx):
+            return raw_space[idx] if (type(idx) is int and 0 <= idx < space_len) else space[idx]
+
         best_idx = max(
             grp,
             key=lambda i: (
-                int(space[i].tangping_flag),
-                len(space[i].fields),
-                len(space[i].array),
-                len(space[i].tangping_elements),
+                int((st := _get(i)).tangping_flag),
+                len(st.fields),
+                len(st.array),
+                len(st.tangping_elements),
                 i,
             ),
         )
-        best = space[best_idx]
+        best = _get(best_idx)
         if not isinstance(best, State):
             return -1
         if len(best.tangping_elements) > config.MAX_TANGPING_ELEMENTS:
@@ -216,7 +222,7 @@ class StmtStatesBase:
                 return -1
             seen_sids = set()
             for item_idx in slot:
-                inner = space[item_idx]
+                inner = _get(item_idx)
                 if isinstance(inner, State) and inner.state_id != -1:
                     if inner.state_id in seen_sids:
                         return -1
@@ -231,7 +237,7 @@ class StmtStatesBase:
         for idx in grp:
             if idx == best_idx:
                 continue
-            other = space[idx]
+            other = _get(idx)
             if (
                 not isinstance(other, State)
                 or (other.state_type == STATE_TYPE_KIND.ANYTHING and best.state_type != STATE_TYPE_KIND.ANYTHING)
@@ -355,21 +361,27 @@ class StmtStatesBase:
         if len(state_indexes) == 1:
             return space.cap_state_indexes(state_indexes, config.MAX_FIELD_STATES)
 
-        space_len = len(space)
+        raw_space = space.space
+        space_len = len(raw_space)
         groups = {}
         result = set()
         has_dup = False
         for raw_idx in state_indexes:
-            if isinstance(raw_idx, (int, np.integer)):
+            if type(raw_idx) is int:
+                idx = raw_idx
+                state = raw_space[idx] if 0 <= idx < space_len else None
+            elif isinstance(raw_idx, np.integer):
                 idx = int(raw_idx)
-                state = space[idx] if 0 <= idx < space_len else None
+                state = raw_space[idx] if 0 <= idx < space_len else None
             else:
                 idx = raw_idx
                 state = None
             if isinstance(state, State) and state.state_id != -1:
-                grp = groups.setdefault(state.state_id, [])
-                grp.append(idx)
-                if len(grp) > 1:
+                grp = groups.get(state.state_id)
+                if grp is None:
+                    groups[state.state_id] = [idx]
+                else:
+                    grp.append(idx)
                     has_dup = True
             else:
                 result.add(idx)
@@ -384,7 +396,14 @@ class StmtStatesBase:
         for sid, grp in groups.items():
             if len(grp) == 1:
                 result.add(grp[0])
-            elif sid not in memo and (subsuming := self._find_subsuming_state_index(grp)) != -1:
+            elif sid in memo:
+                fused_idx, merged_inputs = memo[sid]
+                if all(idx in merged_inputs or idx == fused_idx for idx in grp):
+                    result.add(fused_idx)
+                else:
+                    result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist))
+            elif (subsuming := self._find_subsuming_state_index(grp)) != -1:
+                memo[sid] = (subsuming, set(grp))
                 result.add(subsuming)
             else:
                 result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist))

@@ -396,8 +396,10 @@ class CallStmtsMixin:
                         if arr_id in seen_ids:
                             continue
                         seen_ids.add(arr_id)
+                        prev_len = len(cur_fused.array[index]) if index < len(cur_fused.array) else 0
                         util.add_to_list_with_default_set(cur_fused.array, index, arr_vals)
-                        if len(cur_fused.array[index]) > 1:
+                        new_len = len(cur_fused.array[index])
+                        if new_len > prev_len and new_len > 1:
                             touched_arrays.add(index)
                 for field_name, field_vals in each_state.fields.items():
                     if field_vals:
@@ -406,8 +408,11 @@ class CallStmtsMixin:
                         if fld_id in seen_ids:
                             continue
                         seen_ids.add(fld_id)
+                        existing = cur_fused.fields.get(field_name)
+                        prev_len = len(existing) if existing is not None else 0
                         util.add_to_dict_with_default_set(cur_fused.fields, field_name, field_vals)
-                        if len(cur_fused.fields[field_name]) > 1:
+                        new_len = len(cur_fused.fields[field_name])
+                        if new_len > prev_len and new_len > 1:
                             touched_fields.add(field_name)
                 cur_fused.tangping_flag |= each_state.tangping_flag
                 if each_state.tangping_elements:
@@ -497,12 +502,23 @@ class CallStmtsMixin:
 
             if (
                 self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
-                and state_set_in_summary_field == state_set_in_arg_field
+                and state_set_in_arg_field
+                and (
+                    state_set_in_summary_field == state_set_in_arg_field
+                    or (len(state_set_in_arg_field) == 1 and state_set_in_summary_field.issubset(state_set_in_arg_field))
+                )
             ):
                 cache[cache_key] = state_set_in_arg_field
                 return True, state_set_in_arg_field
 
             cache[cache_key] = None
+            if len(stack) >= config.MAX_FIELD_MERGE_DEPTH:
+                merged = self.frame.symbol_state_space.cap_state_indexes(
+                    state_set_in_arg_field | state_set_in_summary_field,
+                    config.MAX_FIELD_STATES,
+                )
+                cache[cache_key] = merged
+                return True, merged
             state_type = STATE_TYPE_KIND.REGULAR
             summary_states_fields = {}
             arg_state_fields = {}
@@ -560,11 +576,16 @@ class CallStmtsMixin:
                             self.fuse_states_to_one_state(states, stmt_id, stmt, status, _memo=fuse_memo)
                         )
             else:
-                if not has_summary_state or (
-                    not tangping_flag
-                    and not summary_states_fields
-                    and state_type != STATE_TYPE_KIND.ANYTHING
-                ):
+                summary_covered = (not summary_states_fields) or all(
+                    fname in arg_state_fields and fset.issubset(arg_state_fields[fname])
+                    for fname, fset in summary_states_fields.items()
+                )
+                type_unchanged = (state_type != STATE_TYPE_KIND.ANYTHING) or all(
+                    isinstance((st := self.frame.symbol_state_space[i]), State)
+                    and st.state_type == STATE_TYPE_KIND.ANYTHING
+                    for i in state_set_in_arg_field
+                )
+                if not has_summary_state or (not tangping_flag and summary_covered and type_unchanged):
                     for states in state_id_to_states.values():
                         if len(states) == 1:
                             return_set.update(states)

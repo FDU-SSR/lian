@@ -197,6 +197,16 @@ class TestMultilangE2E(unittest.TestCase):
             self.assertEqual(len(flows), 1, f"Expected deduplicated 1 flow, got {flows}")
             self.assertEqual(len(results), 1, f"Expected deduplicated 1 SARIF result, got {results}")
             self.assertEqual(sink_lines, {8}, f"Unexpected sink lines in {flows}")
+            expected_app = os.path.realpath(os.path.join(proj, "app.js"))
+            for fl in flows:
+                self.assertEqual(os.path.realpath(fl["source_file_path"]), expected_app)
+                self.assertEqual(os.path.realpath(fl["sink_file_path"]), expected_app)
+                for step in fl.get("data_flow") or ():
+                    self.assertEqual(os.path.realpath(step["file_path"]), expected_app)
+            for res in results:
+                for loc in res.get("locations") or ():
+                    uri = loc["physicalLocation"]["artifactLocation"]["uri"]
+                    self.assertEqual(os.path.realpath(uri), expected_app)
 
     def test_java_and_c_multifile_analysis_and_lazy_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
