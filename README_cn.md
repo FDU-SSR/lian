@@ -111,6 +111,7 @@ $ lian run -l abc <字节码文件路径.txt>
 - `-c <核数>`：配置并行 CPU 核数，加速前端解析及 P1/P2/P3 语义分析阶段（Linux `fork`）。
 - `--format text|json|sarif`：控制污点分析的终端输出格式。
 - `--fail-on-finding`：发现污点结果时返回退出码 `2`（便于接入 CI）。
+- `--rules <目录>`（同 `--additional-settings`）：在内置规则 `default_settings/` 之上叠加自定义 `source.yaml` / `sink.yaml` / `propagation.yaml` / `entry.yaml`（示例见 [default_settings/README.md](default_settings/README.md)）。
 
 **3. 使用上下文预算限制上下文敏感分析：**
 

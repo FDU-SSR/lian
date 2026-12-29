@@ -118,6 +118,7 @@ $ lian run -l abc <path_to_abc_bytecode.txt>
 - `-c <cores>`: Sets CPU worker count for parallel frontend parsing and P1/P2/P3 semantic analysis (Linux `fork`).
 - `--format text|json|sarif`: Controls terminal output format for taint findings.
 - `--fail-on-finding`: Exits with code `2` when taint findings are reported (useful in CI).
+- `--rules <dir>` (alias `--additional-settings`): Layers custom `source.yaml` / `sink.yaml` / `propagation.yaml` / `entry.yaml` on top of built-in rules in `default_settings/` (see [default_settings/README.md](default_settings/README.md)).
 
 **3. Bounding context-sensitive analysis with a context budget:**
 

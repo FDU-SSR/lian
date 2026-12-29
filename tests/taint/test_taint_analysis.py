@@ -104,7 +104,11 @@ class TestTaintAnalysis(unittest.TestCase):
         from lian.util import util
 
         rm = RuleManager.__new__(RuleManager)
-        for path in (config.TAINT_SOURCE_FROM_CODE, config.TAINT_SINK_FROM_CODE):
+        cve_dir = Path(__file__).resolve().parents[2] / "benchmark_settings" / "cve_benchmarks"
+        for path in (
+            str(cve_dir / "source_from_code.yaml"),
+            str(cve_dir / "sink_from_code.yaml"),
+        ):
             fast_rules = []
             ok = rm._fast_load_source_code_rules(path, "test", fast_rules)
             self.assertTrue(ok, f"fast loader unexpectedly fell back on {path}")
@@ -369,6 +373,51 @@ class TestTaintAnalysis(unittest.TestCase):
         sarif = build_sarif_report([dup_flow, dict(dup_flow)])
         self.assertEqual(len(sarif["runs"][0]["results"]), 1)
         self.assertEqual(sarif["runs"][0]["results"][0]["ruleId"], "SQLI")
+
+    def test_rule_manager_layers_additional_settings_and_default_settings_valid(self):
+        import yaml
+        from lian.config import config
+
+        # Every YAML file in repo default_settings/ must parse cleanly with no duplicate keys
+        class _NoDupLoader(yaml.SafeLoader):
+            pass
+
+        def _construct_mapping(loader, node, deep=False):
+            seen = set()
+            for key_node, _ in node.value:
+                key = loader.construct_object(key_node, deep=deep)
+                if key in seen:
+                    raise ValueError(f"Duplicate YAML key: {key!r}")
+                seen.add(key)
+            return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+
+        _NoDupLoader.add_constructor(
+            yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+            _construct_mapping,
+        )
+        for name in ("entry.yaml", "source.yaml", "sink.yaml", "propagation.yaml", "icall.yaml"):
+            path = os.path.join(config.DEFAULT_SETTINGS, name)
+            with open(path, encoding="utf-8") as f:
+                data = yaml.load(f, Loader=_NoDupLoader)
+            self.assertIsNotNone(data, f"{name} parsed as None")
+
+        # Layering additional_settings keeps baseline rules and appends custom rules
+        with tempfile.TemporaryDirectory() as extra_dir:
+            with open(os.path.join(extra_dir, "sink.yaml"), "w", encoding="utf-8") as f:
+                f.write(
+                    "- lang: python\n"
+                    "  rules:\n"
+                    "    - operation: call_stmt\n"
+                    "      name: my_custom_sink\n"
+                    '      target: ["%arg0"]\n'
+                    "      vuln_type: custom_vuln\n"
+                )
+            rm = RuleManager(config.DEFAULT_SETTINGS, additional_settings=extra_dir)
+            sink_names = {r.name for r in rm.all_sinks if r.lang == "python"}
+            self.assertIn("os.system", sink_names)
+            self.assertIn("my_custom_sink", sink_names)
+            self.assertEqual(rm.all_sources_from_code, [])
+            self.assertEqual(rm.all_sinks_from_code, [])
 
 
 

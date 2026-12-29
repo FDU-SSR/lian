@@ -189,6 +189,24 @@ class TestEntryPointsAndPreparation(unittest.TestCase):
             self.assertTrue(ep_py.filter_rule_by_unit_info(SimpleNamespace(unit_path="/p/a.py", module_id=1, lang="python")))
             self.assertEqual(ep_py.filter_rule_by_unit_info(SimpleNamespace(unit_path="/p/data.py", module_id=2, lang="python")), [])
 
+    def test_entry_point_generator_layers_additional_settings(self):
+        from lian.basics.entry_points import EntryPointGenerator
+
+        with tempfile.TemporaryDirectory() as extra_dir:
+            with open(os.path.join(extra_dir, "entry.yaml"), "w", encoding="utf-8") as f:
+                f.write('- lang: python\n  method_list: ["extra_handler"]\n')
+            gen = EntryPointGenerator(
+                SimpleNamespace(lang=["python"], default_settings=config.DEFAULT_SETTINGS, additional_settings=extra_dir),
+                None,
+                None,
+            )
+            methods = set()
+            for r in gen.entry_point_rules:
+                if r.lang == "python":
+                    methods.update(r.method_list)
+            self.assertIn("%unit_init", methods)
+            self.assertIn("extra_handler", methods)
+
     def test_entry_point_yaml_filter_wildcard_comments_and_indentation(self):
         from lian.basics.entry_points import EntryPointGenerator
         # 1. entry_points._filter_yaml_by_active_langs: %, inline comment, indented fallback

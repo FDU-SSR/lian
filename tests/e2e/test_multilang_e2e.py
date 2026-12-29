@@ -324,6 +324,44 @@ class TestMultilangE2E(unittest.TestCase):
                 cli_main()
             self.assertEqual(json.loads(buf_clean.getvalue()), [])
 
+    def test_builtin_default_settings_detects_python_cmdi_and_layers_extra_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = os.path.join(tmp, "proj")
+            ws_root = os.path.join(tmp, "ws")
+            extra_rules = os.path.join(tmp, "extra_rules")
+
+            self._write_file(
+                proj,
+                "app.py",
+                "import os\n\n"
+                "def main():\n"
+                "    cmd = input()\n"
+                "    os.system(cmd)\n"
+                "    custom_sink(cmd)\n\n"
+                "main()\n",
+            )
+            self._write_file(
+                extra_rules,
+                "sink.yaml",
+                "- lang: python\n"
+                "  rules:\n"
+                "    - operation: call_stmt\n"
+                "      name: custom_sink\n"
+                '      target: ["%arg0"]\n'
+                "      vuln_type: custom_vuln\n",
+            )
+
+            self._run_lian([
+                "lian", "run", "--enable-p2", "--nomock", "--sarif",
+                "--rules", extra_rules, "-q", "-f", "-w", ws_root, proj,
+            ])
+            real_ws = os.path.join(ws_root, "lian_workspace")
+            flows, sarif = self._load_taint_outputs(real_ws)
+            self.assertEqual(sarif.get("version"), "2.1.0")
+            rule_ids = {fl["vuln_type"] for fl in flows}
+            self.assertIn("command_injection", rule_ids, f"Built-in os.system rule missed: {flows}")
+            self.assertIn("custom_vuln", rule_ids, f"Layered --rules custom_sink missed: {flows}")
+
 
 if __name__ == "__main__":
     unittest.main()
