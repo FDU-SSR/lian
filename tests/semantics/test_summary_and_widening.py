@@ -2383,6 +2383,34 @@ class TestSummaryAndWidening(unittest.TestCase):
         self.assertEqual(len(st4.in_symbol_bits), 2)
         self.assertEqual(len(st4.in_state_bits), 2)
 
+    def test_fuse_cyclic_tangping_widening_terminates(self):
+        import time
+        from unittest.mock import patch
+
+        analysis, frame, space = _make_stmt_states(ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS)
+        dst = space.add(Symbol(stmt_id=1, symbol_id=10, name="dst"))
+        status = StmtStatus(stmt_id=1, defined_symbol=dst)
+        frame.stmt_id_to_status[1] = status
+        stmt = SimpleNamespace(stmt_id=1, operation="assign_stmt")
+
+        # Create cyclic states sharing scalar key with oversized tangping_elements
+        nodes = [
+            space.add(State(stmt_id=1, state_id=900 + i, data_type="Node", value=None))
+            for i in range(8)
+        ]
+        for i, idx in enumerate(nodes):
+            space[idx].tangping_elements = {nodes[(i + j) % len(nodes)] for j in range(6)}
+        r0 = space.add(State(stmt_id=1, state_id=950, data_type="Root", tangping_elements=set(nodes[:6])))
+        r1 = space.add(State(stmt_id=2, state_id=950, data_type="Root", tangping_elements=set(nodes[2:])))
+
+        with patch.object(config, "MAX_TANGPING_ELEMENTS", 4):
+            t0 = time.perf_counter()
+            res = analysis.fuse_states_to_one_state({r0, r1}, 1, stmt, status)
+            elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 1.0, f"fuse_states_to_one_state took too long: {elapsed:.2f}s")
+        self.assertEqual(len(res), 1)
+        fused = space[next(iter(res))]
+        self.assertLessEqual(len(fused.tangping_elements), 4)
 
 
 if __name__ == "__main__":

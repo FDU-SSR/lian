@@ -108,6 +108,7 @@ MAX_FIELD_STATES                                             = 64
 MAX_TANGPING_ELEMENTS                                        = 128
 MAX_ACCESS_PATH_LEN                                          = 32
 MAX_FIELD_MERGE_DEPTH                                        = 8
+MAX_FUSE_WORKLIST_STEPS                                      = 1024
 MAX_BINARY_RESULT_STATES                                     = 16
 MAX_BINARY_OPERAND_PAIRS                                     = 256
 MAX_BINARY_STRING_LEN                                        = 4096

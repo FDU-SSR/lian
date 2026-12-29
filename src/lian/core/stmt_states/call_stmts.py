@@ -377,7 +377,21 @@ class CallStmtsMixin:
             return {fused_idx}
 
         worklist = deque([(fused_idx, to_merge)])
+        worklist_steps = 0
         while worklist:
+            worklist_steps += 1
+            if worklist_steps > config.MAX_FUSE_WORKLIST_STEPS:
+                cur_fused: State = space[fused_idx]
+                if isinstance(cur_fused, State):
+                    for fn in list(cur_fused.fields):
+                        if len(cur_fused.fields[fn]) > config.MAX_FIELD_STATES:
+                            cur_fused.fields[fn] = space.cap_state_indexes(cur_fused.fields[fn], config.MAX_FIELD_STATES)
+                    for ai, av in enumerate(cur_fused.array):
+                        if len(av) > config.MAX_FIELD_STATES:
+                            cur_fused.array[ai] = space.cap_state_indexes(av, config.MAX_FIELD_STATES)
+                    if len(cur_fused.tangping_elements) > config.MAX_TANGPING_ELEMENTS:
+                        cur_fused.tangping_elements = space.cap_state_indexes(cur_fused.tangping_elements, config.MAX_TANGPING_ELEMENTS)
+                break
             cur_fused_idx, cur_to_merge = worklist.popleft()
             cur_fused: State = space[cur_fused_idx]
             touched_fields = set()
@@ -428,27 +442,29 @@ class CallStmtsMixin:
                     field_set = cur_fused.fields.get(fname)
                     if field_set and len(field_set) > 1:
                         cur_fused.fields[fname] = self._dedup_state_indexes_by_state_id(
-                            field_set, stmt_id, stmt, status, memo=_memo, _worklist=worklist
+                            field_set, stmt_id, stmt, status, memo=_memo, _worklist=worklist, _slot_key=("field", fname)
                         )
                 for arr_idx in sorted(touched_arrays):
                     if cur_fused.tangping_flag:
                         break
                     if arr_idx < len(cur_fused.array) and len(cur_fused.array[arr_idx]) > 1:
                         cur_fused.array[arr_idx] = self._dedup_state_indexes_by_state_id(
-                            cur_fused.array[arr_idx], stmt_id, stmt, status, memo=_memo, _worklist=worklist
+                            cur_fused.array[arr_idx], stmt_id, stmt, status, memo=_memo, _worklist=worklist, _slot_key=("array", arr_idx)
                         )
 
-            cur_fused.tangping_elements = self.widen_state_indexes(
-                cur_fused.tangping_elements,
-                config.MAX_TANGPING_ELEMENTS,
-                stmt_id,
-                stmt,
-                status,
-                memo=_memo,
-                _worklist=worklist,
-            )
             if cur_fused.tangping_flag:
                 self.make_state_tangping(cur_fused)
+            elif len(cur_fused.tangping_elements) > config.MAX_TANGPING_ELEMENTS:
+                cur_fused.tangping_elements = self.widen_state_indexes(
+                    cur_fused.tangping_elements,
+                    config.MAX_TANGPING_ELEMENTS,
+                    stmt_id,
+                    stmt,
+                    status,
+                    memo=_memo,
+                    _worklist=worklist,
+                    _slot_key=("tangping",),
+                )
         return {fused_idx}
 
     def recursively_collect_children_fields(

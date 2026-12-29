@@ -251,7 +251,7 @@ class StmtStatesBase:
         return best_idx
 
     def widen_state_indexes(
-        self, state_indexes, limit: int, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None
+        self, state_indexes, limit: int, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None, _slot_key=None
     ):
         """Semantically widen oversized state sets by scalar value while preserving field/array refs."""
         if not state_indexes:
@@ -262,13 +262,17 @@ class StmtStatesBase:
             return state_indexes
 
         space = self.frame.symbol_state_space
-        space_len = len(space)
+        raw_space = space.space
+        space_len = len(raw_space)
         passthrough = set()
         groups = {}
         for raw_idx in state_indexes:
-            if isinstance(raw_idx, (int, np.integer)):
+            if type(raw_idx) is int:
+                idx = raw_idx
+                state = raw_space[idx] if 0 <= idx < space_len else None
+            elif isinstance(raw_idx, np.integer):
                 idx = int(raw_idx)
-                state = space[idx] if 0 <= idx < space_len else None
+                state = raw_space[idx] if 0 <= idx < space_len else None
             else:
                 idx = raw_idx
                 state = None
@@ -297,13 +301,24 @@ class StmtStatesBase:
             if len(grp) == 1:
                 fused.add(grp[0])
             else:
-                subsuming = self._find_subsuming_state_index(grp)
-                if subsuming != -1:
+                wg_key = ("widen_group", _slot_key, gkey)
+                if wg_key in memo:
+                    fused_idx, merged_inputs = memo[wg_key]
+                    if all(idx in merged_inputs or idx == fused_idx for idx in grp):
+                        fused.add(fused_idx)
+                    else:
+                        fused.update(
+                            self.fuse_states_to_one_state(
+                                set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=wg_key
+                            )
+                        )
+                elif (subsuming := self._find_subsuming_state_index(grp)) != -1:
+                    memo[wg_key] = (subsuming, set(grp))
                     fused.add(subsuming)
                 else:
                     fused.update(
                         self.fuse_states_to_one_state(
-                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey, frozenset(grp))
+                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=wg_key
                         )
                     )
 
@@ -345,8 +360,9 @@ class StmtStatesBase:
                             self.sfg.add_edge(self.make_state_sfg_node(src_idx), widened_node, edge)
                     fused = {widened_idx}
             else:
+                wt_key = ("widen_top", _slot_key)
                 fused = self.fuse_states_to_one_state(
-                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top", frozenset(fused))
+                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=wt_key
                 )
 
         if len(passthrough) > limit:
@@ -354,7 +370,7 @@ class StmtStatesBase:
 
         return passthrough | fused
 
-    def _dedup_state_indexes_by_state_id(self, state_indexes, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None):
+    def _dedup_state_indexes_by_state_id(self, state_indexes, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None, _slot_key=None):
         if not state_indexes:
             return set()
         space = self.frame.symbol_state_space
@@ -388,7 +404,7 @@ class StmtStatesBase:
 
         if not has_dup:
             return self.widen_state_indexes(
-                state_indexes, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist
+                state_indexes, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist, _slot_key=_slot_key
             )
 
         if memo is None:
@@ -409,7 +425,7 @@ class StmtStatesBase:
                 result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist))
 
         return self.widen_state_indexes(
-            result, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist
+            result, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist, _slot_key=_slot_key
         )
 
     def make_state_tangping(self, new_state):
