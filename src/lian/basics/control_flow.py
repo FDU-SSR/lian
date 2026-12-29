@@ -504,9 +504,20 @@ class ControlFlowAnalysis:
                 if boundary < 0:
                     if self.label:
                         next_label_pos = -1
+                        depth = 0
                         for scan_pos in range(pos + 1, current_range.end):
                             cand = current_block.get_stmt_by_pos(scan_pos)
-                            if not util.is_empty(cand) and cand.operation == "label_stmt":
+                            if util.is_empty(cand):
+                                continue
+                            if cand.operation == "block_start":
+                                depth += 1
+                                continue
+                            if cand.operation == "block_end":
+                                depth -= 1
+                                if depth < 0:
+                                    break
+                                continue
+                            if depth == 0 and cand.operation == "label_stmt":
                                 next_label_pos = scan_pos
                                 break
                         if next_label_pos >= 0:

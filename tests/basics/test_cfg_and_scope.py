@@ -322,6 +322,87 @@ class TestCfgAndScope(unittest.TestCase):
         self.assertEqual(util.graph_successors(cg, 1), [20])
         self.assertEqual(util.graph_successors(cg, 99), [])
 
+    def test_cfg_label_scan_does_not_enter_nested_block(self):
+        import pandas as pd
+        from lian.basics.control_flow import ControlFlowAnalysis
+        from lian.util.gir_block import GIRBlockViewer
+
+        stmts = [
+            {"stmt_id": 1, "operation": "block_start", "parent_stmt_id": -1},
+            {"stmt_id": 2, "operation": "return_stmt", "parent_stmt_id": 1},
+            {"stmt_id": 3, "operation": "if_stmt", "parent_stmt_id": 1, "then_body": 4, "else_body": 7},
+            {"stmt_id": 4, "operation": "block_start", "parent_stmt_id": 3},
+            {"stmt_id": 5, "operation": "label_stmt", "parent_stmt_id": 4, "name": "inner_lbl"},
+            {"stmt_id": 4, "operation": "block_end", "parent_stmt_id": 3},
+            {"stmt_id": 7, "operation": "block_start", "parent_stmt_id": 3},
+            {"stmt_id": 8, "operation": "assign_stmt", "parent_stmt_id": 7, "target": "b", "operand": "1"},
+            {"stmt_id": 7, "operation": "block_end", "parent_stmt_id": 3},
+            {"stmt_id": 1, "operation": "block_end", "parent_stmt_id": -1},
+        ]
+        block = GIRBlockViewer(DataModel(stmts))
+        cfa = ControlFlowAnalysis.__new__(ControlFlowAnalysis)
+        cfa.cfg = SimpleNamespace(graph=nx.DiGraph())
+        cfa.label = {"inner_lbl": 5}
+        cfa.stmt_handlers = {
+            "return_stmt": lambda *a: ([], -1),
+            "if_stmt": lambda *a: ([], 8),
+        }
+        cfa.link_parent_stmts_to_current_stmt = lambda prev, cur: None
+        cfa.analyze_block(block, 1)
+        # Nested label_stmt (5) and block_end (6) must NOT be jumped to from outer return_stmt (2)
+        self.assertNotIn(5, cfa.cfg.graph.nodes())
+        self.assertNotIn(6, cfa.cfg.graph.nodes())
+
+    def test_js_for_let_and_nested_var_hoist_not_promoted_to_global(self):
+        from lian.events.default_event_handlers.add_var_decl import adjust_variable_decls
+        from lian.events.handler_template import EventData
+        from lian.config.constants import EVENT_KIND
+
+        ir = [
+            {
+                "method_decl": {
+                    "name": "f",
+                    "parameters": [],
+                    "body": [
+                        {
+                            "for_stmt": {
+                                "init_body": [
+                                    {"variable_decl": {"name": "i", "attrs": ["let"]}},
+                                    {"assign_stmt": {"target": "i", "operand": "0"}},
+                                ],
+                                "condition_prebody": [],
+                                "condition": "i",
+                                "update_body": [{"assign_stmt": {"target": "i", "operand": "i"}}],
+                                "body": [{"assign_stmt": {"target": "i", "operand": "2"}}],
+                            }
+                        },
+                        {"assign_stmt": {"target": "x", "operand": "1"}},
+                        {
+                            "if_stmt": {
+                                "condition": "true",
+                                "then_body": [
+                                    {"variable_decl": {"name": "x", "attrs": ["var"]}},
+                                    {"assign_stmt": {"target": "x", "operand": "2"}},
+                                ],
+                                "else_body": [],
+                            }
+                        },
+                        {"assign_stmt": {"target": "real_global", "operand": "3"}},
+                    ],
+                }
+            }
+        ]
+        ev = EventData("javascript", EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED, ir)
+        adjust_variable_decls(ev)
+        top_globals = {
+            s["variable_decl"]["name"]
+            for s in ev.out_data
+            if isinstance(s, dict) and "variable_decl" in s and "global" in s["variable_decl"].get("attrs", [])
+        }
+        self.assertNotIn("i", top_globals)
+        self.assertNotIn("x", top_globals)
+        self.assertIn("real_global", top_globals)
+
 
 if __name__ == "__main__":
     unittest.main()

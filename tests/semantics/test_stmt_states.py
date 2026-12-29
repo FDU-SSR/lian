@@ -1094,6 +1094,156 @@ class TestStmtStates(unittest.TestCase):
         self.assertEqual(new_arr.fields, {})
 
 
+class TestBatch2SemanticsAndExternFixes(unittest.TestCase):
+    def test_object_call_stmt_state_empty_receiver_with_extra_method_decl_does_not_crash(self):
+        space = SymbolStateSpace()
+        em = EventManager(SimpleNamespace(extern_system=None, event_handlers=[], debug=False))
+        method_decl_idx = space.add(
+            State(stmt_id=1, state_id=50, data_type=LIAN_INTERNAL.METHOD_DECL, value="999")
+        )
+        recv_sym_idx = space.add(Symbol(stmt_id=1, symbol_id=10, name="obj", states=set()))
+        field_sym_idx = space.add(Symbol(stmt_id=2, symbol_id=12, name="f", states=set()))
+        ret_sym_idx = space.add(Symbol(stmt_id=2, symbol_id=11, name="ret", states=set()))
+        captured = {}
+
+        def _inject_method(data):
+            data.in_data.defined_symbol.states.add(method_decl_idx)
+            return er.EventHandlerReturnKind.SUCCESS
+
+        em.register(event=EVENT_KIND.P2STATE_FIELD_READ_AFTER, handler=_inject_method, langs=[config.ANY_LANG])
+
+        analysis = StmtStates.__new__(StmtStates)
+        analysis.lang = "python"
+        analysis.event_manager = em
+        analysis.extern_system = SimpleNamespace(
+            handle_rule=lambda *a, **kw: None,
+            is_rule_matched=lambda *a, **kw: False,
+            exec_rule=lambda *a, **kw: None,
+        )
+        analysis.sfg = SimpleNamespace(add_edge=lambda *a, **kw: None)
+        analysis.analysis_phase_id = ANALYSIS_PHASE_ID.PRELIM_SEMANTICS
+        analysis.complete_graph = False
+        analysis.used_symbol_id_to_indexes = {}
+        analysis.context = None
+        analysis.resolver = SimpleNamespace(
+            collect_newest_states_by_state_ids=lambda *a, **kw: set(),
+            resolve_field_read=lambda *a, **kw: set(),
+        )
+        analysis.loader = SimpleNamespace(
+            is_class_decl=lambda _id: False,
+            is_method_decl=lambda _id: True,
+            convert_method_id_to_method_name=lambda _id: "m",
+            get_method_def_use_summary=lambda _id: None,
+            get_method_header=lambda _id: None,
+        )
+        frame = SimpleNamespace(
+            symbol_state_space=space,
+            stmt_counters={2: config.FIRST_ROUND},
+            stmt_id_to_status={},
+            stmt_id_to_callee_info={2: SimpleNamespace(callee_type=0)},
+            defined_states={},
+            all_state_defs=set(),
+            state_bit_vector_manager=BitVectorManager(),
+            method_id=1,
+            call_site=None,
+            loader=analysis.loader,
+            stmt_id_to_callee_info_cache={},
+        )
+        analysis.frame = frame
+        analysis.trigger_extern_callee = lambda *a, **kw: P2ResultFlag()
+        analysis.is_abstract_method = lambda _ids: False
+        analysis.prepare_args = lambda *a, **kw: MethodCallArguments([], [])
+        analysis._dedup_state_indexes_by_state_id = lambda s, *a, **kw: set(s)
+        analysis.compute_target_method_states = lambda sid, st, stat, ins, m_ids, def_sym, args, this_s: (
+            captured.update({"callee_method_ids": set(m_ids), "this_state_set": set(this_s)}) or P2ResultFlag()
+        )
+        analysis.get_callee_methods = lambda *a, **kw: P2ResultFlag()
+
+        status = StmtStatus(stmt_id=2, defined_symbol=ret_sym_idx, used_symbols=[recv_sym_idx, field_sym_idx])
+        frame.stmt_id_to_status[2] = status
+        stmt = SimpleNamespace(stmt_id=2, operation="object_call_stmt", receiver="obj", name="f", positional_args=[])
+        res = analysis.object_call_state(2, stmt, status, {10: set(), 12: set()})
+        self.assertIsNotNone(res)
+        self.assertEqual(captured.get("callee_method_ids"), {999})
+        self.assertEqual(captured.get("this_state_set"), set())
+
+    def test_extern_unset_clears_even_when_src_present(self):
+        space = SymbolStateSpace()
+        dirty_idx = space.add(State(stmt_id=1, state_id=10, value="tainted"))
+        this_idx = space.add(
+            State(
+                stmt_id=1,
+                state_id=20,
+                fields={"f": {dirty_idx}},
+                array=[[dirty_idx]],
+                tangping_elements={dirty_idx},
+            )
+        )
+        arg_sym_idx = space.add(Symbol(stmt_id=1, symbol_id=1, name="x", states={dirty_idx}))
+        ret_sym_idx = space.add(Symbol(stmt_id=2, symbol_id=2, name="out", states=set()))
+        status = StmtStatus(stmt_id=2, defined_symbol=ret_sym_idx, used_symbols=[space.add(Symbol(stmt_id=2, symbol_id=0, name="fn")), arg_sym_idx])
+        frame = SimpleNamespace(symbol_state_space=space, stmt_id_to_status={2: status})
+
+        next_id = [100]
+
+        class _FakeSA:
+            def read_used_states(self, symbol_index, in_states):
+                sym = space[symbol_index]
+                return set(sym.states) if isinstance(sym, Symbol) else set()
+
+            def create_state_and_add_space(self, _status, stmt_id, source_symbol_id=-1):
+                next_id[0] += 1
+                return space.add(State(stmt_id=stmt_id, state_id=next_id[0], source_symbol_id=source_symbol_id))
+
+            def create_copy_of_state_and_add_space(self, _status, stmt_id, state_index, _stmt):
+                old = space[state_index]
+                next_id[0] += 1
+                return space.add(
+                    State(
+                        stmt_id=stmt_id,
+                        state_id=next_id[0],
+                        fields={k: set(v) for k, v in old.fields.items()},
+                        array=[list(a) for a in old.array],
+                        tangping_elements=set(old.tangping_elements),
+                    )
+                )
+
+        ext = ExternSystem.__new__(ExternSystem)
+        ext.rule_manager = SimpleNamespace()
+        rule = Rule(
+            kind=RULE_KIND.RULE,
+            lang="python",
+            method_name="sanitize",
+            src=[ConfigurationItem(kind=CONFIG_ITEM_Kind.ARG, arg_pos=0)],
+            dst=[
+                ConfigurationItem(kind=CONFIG_ITEM_Kind.RETURN),
+                ConfigurationItem(kind=CONFIG_ITEM_Kind.ARG, arg_pos=0),
+                ConfigurationItem(kind=CONFIG_ITEM_Kind.THIS),
+            ],
+            unset=True,
+        )
+        ext._collect_this_states = lambda _in_data: {this_idx}
+        in_data = SimpleNamespace(
+            frame=frame,
+            state_analysis=_FakeSA(),
+            stmt_id=2,
+            stmt=SimpleNamespace(operation="call_stmt"),
+            status=status,
+            defined_symbol=space[ret_sym_idx],
+            args=MethodCallArguments([arg_sym_idx], []),
+            in_states={1: {dirty_idx}},
+            receiver_states={this_idx},
+        )
+        ext.exec_configuration_rule(rule, SimpleNamespace(in_data=in_data))
+        self.assertNotIn(dirty_idx, space[ret_sym_idx].states)
+        self.assertNotIn(dirty_idx, space[arg_sym_idx].states)
+        new_this_candidates = [space[i] for i in status.defined_states if isinstance(space[i], State) and space[i].state_id > 100 and space[i].source_symbol_id == -1]
+        self.assertTrue(new_this_candidates)
+        for st in new_this_candidates:
+            self.assertEqual(st.fields, {})
+            self.assertEqual(st.array, [])
+            self.assertEqual(st.tangping_elements, set())
+
 
 if __name__ == "__main__":
     unittest.main()

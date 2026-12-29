@@ -36,6 +36,8 @@ class PathFinder:
         self._symbol_def_index = {}
         self._symbol_undef_index = {}
         self._symbol_def_stmt_ids = {}
+        self._sanitized_stmt_ids = set()
+        self._sanitized_symbol_keys = set()
         self._indexed_sfg_key = None
 
     def invalidate_index(self):
@@ -43,6 +45,8 @@ class PathFinder:
         self._symbol_def_index = {}
         self._symbol_undef_index = {}
         self._symbol_def_stmt_ids = {}
+        self._sanitized_stmt_ids = set()
+        self._sanitized_symbol_keys = set()
         self._indexed_sfg_key = None
 
     def _ensure_node_id_index(self):
@@ -54,13 +58,34 @@ class PathFinder:
         sym_def_index = {}
         sym_undef_index = {}
         sym_def_stmt_ids = {}
+        sanitized_stmt_ids = set()
+        sanitized_symbol_keys = set()
         if sfg is not None:
-            defined_syms = set()
+            def_sid_sets = {}
             for _u, v, d in sfg.edges(data="weight"):
                 if d is not None and d.edge_type == SFG_EDGE_KIND.SYMBOL_IS_DEFINED and v.node_type == SFG_NODE_KIND.SYMBOL:
-                    defined_syms.add(v)
-            def_sid_sets = {}
+                    nid = getattr(v, "node_id", None)
+                    if nid is not None and nid >= 0:
+                        def_sid_sets.setdefault(nid, set()).add(v.def_stmt_id)
+            rule_applier = getattr(self.ta, "rule_applier", None)
+            has_sanitizers = bool(
+                rule_applier is not None
+                and any(
+                    r.unset
+                    for r in (getattr(getattr(rule_applier, "rule_manager", None), "all_propagations", None) or ())
+                )
+            )
             for node in sfg.nodes():
+                if has_sanitizers and node.node_type == SFG_NODE_KIND.STMT:
+                    if rule_applier.is_sanitizer_stmt(node):
+                        sanitized_stmt_ids.add(node.def_stmt_id)
+                        for succ in sfg.successors(node):
+                            edata = sfg.get_edge_data(node, succ)
+                            if edata and any(
+                                d is not None and d.edge_type == SFG_EDGE_KIND.SYMBOL_IS_DEFINED
+                                for d in edata.values()
+                            ):
+                                sanitized_symbol_keys.add(TaintEnv.symbol_node_key(succ))
                 node_id = getattr(node, "node_id", None)
                 if node_id is None or node_id < 0:
                     continue
@@ -68,15 +93,15 @@ class PathFinder:
                     state_index.setdefault(node_id, []).append(node)
                 elif node.node_type == SFG_NODE_KIND.SYMBOL:
                     sym_def_index.setdefault((node.def_stmt_id, node_id), []).append(node)
-                    if node in defined_syms:
-                        def_sid_sets.setdefault(node_id, set()).add(node.def_stmt_id)
-                    else:
+                    if node.def_stmt_id not in def_sid_sets.get(node_id, ()):
                         sym_undef_index.setdefault(node_id, []).append(node)
             sym_def_stmt_ids = {nid: sorted(sids) for nid, sids in def_sid_sets.items()}
         self._state_id_index = state_index
         self._symbol_def_index = sym_def_index
         self._symbol_undef_index = sym_undef_index
         self._symbol_def_stmt_ids = sym_def_stmt_ids
+        self._sanitized_stmt_ids = sanitized_stmt_ids
+        self._sanitized_symbol_keys = sanitized_symbol_keys
         self._indexed_sfg_key = key
 
     @property
@@ -121,9 +146,11 @@ class PathFinder:
             parents[child] = parent
 
     def _taint_symbol_node(self, node, tag, parent, worklist, in_worklist, full=False):
+        key = TaintEnv.symbol_node_key(node)
+        if key in self._sanitized_symbol_keys or getattr(node, "context_id", -1) in self._sanitized_stmt_ids:
+            return False
         cur = self.taint_manager.get_symbol_node_tag(node)
         new_tag = cur | tag
-        key = TaintEnv.symbol_node_key(node)
         full_syms = getattr(self, "_full_tainted_symbols", None)
         newly_full = bool(full and full_syms is not None and key not in full_syms)
         if new_tag != cur or newly_full:
@@ -137,6 +164,8 @@ class PathFinder:
         return False
 
     def _taint_state_node(self, node, tag, parent, worklist, in_worklist, full=False):
+        if getattr(node, "context_id", -1) in self._sanitized_stmt_ids:
+            return False
         cur = self.taint_manager.get_state_tag(node.node_id)
         new_tag = cur | tag
         full_states = getattr(self, "_full_tainted_states", None)
@@ -189,7 +218,7 @@ class PathFinder:
                     w_sid = w.def_stmt_id
                     if w_sid == src_sid or w_sid <= src_sid:
                         continue
-                    if any(src_sid < d < w_sid for d in def_sids):
+                    if any(src_sid < d <= w_sid for d in def_sids):
                         continue
                     result.append(w)
             return result
@@ -283,6 +312,7 @@ class PathFinder:
                         recv_is_full = True
 
         op = getattr(u, "name", None)
+        used_state_ids = None
         if op in ("field_read", "array_read"):
             if full_used_tag == 0:
                 return
@@ -291,9 +321,39 @@ class PathFinder:
         elif op in ("field_write", "record_write", "array_write", "array_append"):
             prop_tag = u_tag
             defined_is_full = recv_is_full
+        elif op == "assign_stmt":
+            stmt_obj = getattr(u, "stmt", None)
+            has_op = bool(
+                stmt_obj is not None
+                and (
+                    util.is_available(getattr(stmt_obj, "operator", None))
+                    or util.is_available(getattr(stmt_obj, "operand2", None))
+                )
+            )
+            prop_tag = u_tag
+            defined_is_full = True if has_op else (full_used_tag != 0)
+        elif op == "forin_stmt":
+            prop_tag = u_tag
+            defined_is_full = True
         else:
             prop_tag = u_tag
-            defined_is_full = (full_used_tag != 0)
+            if full_used_tag != 0:
+                defined_is_full = True
+            else:
+                defined_is_full = None
+                used_state_ids = set()
+                for pred in self.sfg.predecessors(u):
+                    if pred.node_type != SFG_NODE_KIND.SYMBOL:
+                        continue
+                    edata = self.sfg.get_edge_data(pred, u)
+                    if not edata or not any(d is not None and d.edge_type == SFG_EDGE_KIND.SYMBOL_IS_USED for d in edata.values()):
+                        continue
+                    for st in self.sfg.successors(pred):
+                        if st.node_type != SFG_NODE_KIND.STATE:
+                            continue
+                        st_edata = self.sfg.get_edge_data(pred, st)
+                        if st_edata and any(d is not None and d.edge_type == SFG_EDGE_KIND.SYMBOL_STATE for d in st_edata.values()):
+                            used_state_ids.add(st.node_id)
 
         processed = getattr(self, "_processed_nodes", None)
         for v in self.sfg.successors(u):
@@ -302,7 +362,17 @@ class PathFinder:
                 for data in edge_data.values():
                     # 传播到该语句定义的变量
                     if data.edge_type == SFG_EDGE_KIND.SYMBOL_IS_DEFINED:
-                        changed = self._taint_symbol_node(v, prop_tag, u, worklist, in_worklist, full=defined_is_full)
+                        v_full = defined_is_full
+                        if v_full is None:
+                            v_state_ids = set()
+                            for st in self.sfg.successors(v):
+                                if st.node_type != SFG_NODE_KIND.STATE:
+                                    continue
+                                st_edata = self.sfg.get_edge_data(v, st)
+                                if st_edata and any(d is not None and d.edge_type == SFG_EDGE_KIND.SYMBOL_STATE for d in st_edata.values()):
+                                    v_state_ids.add(st.node_id)
+                            v_full = not bool(used_state_ids and (used_state_ids & v_state_ids))
+                        changed = self._taint_symbol_node(v, prop_tag, u, worklist, in_worklist, full=v_full)
                         if not changed and processed is not None and v not in processed:
                             self._record_parent(v, u)
                             self._enqueue(worklist, in_worklist, v)
@@ -392,6 +462,40 @@ class PathFinder:
                         break
                 if start is not None:
                     break
+        if start is None and sink.node_type == SFG_NODE_KIND.STMT:
+            state_queue = deque()
+            state_visited = set()
+            for pred in self.sfg.predecessors(sink):
+                edge_data = self.sfg.get_edge_data(pred, sink)
+                if not edge_data or not any(d.edge_type == SFG_EDGE_KIND.SYMBOL_IS_USED for d in edge_data.values()):
+                    continue
+                for sym_inst in self._node_family(pred):
+                    for st in self.sfg.successors(sym_inst):
+                        if st.node_type != SFG_NODE_KIND.STATE or st in state_visited:
+                            continue
+                        st_edata = self.sfg.get_edge_data(sym_inst, st)
+                        if st_edata and any(d is not None and d.edge_type == SFG_EDGE_KIND.SYMBOL_STATE for d in st_edata.values()):
+                            state_visited.add(st)
+                            state_queue.append(st)
+            state_candidates = []
+            while state_queue:
+                st = state_queue.popleft()
+                for cand in self._node_family(st):
+                    if cand == source or cand in parents:
+                        state_candidates.append(cand)
+                for next_st in self.sfg.successors(st):
+                    if next_st.node_type != SFG_NODE_KIND.STATE or next_st in state_visited:
+                        continue
+                    s_edata = self.sfg.get_edge_data(st, next_st)
+                    if s_edata and any(
+                        d is not None and d.edge_type in (SFG_EDGE_KIND.STATE_INCLUSION, SFG_EDGE_KIND.INDIRECT_STATE_INCLUSION)
+                        for d in s_edata.values()
+                    ):
+                        state_visited.add(next_st)
+                        state_queue.append(next_st)
+            if state_candidates:
+                earlier = [c for c in state_candidates if getattr(c, "def_stmt_id", -1) <= sink.def_stmt_id]
+                start = earlier[0] if earlier else state_candidates[0]
         if start is None:
             return None
 
@@ -505,8 +609,10 @@ class TaintRuleApplier:
             rule_op = "object_call_stmt"
         if rule_op != operation:
             return False
+        unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
+        line_num = self._safe_line_num(node)
         lang = self._get_unit_lang(node.def_stmt_id)
-        if rule.lang and rule.lang != config.ANY_LANG and lang and rule.lang != lang:
+        if not self._rule_matches_scope(rule, unit_path, unit_name, line_num, lang):
             return False
         if operation == "call_stmt":
             if not rule.name:
@@ -828,15 +934,20 @@ class TaintRuleApplier:
                 return False
         return True
 
+    def is_sanitizer_stmt(self, node):
+        for rule in self.rule_manager.all_propagations:
+            if rule.unset and self._match_sanitizer_rule(node, rule):
+                return True
+        return False
+
     def apply_propagation_rules(self, node):
         stmt_id = node.def_stmt_id
         stmt = node.stmt
         operation = node.name
 
         # 优先检查清洗（sanitizer / unset）规则，命中则阻断污点传播
-        for rule in self.rule_manager.all_propagations:
-            if rule.unset and self._match_sanitizer_rule(node, rule):
-                return False
+        if self.is_sanitizer_stmt(node):
+            return False
 
         # 默认认为赋值语句传播污点
         if operation in ["assign_stmt", "call_stmt", "object_call_stmt", "new_object", "forin_stmt", "field_read","field_write", "record_write","record_extend", "array_write", "array_extend", "array_append", "array_read"] :
@@ -998,7 +1109,15 @@ def build_sarif_report(flow_json: list[dict]) -> dict:
         sink_file = flow.get("sink_file_path") or ""
         source_line = max(1, int(flow.get("source_line") or 1))
         sink_line = max(1, int(flow.get("sink_line") or 1))
-        dedup_key = (rule_id, source_file, source_line, sink_file, sink_line)
+        dedup_key = (
+            rule_id,
+            source_file,
+            source_line,
+            sink_file,
+            sink_line,
+            flow.get("source_stmt_id"),
+            flow.get("sink_stmt_id"),
+        )
         if dedup_key in seen_results:
             continue
         seen_results.add(dedup_key)
@@ -1185,6 +1304,9 @@ class TaintAnalysis:
 
     def get_symbol_with_states_tag(self, symbol_node):
         """获取 symbol 节点及其指向的所有 state 节点的污点标记总和"""
+        path_finder = getattr(self, "path_finder", None)
+        if path_finder is not None and TaintEnv.symbol_node_key(symbol_node) in path_finder._sanitized_symbol_keys:
+            return 0
         tag = self.taint_manager.get_symbol_node_tag(symbol_node)
         for v in self.sfg.successors(symbol_node):
             v_edge_data = self.sfg.get_edge_data(symbol_node, v)
@@ -1479,7 +1601,7 @@ class TaintAnalysis:
                 self._update_sfg(self.sfg)
             except (ArrowInvalid, OSError, FileNotFoundError) as exc:
                 skipped_entry_points.append(method_id)
-                print(f"[WARNING] Skip taint entry point {method_id}: {exc}")
+                print(f"[WARNING] Skip taint entry point {method_id}: {exc}", file=sys.stderr)
                 continue
             if not self.sfg:
                 continue
@@ -1527,5 +1649,5 @@ class TaintAnalysis:
             self.print_and_write_flows(all_flows)
 
         if skipped_entry_points:
-            print(f"Skipped {len(skipped_entry_points)} entry points due to unreadable SFG bundles.")
+            print(f"Skipped {len(skipped_entry_points)} entry points due to unreadable SFG bundles.", file=sys.stderr)
         return self

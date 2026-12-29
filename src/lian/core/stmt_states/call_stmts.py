@@ -1215,10 +1215,11 @@ class CallStmtsMixin:
 
                 if self.is_state_a_method_decl(each_state):
                     if each_state.value:
-                        latest_receivers = self.resolver.collect_newest_states_by_state_ids(
-                            self.frame, status, each_receiver_state.state_id
-                        )
-                        this_state_set.update(latest_receivers or {each_receiver_state_index})
+                        if isinstance(each_receiver_state, State):
+                            latest_receivers = self.resolver.collect_newest_states_by_state_ids(
+                                self.frame, status, each_receiver_state.state_id
+                            )
+                            this_state_set.update(latest_receivers or {each_receiver_state_index})
                         if callee_id := util.str_to_int(each_state.value):
                             callee_method_ids.add(callee_id)
 

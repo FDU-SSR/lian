@@ -56,7 +56,7 @@ class EntryPointGenerator:
         exact_by_lang = {}
         substr_by_lang = {}
         for idx, rule in enumerate(self.entry_point_rules):
-            lang_key = rule.lang if rule.is_lang_available else ""
+            lang_key = rule.lang if (rule.is_lang_available and rule.lang != config.ANY_LANG) else ""
             entry = (idx, rule)
             if rule.is_unit_name_available:
                 if "." in rule.unit_name:

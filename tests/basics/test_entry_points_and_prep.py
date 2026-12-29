@@ -260,6 +260,17 @@ class TestEntryPointsAndPreparation(unittest.TestCase):
             Path(os.path.join(c_dir, "b.c")).write_text("", encoding="utf-8")
             self.assertEqual(lang_config.detect_languages(c_dir), ["c"])
 
+    def test_entry_point_wildcard_lang_matches_any_unit(self):
+        from lian.basics.entry_points import EntryPointGenerator
+
+        with tempfile.TemporaryDirectory() as rules_dir:
+            with open(os.path.join(rules_dir, "entry.yaml"), "w", encoding="utf-8") as f:
+                f.write('- lang: "%"\n  method_list: ["main"]\n')
+            ep = EntryPointGenerator(SimpleNamespace(lang=["python"], default_settings=rules_dir), None, None)
+            matched = ep.filter_rule_by_unit_info(SimpleNamespace(unit_path="/p/app.py", module_id=1, lang="python"))
+            self.assertEqual(len(matched), 1)
+            self.assertEqual(matched[0].method_list, frozenset({"main"}))
+
 
 
 if __name__ == "__main__":

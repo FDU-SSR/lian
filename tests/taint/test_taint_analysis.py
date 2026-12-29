@@ -420,6 +420,150 @@ class TestTaintAnalysis(unittest.TestCase):
             self.assertEqual(rm.all_sinks_from_code, [])
 
 
+class TestBatch2TaintAuditFixes(unittest.TestCase):
+    def _make_ta(self, sfg, rules_prop=None, unit_path="/repo/app.py"):
+        fake_loader = SimpleNamespace(
+            convert_stmt_id_to_unit_id=lambda _sid: 1,
+            convert_module_id_to_module_info=lambda _uid: SimpleNamespace(original_path=unit_path),
+            convert_unit_id_to_lang_name=lambda _uid: "python",
+        )
+        fake_rm = SimpleNamespace(
+            all_sources=[],
+            all_sinks=[],
+            all_propagations=rules_prop or [],
+            all_sources_from_code=[],
+            all_sinks_from_code=[],
+        )
+        ta = TaintAnalysis.__new__(TaintAnalysis)
+        ta.loader = fake_loader
+        ta.options = SimpleNamespace(default_settings="")
+        ta.rule_manager = fake_rm
+        ta.sfg = sfg
+        ta.taint_manager = TaintEnv()
+        ta.rule_applier = TaintRuleApplier(ta)
+        ta.path_finder = PathFinder(ta)
+        return ta
+
+    def test_node_family_does_not_leak_across_redefinition_with_extra_instance(self):
+        sfg = nx.DiGraph()
+        def1 = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=10, index=-1, name="assign_stmt")
+        x10 = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=10, index=0, node_id=500, name="x")
+        def2 = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=20, index=-1, name="assign_stmt")
+        x20_def = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=20, index=1, node_id=500, name="x")
+        x20_extra = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=20, index=2, node_id=500, name="x", context=77)
+        sfg.add_edge(def1, x10, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=10))
+        sfg.add_edge(def2, x20_def, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=20))
+        sfg.add_node(x20_extra)
+
+        ta = self._make_ta(sfg)
+        ta.path_finder.propagate_taint(x10)
+        self.assertEqual(ta.taint_manager.get_symbol_node_tag(x20_def), 0)
+        self.assertEqual(ta.taint_manager.get_symbol_node_tag(x20_extra), 0)
+
+    def test_trace_parents_path_recovers_state_family_alias_flow(self):
+        sfg = nx.DiGraph()
+        n_tainted = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=10, name="t")
+        s_field = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=2, index=1, node_id=101, name="secret")
+        s_box_mut = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=2, index=2, node_id=100, name="box")
+        s_box_orig = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=1, index=0, node_id=100, name="box")
+        n_alias = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=3, index=0, node_id=11, name="alias")
+        n_sink = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=4, index=-1, name="call_stmt")
+
+        sfg.add_edge(n_tainted, s_field, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_STATE, stmt_id=2))
+        sfg.add_edge(s_box_mut, s_field, weight=SFGEdge(edge_type=SFG_EDGE_KIND.STATE_INCLUSION, stmt_id=2))
+        sfg.add_edge(n_alias, s_box_orig, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_STATE, stmt_id=3))
+        sfg.add_edge(n_alias, n_sink, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=4))
+
+        ta = self._make_ta(sfg)
+        ta.path_finder.propagate_taint(n_tainted)
+        flow = ta.path_finder.reconstruct_define_use_path(n_tainted, n_sink)
+        self.assertIsNotNone(flow)
+        self.assertEqual(flow.parent_to_sink[-1], n_sink)
+
+    def test_sanitizer_blocks_interprocedural_bypass_and_respects_scope(self):
+        sfg = nx.DiGraph()
+        src_sym = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=1, name="u")
+        call_san = SFGNode(
+            node_type=SFG_NODE_KIND.STMT,
+            def_stmt_id=2,
+            index=-1,
+            name="call_stmt",
+            stmt=SimpleNamespace(
+                name="escape",
+                operation="call_stmt",
+                start_row=1,
+                target="out",
+                positional_args=[],
+                named_args=None,
+                packed_positional_args=None,
+                packed_named_args=None,
+            ),
+        )
+        out_sym = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=2, index=1, node_id=2, name="out")
+        param_sym = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=10, index=0, node_id=3, name="p", context=2)
+        sfg.add_edge(src_sym, call_san, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=2))
+        sfg.add_edge(call_san, out_sym, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=2))
+        sfg.add_edge(src_sym, param_sym, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_FLOW, stmt_id=10))
+
+        # Scoped to a different file -> must NOT block
+        other_rule = Rule(kind="prop", lang="python", operation="call_stmt", name="escape", unit_name="other.py", unset=True)
+        ta_other = self._make_ta(sfg, rules_prop=[other_rule], unit_path="/repo/app.py")
+        self.assertTrue(ta_other.rule_applier.apply_propagation_rules(call_san))
+
+        # Scoped to this file -> blocks both defined symbol and callee context flow
+        match_rule = Rule(kind="prop", lang="python", operation="call_stmt", name="escape", unit_name="app.py", unset=True)
+        ta = self._make_ta(sfg, rules_prop=[match_rule], unit_path="/repo/app.py")
+        ta.path_finder.propagate_taint(src_sym)
+        self.assertEqual(ta.taint_manager.get_symbol_node_tag(out_sym), 0)
+        self.assertEqual(ta.taint_manager.get_symbol_node_tag(param_sym), 0)
+        self.assertEqual(ta.get_symbol_with_states_tag(out_sym), 0)
+
+    def test_partial_taint_derived_values_propagate_to_array_read_while_aliases_isolate(self):
+        sfg = nx.DiGraph()
+        s_secret = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=1, index=0, node_id=101, name="secret")
+        s_box = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=1, index=1, node_id=100, name="box")
+        sym_box = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=10, name="box")
+        call_dumps = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=2, index=-1, name="call_stmt")
+        sym_s = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=2, index=0, node_id=11, name="s")
+        arr_read = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=3, index=-1, name="array_read")
+        sym_c = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=3, index=0, node_id=12, name="c")
+
+        # Alias identity(box) shares state_id=100 -> must stay partial (not taint clean field read)
+        call_id = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=4, index=-1, name="call_stmt")
+        sym_alias = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=4, index=0, node_id=13, name="alias")
+        s_box_alias = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=4, index=2, node_id=100, name="box")
+        fld_clean = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=5, index=-1, name="field_read")
+        sym_clean = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=5, index=0, node_id=14, name="clean")
+
+        sfg.add_edge(s_box, s_secret, weight=SFGEdge(edge_type=SFG_EDGE_KIND.STATE_INCLUSION, stmt_id=1))
+        sfg.add_edge(sym_box, s_box, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_STATE, stmt_id=1))
+        sfg.add_edge(sym_box, call_dumps, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=2))
+        sfg.add_edge(call_dumps, sym_s, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=2))
+        sfg.add_edge(sym_s, arr_read, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=3))
+        sfg.add_edge(arr_read, sym_c, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=3))
+        sfg.add_edge(sym_box, call_id, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=4))
+        sfg.add_edge(call_id, sym_alias, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=4))
+        sfg.add_edge(sym_alias, s_box_alias, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_STATE, stmt_id=4))
+        sfg.add_edge(sym_alias, fld_clean, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=5))
+        sfg.add_edge(fld_clean, sym_clean, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=5))
+
+        ta = self._make_ta(sfg)
+        tag = ta.path_finder.propagate_taint(s_secret)
+        self.assertTrue(ta.taint_manager.get_symbol_node_tag(sym_c) & tag)
+        self.assertEqual(ta.taint_manager.get_symbol_node_tag(sym_clean), 0)
+
+    def test_build_sarif_report_keeps_distinct_same_line_flows(self):
+        from lian.taint.taint_analysis import build_sarif_report
+
+        flows = [
+            {"vuln_type": "code_injection", "source_file_path": "/a.py", "source_line": 1, "sink_file_path": "/a.py", "sink_line": 1, "source_stmt_id": 10, "sink_stmt_id": 11, "data_flow": []},
+            {"vuln_type": "code_injection", "source_file_path": "/a.py", "source_line": 1, "sink_file_path": "/a.py", "sink_line": 1, "source_stmt_id": 12, "sink_stmt_id": 13, "data_flow": []},
+            {"vuln_type": "code_injection", "source_file_path": "/a.py", "source_line": 1, "sink_file_path": "/a.py", "sink_line": 1, "source_stmt_id": 10, "sink_stmt_id": 11, "data_flow": []},
+        ]
+        report = build_sarif_report(flows)
+        self.assertEqual(len(report["runs"][0]["results"]), 2)
+
+
 
 if __name__ == "__main__":
     unittest.main()
