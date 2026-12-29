@@ -18,11 +18,11 @@ case "$TARGET" in
     all)
         exec "$PYTHON" -m unittest discover -s tests -t .
         ;;
-    frontend|infra|semantics|agent)
+    frontend|basics|storage|semantics|taint|incremental|parallel|agent|e2e)
         exec "$PYTHON" -m unittest discover -s "tests/$TARGET" -t .
         ;;
     *)
-        echo "Usage: $0 [all|frontend|infra|semantics|agent]" >&2
+        echo "Usage: $0 [all|frontend|basics|storage|semantics|taint|incremental|parallel|agent|e2e]" >&2
         exit 1
         ;;
 esac

@@ -617,7 +617,7 @@ class TestCommonParserSharedHandlers(unittest.TestCase):
         for op in ("class_decl", "method_decl", "field_write", "array_read", "object_call_stmt", "return_stmt"):
             self.assertIn(op, ops)
 
-    def test_batch2a_multilang_gir_fixes(self):
+    def test_multilang_gir_parser_edge_cases(self):
         # 1. JS template string interpolation + plain template + non-global reassignment
         js_rows = parse_stage1("javascript", "let x = 0; x = `hi ${a} and ${b}`; let p = `plain`;")
         assert_valid_gir_invariants(self, js_rows, "js-2a")

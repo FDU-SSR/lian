@@ -661,7 +661,7 @@ class TestSkillEndToEnd(unittest.TestCase):
                 self.assertIn("run_query", svc.find_callers("execute_sql")["callers"])
                 self.assertTrue(svc.call_path("handle_request", "execute_sql")["paths"])
 
-    def test_batch3b_rw_lock_fast_snapshot_and_taint_path_restore(self):
+    def test_rw_lock_fast_snapshot_and_taint_path_restore(self):
         import time
         from lian_skill_runtime.agent import value_trace
 
@@ -719,7 +719,7 @@ class TestSkillEndToEnd(unittest.TestCase):
             self.assertEqual(patched[0]["source_file_path"], str(src.resolve()))
             self.assertEqual(patched[0]["data_flow"][0]["file_path"], str(src.resolve()))
 
-    def test_batch3c_multilang_and_state_external_value_trace(self):
+    def test_multilang_and_state_external_value_trace(self):
         try:
             import networkx  # noqa: F401
             import pandas  # noqa: F401
