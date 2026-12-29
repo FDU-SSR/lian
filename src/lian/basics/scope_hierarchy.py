@@ -474,7 +474,12 @@ class UnitScopeHierarchyAnalysis:
                 setattr(self, key, value)
             else:
                 if key == "unit_symbol_decl_summary":
+                    if value is not None and hasattr(value, "unit_id"):
+                        value.unit_id = self.unit_id
                     self.loader.save_unit_symbol_decl_summary(self.unit_id, value)
+        if self.scope_space is not None:
+            for scope in self.scope_space:
+                scope.unit_id = self.unit_id
         return self.save_necessary_info()
 
     def save_necessary_info(self):

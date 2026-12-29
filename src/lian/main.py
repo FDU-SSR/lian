@@ -93,7 +93,7 @@ class Lian:
 
     def set_workspace_dir(self, default_workspace_dir = config.DEFAULT_WORKSPACE):
         self.set_workspace_dir_flag = True
-        if default_workspace_dir not in self.options.workspace:
+        if os.path.basename(os.path.normpath(self.options.workspace)) != default_workspace_dir:
             self.options.workspace = os.path.join(self.options.workspace, default_workspace_dir)
         self.options.default_workspace_dir = default_workspace_dir
         return self
@@ -199,7 +199,10 @@ class Lian:
         if not self.options.quiet:
             print("Start analysis...")
 
-        self.dispatch_command()
+        try:
+            self.dispatch_command()
+        finally:
+            UnitLevelIncrementalChecker.close_instance()
 
         if not self.options.quiet:
             print("\nThe analysis is done. Please check the output folder: " + os.path.abspath(self.options.workspace))

@@ -288,6 +288,20 @@ class WorkspaceBuilder:
         if self.options.incremental:
             util.debug("Running under incremental mode, backing up previous workspace")
             self.backup_workspace()
+            for subdir in self.required_subdirs:
+                subdir_path = os.path.join(workspace_path, subdir)
+                if os.path.exists(subdir_path):
+                    shutil.rmtree(subdir_path)
+            for fname in (
+                config.METADATA_DB_PATH,
+                config.METADATA_DB_PATH + "-wal",
+                config.METADATA_DB_PATH + "-shm",
+                config.METADATA_DB_PATH + "-journal",
+                config.MODULE_SYMBOLS_PATH,
+            ):
+                fpath = os.path.join(workspace_path, fname)
+                if os.path.isfile(fpath):
+                    os.unlink(fpath)
         # util.error_and_quit("Q")
         #build the sub-directories
         for subdir in self.required_subdirs:
@@ -296,12 +310,13 @@ class WorkspaceBuilder:
 
         place_src_files = not _use_direct_source_mode(self.options)
         src_dir_path = os.path.join(workspace_path, config.SOURCE_CODE_DIR)
+        workspace_real = os.path.realpath(workspace_path)
         for path in self.options.in_path:
             real_path = os.path.realpath(path)
-            if config.DEFAULT_WORKSPACE in real_path:
+            if real_path == workspace_real or real_path.startswith(workspace_real + os.sep):
                 continue
             if os.path.isdir(path):
-                path_name = os.path.basename(path)
+                path_name = os.path.basename(os.path.normpath(path))
                 self.copytree_with_extension(path, os.path.join(src_dir_path, path_name), place_files=place_src_files)
             else:
                 self.copytree_with_extension(path, src_dir_path, place_files=place_src_files)
@@ -358,7 +373,6 @@ class ModuleSymbolsBuilder:
         if util.is_empty(module_path):
             return
 
-        incremental = bool(getattr(self.options, "incremental", False))
         # Only scan current directory, _not_ recursively
         for entry in os.scandir(module_path):
             # scan all folders and build the module-level symbols
@@ -384,7 +398,7 @@ class ModuleSymbolsBuilder:
                 exported_name = os.path.splitext(exported_name)[0]
                 exported_name = exported_name.replace(os.path.sep, ".")
 
-                unit_hash = self.file_hash(entry.path) if incremental else ""
+                unit_hash = self.file_hash(entry.path)
                 norm_entry_path = os.path.abspath(entry.path)
                 original_path = (
                     self.dst_file_to_src_file.get(norm_entry_path)
@@ -435,10 +449,12 @@ class ModuleSymbolsBuilder:
 
                     exported_name = ".".join([*path_list[:-1], unit_name])
 
+                    src_path = self.dst_file_to_src_file.get(dst_file, "")
+                    unit_hash = self.file_hash(src_path) if src_path and os.path.isfile(src_path) else ""
                     self.module_symbol_results.append(self._make_unit_record(
                         unit_id, unit_name, unit_ext, parent_module_id,
-                        dst_file, self.dst_file_to_src_file.get(dst_file, ""),
-                        False, exported_name, "",
+                        dst_file, src_path,
+                        False, exported_name, unit_hash,
                     ))
 
                 counter += 1
@@ -463,6 +479,7 @@ class ModuleSymbolsBuilder:
         self.loader.save_module_symbols(self.module_symbol_results)
 
 def run(options, loader):
+    loader.close()
     dst_file_to_src_file = WorkspaceBuilder(options).run()
     ModuleSymbolsBuilder(options, loader, dst_file_to_src_file).run()
     loader.export()

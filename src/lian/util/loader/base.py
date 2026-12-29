@@ -533,7 +533,7 @@ class UnitLevelLoader(GeneralLoader):
             to_dict_result = item
             if not isinstance(item, dict):
                 to_dict_result = item.to_dict()
-            if not hasattr(to_dict_result, "unit_id"):
+            if "unit_id" not in to_dict_result:
                 to_dict_result["unit_id"] = unit_id
             results.append(to_dict_result)
         return results
