@@ -56,13 +56,11 @@ class TaintEnv:
            return self.bit_vector_manager.gen(current_taint, [new_bit_pos])
 
     def set_symbols_tag(self, symbol_ids, tag):
-        if tag != config.NO_TAINT:
-            for id in symbol_ids:
-                self.symbols_to_bv[id] = tag
+        for id in symbol_ids:
+            self.symbols_to_bv[id] = tag
 
     def set_symbol_tag(self, symbol_id, tag):
-        if tag != config.NO_TAINT:
-            self.symbols_to_bv[symbol_id] = tag
+        self.symbols_to_bv[symbol_id] = tag
 
     def get_symbol_tag(self, symbol_id):
         return self.symbols_to_bv.get(symbol_id, 0)

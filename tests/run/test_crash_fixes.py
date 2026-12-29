@@ -1811,6 +1811,84 @@ internal static class Program {
         mdef = MethodSymbolToDefinedLoader.__new__(MethodSymbolToDefinedLoader).unflatten_item_dataframe_when_loading(1, mdef_dm)
         self.assertIn(SymbolDefNode(index=1, symbol_id=20, stmt_id=100), mdef[20])
 
+    def test_batch1c_taint_precision_sanitizer_and_path_fixes(self):
+        import networkx as nx
+        from lian.common_structs import SFGEdge, SFGNode
+        from lian.config.constants import SFG_EDGE_KIND, SFG_NODE_KIND
+        from lian.taint.rule_manager import Rule, RuleManager
+        from lian.taint.taint_analysis import TaintAnalysis
+        from lian.taint.taint_structs import TaintEnv
+
+        # 1. TaintEnv.set_symbol_tag allows clearing taint with 0
+        env = TaintEnv()
+        env.set_symbol_tag(10, 4)
+        self.assertEqual(env.get_symbol_tag(10), 4)
+        env.set_symbol_tag(10, 0)
+        self.assertEqual(env.get_symbol_tag(10), 0)
+
+        # 2. RuleManager with custom default_settings dir does NOT load global benchmark *_from_code.yaml
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with open(os.path.join(tmpdir, "source.yaml"), "w", encoding="utf-8") as f:
+                f.write("- lang: python\n  rules:\n  - operation: call_stmt\n    name: src_fn\n")
+            rm = RuleManager(tmpdir)
+            self.assertEqual(len(rm.all_sources), 1)
+            self.assertEqual(rm.all_sources_from_code, [])
+            self.assertEqual(rm.all_sinks_from_code, [])
+
+        # 3. STATE_INCLUSION propagates upward to parent container (for sink(obj)) but NOT down to sibling field obj.b
+        sfg = nx.DiGraph()
+        n_obj = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=1, index=0, node_id=100)
+        n_a = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=2, index=1, node_id=101)
+        n_b = SFGNode(node_type=SFG_NODE_KIND.STATE, def_stmt_id=3, index=2, node_id=102)
+        sfg.add_edge(n_obj, n_a, weight=SFGEdge(edge_type=SFG_EDGE_KIND.STATE_INCLUSION, stmt_id=2))
+        sfg.add_edge(n_obj, n_b, weight=SFGEdge(edge_type=SFG_EDGE_KIND.STATE_INCLUSION, stmt_id=3))
+
+        fake_loader = SimpleNamespace(
+            convert_stmt_id_to_unit_id=lambda _sid: 1,
+            convert_module_id_to_module_info=lambda _uid: SimpleNamespace(original_path="/repo/app.py"),
+            convert_unit_id_to_lang_name=lambda _uid: "python",
+        )
+        fake_rm = SimpleNamespace(all_sources=[], all_sinks=[], all_propagations=[], all_sources_from_code=[], all_sinks_from_code=[])
+        ta = TaintAnalysis.__new__(TaintAnalysis)
+        ta.loader = fake_loader
+        ta.options = SimpleNamespace(default_settings="")
+        ta.rule_manager = fake_rm
+        ta.sfg = sfg
+        ta.taint_manager = TaintEnv()
+        from lian.taint.taint_analysis import PathFinder, TaintRuleApplier
+        ta.rule_applier = TaintRuleApplier(ta)
+        ta.path_finder = PathFinder(ta)
+        tag = ta.path_finder.propagate_taint(n_a)
+        self.assertTrue(ta.taint_manager.get_state_tag(100) & tag)  # parent obj tainted
+        self.assertEqual(ta.taint_manager.get_state_tag(102), 0)  # sibling obj.b NOT tainted
+
+        # 4. reconstruct_define_use_path returns None instead of fabricating path when unreachable
+        n_unreachable = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=99, index=-1, name="sink")
+        sfg.add_node(n_unreachable)
+        self.assertIsNone(ta.path_finder.reconstruct_define_use_path(n_a, n_unreachable))
+
+        # 5. Sanitizer (unset=True) blocks propagation
+        n_san = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=10, index=-1, name="call_stmt", stmt=SimpleNamespace(name="escape", operation="call_stmt", start_row=1, target="out", positional_args=[], named_args=None, packed_positional_args=None, packed_named_args=None))
+        fake_rm.all_propagations = [Rule(kind="prop", lang="python", operation="call_stmt", name="escape", unset=True)]
+        self.assertFalse(ta.rule_applier.apply_propagation_rules(n_san))
+
+        # 6. get_sink_tag_by_rules handles %arg0, \%arg0, %arg5, unit_path scoping, and per-rule vuln_type
+        n_sink = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=20, index=-1, name="call_stmt", stmt=SimpleNamespace(name="exec_sql", operation="call_stmt", start_row=2, target="r", positional_args=[], named_args=None, packed_positional_args=None, packed_named_args=None))
+        n_arg0 = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=20, index=0, node_id=201, name="q")
+        n_arg5 = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=20, index=1, node_id=206, name="extra")
+        sfg.add_edge(n_arg0, n_sink, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=20, pos=1))
+        sfg.add_edge(n_arg5, n_sink, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=20, pos=6))
+        ta.taint_manager.set_symbol_tag(201, 0)
+        ta.taint_manager.set_symbol_tag(206, 8)
+        fake_rm.all_sinks = [
+            Rule(kind="sink", lang="python", operation="call_stmt", name="exec_sql", target=["%arg0"], vuln_type="SQLI"),
+            Rule(kind="sink", lang="python", operation="call_stmt", name="exec_sql", target=["%arg5"], vuln_type="CMDI"),
+            Rule(kind="sink", lang="python", operation="call_stmt", name="exec_sql", target=["\\%arg5"], unit_path="/other.py", vuln_type="WRONG"),
+        ]
+        sink_tag, vtype = ta.rule_applier.get_sink_tag_by_rules(n_sink)
+        self.assertEqual(sink_tag, 8)
+        self.assertEqual(vtype, "CMDI")
+
 
 if __name__ == "__main__":
     unittest.main()

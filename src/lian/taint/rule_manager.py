@@ -108,6 +108,8 @@ class RuleManager:
             self.taint_source = os.path.join(default_settings, "source.yaml")
             self.taint_sink = os.path.join(default_settings, "sink.yaml")
             self.taint_prop = os.path.join(default_settings, "propagation.yaml")
+            self.taint_source_from_code = os.path.join(default_settings, "source_from_code.yaml")
+            self.taint_sink_from_code = os.path.join(default_settings, "sink_from_code.yaml")
 
         self.init()
 
@@ -245,9 +247,14 @@ class RuleManager:
 
     def init(self):
         if self.default_settings:
-            self._load_rules(self.taint_source, "source", self.all_sources, include_attr=True, include_key=True)
-            self._load_rules(self.taint_sink, "sink", self.all_sinks, include_key=True, include_vuln_type=True)
-            self._load_rules(self.taint_prop, "prop", self.all_propagations)
+            if self.taint_source and os.path.exists(self.taint_source):
+                self._load_rules(self.taint_source, "source", self.all_sources, include_attr=True, include_key=True)
+            if self.taint_sink and os.path.exists(self.taint_sink):
+                self._load_rules(self.taint_sink, "sink", self.all_sinks, include_key=True, include_vuln_type=True)
+            if self.taint_prop and os.path.exists(self.taint_prop):
+                self._load_rules(self.taint_prop, "prop", self.all_propagations)
 
-        self._load_source_code_rules(self.taint_source_from_code, "source", self.all_sources_from_code)
-        self._load_source_code_rules(self.taint_sink_from_code, "sink", self.all_sinks_from_code)
+        if self.taint_source_from_code and os.path.exists(self.taint_source_from_code):
+            self._load_source_code_rules(self.taint_source_from_code, "source", self.all_sources_from_code)
+        if self.taint_sink_from_code and os.path.exists(self.taint_sink_from_code):
+            self._load_source_code_rules(self.taint_sink_from_code, "sink", self.all_sinks_from_code)
