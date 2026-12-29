@@ -19,6 +19,7 @@ class InterruptionData:
     args_list: list = dataclasses.field(default_factory=list)
     classes_of_method: list = dataclasses.field(default_factory=list)
     this_class_ids: list = dataclasses.field(default_factory=list)
+    this_state_set: set = dataclasses.field(default_factory=set)
 
 @dataclasses.dataclass
 class P2ResultFlag:
@@ -44,7 +45,7 @@ class MetaComputeFrame:
     is_meta_frame:bool = True
 
 class ComputeFrame(MetaComputeFrame):
-    def __init__(self, method_id, caller_id = -1, call_stmt_id = -1, loader = None, space = None, params_list = None, classes_of_method = None, this_class_ids = None, state_flow_graph = None, call_site_analyze_counter=None, context_analyze_counter=None):
+    def __init__(self, method_id, caller_id = -1, call_stmt_id = -1, loader = None, space = None, params_list = None, classes_of_method = None, this_class_ids = None, state_flow_graph = None, call_site_analyze_counter=None, context_analyze_counter=None, this_state_set = None):
         super().__init__(method_id=method_id)
         if classes_of_method is None:
             classes_of_method = []
@@ -122,6 +123,8 @@ class ComputeFrame(MetaComputeFrame):
         self.callee_classes_of_method = []
         self.this_class_ids = this_class_ids
         self.callee_this_class_ids = []
+        self.this_state_set = set(this_state_set) if this_state_set else set()
+        self.callee_this_state_set = set()
         self.call_site_analyze_counter = call_site_analyze_counter if call_site_analyze_counter is not None else {}
         self.context_analyze_counter = context_analyze_counter if context_analyze_counter is not None else {}
 

@@ -639,6 +639,134 @@ class TestLosslessPerfFastPaths(unittest.TestCase):
         self.assertEqual(space[new_p_idx].fields["x"], space[def_p_idx].fields["x"])
         self.assertEqual(space[new_p_idx].fields["x"], {new_child_idx})
 
+    def test_batch1b_core_semantic_fixes(self):
+        from lian.common_structs import (
+            CallSite,
+            ComputeFrameStack,
+            DeferredIndexUpdate,
+            MethodDefUseSummary,
+            MethodSummaryInstance,
+            MethodSummaryTemplate,
+            P2ResultFlag,
+        )
+        from lian.core.prelim_semantics.analyzer import P2PrelimSemanticAnalysis
+
+        # 1. DeferredIndexUpdate distinguishes distinct target sets
+        s1, s2 = set(), set()
+        d1 = DeferredIndexUpdate(state_index=1, state_symbol_id=2, stmt_id=3, set_to_update=s1)
+        d2 = DeferredIndexUpdate(state_index=1, state_symbol_id=2, stmt_id=3, set_to_update=s2)
+        self.assertNotEqual(d1, d2)
+        self.assertEqual(len({d1, d2}), 2)
+
+        # 2. is_state_a_method_decl / is_state_a_class_decl reject primitive data types
+        sa, frame, space = _make_stmt_states(ANALYSIS_PHASE_ID.PRELIM_SEMANTICS)
+        sa.loader = SimpleNamespace(
+            is_class_decl=lambda v: v == 42,
+            is_method_decl=lambda v: v == 42,
+            convert_method_id_to_method_name=lambda v: f"m_{v}",
+            get_method_decl_parameters=lambda _mid: MethodDeclParameters(),
+            get_method_def_use_summary=lambda _mid: None,
+            save_parameter_mapping_p3=lambda _cs, _m: None,
+            get_method_summary_instance=lambda _cid: None,
+        )
+        int_st = State(stmt_id=1, data_type=LIAN_INTERNAL.INT, value=42)
+        cls_st = State(stmt_id=1, data_type=LIAN_INTERNAL.CLASS_DECL, value=42)
+        m_st = State(stmt_id=1, data_type=LIAN_INTERNAL.METHOD_DECL, value=42)
+        self.assertFalse(sa.is_state_a_class_decl(int_st))
+        self.assertFalse(sa.is_state_a_method_decl(int_st))
+        self.assertTrue(sa.is_state_a_class_decl(cls_st))
+        self.assertTrue(sa.is_state_a_method_decl(m_st))
+
+        # 3. widen_state_indexes keeps unrelated fields distinct when widening
+        dst = space.add(Symbol(stmt_id=1, symbol_id=10, name="dst"))
+        status = StmtStatus(stmt_id=2, defined_symbol=dst)
+        frame.stmt_id_to_status[2] = status
+        stmt = SimpleNamespace(stmt_id=2, operation="field_write")
+        fa = space.add(State(stmt_id=1, state_id=700, value="a_val", data_type=LIAN_INTERNAL.STRING))
+        fb = space.add(State(stmt_id=1, state_id=701, value="b_val", data_type=LIAN_INTERNAL.STRING))
+        obj1 = space.add(State(stmt_id=1, state_id=710, data_type="Obj", fields={"a": {fa}}))
+        obj2 = space.add(State(stmt_id=1, state_id=711, data_type="Obj", fields={"b": {fb}}))
+        widened = sa.widen_state_indexes({obj1, obj2}, 1, 2, stmt, status)
+        w_st = space[next(iter(widened))]
+        self.assertIn("a", w_st.fields)
+        self.assertIn("b", w_st.fields)
+        a_vals = {space[i].value for i in w_st.fields["a"]}
+        b_vals = {space[i].value for i in w_st.fields["b"]}
+        self.assertEqual(a_vals, {"a_val"})
+        self.assertEqual(b_vals, {"b_val"})
+
+        # 4. apply_this_symbol_semantic_summary does NOT overwrite caller's this when mutating `other`
+        caller_this_idx = space.add(State(stmt_id=1, state_id=800, data_type=LIAN_INTERNAL.THIS))
+        other_idx = space.add(State(stmt_id=1, state_id=801, data_type="Other"))
+        other_sym_idx = space.add(Symbol(stmt_id=1, symbol_id=50, name="other", states={other_idx}))
+        frame.this_state_set = {caller_this_idx}
+        frame.method_def_use_summary = MethodDefUseSummary(method_id=10, this_symbol_id=99)
+        frame.method_summary_template = MethodSummaryTemplate(10, used_external_symbols={99: {caller_this_idx}})
+        frame.method_summary_instance = MethodSummaryInstance(CallSite(-1, -1, 10))
+        c_status = StmtStatus(stmt_id=20, defined_symbol=dst, used_symbols=[other_sym_idx])
+        frame.stmt_id_to_status[20] = c_status
+        callee_space = SymbolStateSpace()
+        c_this_old = callee_space.add(State(stmt_id=2, state_id=900, data_type=LIAN_INTERNAL.THIS))
+        c_val = callee_space.add(State(stmt_id=2, state_id=901, data_type=LIAN_INTERNAL.STRING, value="mutated"))
+        c_this_new = callee_space.add(State(stmt_id=3, state_id=900, data_type=LIAN_INTERNAL.THIS, fields={"f": {c_val}}))
+        callee_sum = MethodSummaryTemplate(200, this_symbols={77: {c_this_new}}, raw_to_new_index={c_this_old: c_this_old, c_val: c_val, c_this_new: c_this_new})
+        sa.apply_this_symbol_semantic_summary(20, stmt, 200, callee_sum, callee_space, {other_idx}, False)
+        self.assertEqual(frame.method_summary_instance.this_symbols, {})
+        self.assertEqual(c_status.implicitly_defined_symbols, [])
+
+        # 5. P3 generate_external_symbol_states reuses frame.this_state_set
+        p3a = P2PrelimSemanticAnalysis.__new__(P2PrelimSemanticAnalysis)
+        p3a.analysis_phase_id = ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
+        p3a.loader = sa.loader
+        this_sym = Symbol(stmt_id=1, symbol_id=99, name=LIAN_INTERNAL.THIS)
+        reused = p3a.generate_external_symbol_states(frame, 2, 99, this_sym, frame.method_summary_template)
+        self.assertEqual(reused, {caller_this_idx})
+
+        # 6. entry_context_memo signature distinguishes mutated object field contents
+        f_clean = space.add(State(stmt_id=1, state_id=950, data_type=LIAN_INTERNAL.STRING, value="clean"))
+        f_taint = space.add(State(stmt_id=1, state_id=951, data_type=LIAN_INTERNAL.STRING, value="taint"))
+        obj_a = space.add(State(stmt_id=1, state_id=960, data_type="Obj", fields={"x": {f_clean}}))
+        obj_b = space.add(State(stmt_id=2, state_id=960, data_type="Obj", fields={"x": {f_taint}}))
+        gs = GlobalStmtStates(
+            analysis_phase_id=ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS,
+            event_manager=EventManager(SimpleNamespace(lang=["python"], event_handlers=[], default_settings="", additional_settings="")),
+            loader=sa.loader,
+            resolver=Resolver(SimpleNamespace(), EventManager(SimpleNamespace(lang=["python"], event_handlers=[], default_settings="", additional_settings="")), sa.loader),
+            compute_frame=frame,
+            path_manager=PathManager(),
+            caller_unknown_callee_edge={},
+            entry_context_memo={},
+        )
+        self.assertNotEqual(gs._summarize_state_sig(obj_a), gs._summarize_state_sig(obj_b))
+
+        # Global-reading callee must skip entry_context_memo
+        frame.frame_stack = ComputeFrameStack().add(frame)
+        sa.loader.get_method_def_use_summary = lambda mid: MethodDefUseSummary(method_id=mid, used_external_symbol_ids={555}, this_symbol_id=-1)
+        memo = {}
+        gs.entry_context_memo = memo
+        gs.entry_summary_instances = {}
+        gs.entry_last_summary = {}
+        args = MethodCallArguments(positional_args=[{Argument(index_in_space=f_clean, state_id=950)}])
+        sig_probe = gs._build_call_input_signature(300, args, set())
+        memo[sig_probe] = (MethodSummaryInstance(CallSite(10, 1, 300)), None)
+        flag = gs.compute_target_method_states(2, SimpleNamespace(operation="call_stmt"), c_status, {}, {300}, space[dst], args)
+        self.assertTrue(flag.interruption_flag)
+
+        # 7. object_call_state clears callee METHOD_DECL state from defined_symbol.states
+        m_decl_idx = space.add(State(stmt_id=1, state_id=970, data_type=LIAN_INTERNAL.METHOD_DECL, value=42))
+        recv_idx = space.add(State(stmt_id=1, state_id=971, data_type="Obj", fields={"m": {m_decl_idx}}))
+        recv_sym = space.add(Symbol(stmt_id=1, symbol_id=88, name="o", states={recv_idx}))
+        ret_sym = space.add(Symbol(stmt_id=3, symbol_id=89, name="ret", states=set()))
+        name_sym = space.add(Symbol(stmt_id=3, symbol_id=90, name="m", states={space.add(State(stmt_id=3, value="m", data_type=LIAN_INTERNAL.STRING))}))
+        oc_status = StmtStatus(stmt_id=3, defined_symbol=ret_sym, used_symbols=[recv_sym, name_sym])
+        frame.stmt_id_to_status[3] = oc_status
+        frame.stmt_id_to_callee_info = {3: SimpleNamespace(callee_type="object_call")}
+        sa.compute_target_method_states = lambda *_a, **_kw: P2ResultFlag()
+        sa.loader.is_method_decl = lambda v: v == 42
+        sa.event_manager.options = SimpleNamespace(lang=["python"], event_handlers=[], default_settings="", additional_settings="", debug=False)
+        sa.object_call_state(3, SimpleNamespace(stmt_id=3, operation="object_call_stmt", receiver="o", name="m", positional_args=None, named_args=None, packed_named_args=None, packed_positional_args=None, data_type=None), oc_status, {88: {recv_idx}, 90: set()})
+        self.assertNotIn(m_decl_idx, space[ret_sym].states)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -354,14 +354,38 @@ class SummaryApplyMixin:
         if new_object_flag:
             return
 
-        new_this_states = set()
-        for old_state in old_to_new_arg_state:
-            new_this_states.add(old_to_new_arg_state[old_state])
-        if not new_this_states:
-            return
-
         this_symbol_id = self.frame.method_def_use_summary.this_symbol_id
         if this_symbol_id == -1:
+            return
+
+        caller_this_state_ids = set()
+        for idx in getattr(self.frame, "this_state_set", ()) or ():
+            st = self.frame.symbol_state_space[idx]
+            if isinstance(st, State):
+                caller_this_state_ids.add(st.state_id)
+        for src_dict in (
+            self.frame.method_summary_template.used_external_symbols,
+            self.frame.method_summary_instance.this_symbols,
+        ):
+            for idx in src_dict.get(this_symbol_id, ()):
+                st = self.frame.symbol_state_space[idx]
+                if isinstance(st, State):
+                    caller_this_state_ids.add(st.state_id)
+
+        receiver_is_caller_this = False
+        if status.used_symbols:
+            recv_sym = self.frame.symbol_state_space[status.used_symbols[0]]
+            if isinstance(recv_sym, Symbol) and recv_sym.symbol_id == this_symbol_id:
+                receiver_is_caller_this = True
+
+        new_this_states = set()
+        for old_state_idx, new_state_idx in old_to_new_arg_state.items():
+            old_st = self.frame.symbol_state_space[old_state_idx]
+            if receiver_is_caller_this or (
+                isinstance(old_st, State) and old_st.state_id in caller_this_state_ids
+            ):
+                new_this_states.add(new_state_idx)
+        if not new_this_states:
             return
         index_to_add = self.frame.symbol_state_space.add(
             Symbol(

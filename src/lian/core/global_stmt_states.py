@@ -68,7 +68,7 @@ class GlobalStmtStates(StmtStates):
             return any(self._contains_callable_arg(item) for item in obj)
         return False
 
-    def _summarize_state_sig(self, idx):
+    def _summarize_state_sig(self, idx, _depth=0, _visited=None):
         if not hasattr(idx, "__index__") or isinstance(idx, bool):
             return None
         i = int(idx)
@@ -83,7 +83,7 @@ class GlobalStmtStates(StmtStates):
             hash(val)
         except TypeError:
             val = repr(val)
-        return (
+        base = (
             st.state_id,
             st.state_type,
             st.data_type,
@@ -92,6 +92,39 @@ class GlobalStmtStates(StmtStates):
             len(st.array),
             bool(st.tangping_flag),
         )
+        if _depth >= 2:
+            return base
+        visited = set() if _visited is None else _visited
+        if i in visited:
+            return base
+        visited.add(i)
+        try:
+            fields_sig = (
+                tuple(
+                    sorted(
+                        (str(k), frozenset(self._summarize_state_sig(ci, _depth + 1, visited) for ci in v))
+                        for k, v in st.fields.items()
+                    )
+                )
+                if st.fields
+                else ()
+            )
+            array_sig = (
+                tuple(
+                    frozenset(self._summarize_state_sig(ci, _depth + 1, visited) for ci in slot)
+                    for slot in st.array
+                )
+                if st.array
+                else ()
+            )
+            tp_sig = (
+                frozenset(self._summarize_state_sig(ci, _depth + 1, visited) for ci in st.tangping_elements)
+                if st.tangping_elements
+                else ()
+            )
+            return base + (fields_sig, array_sig, tp_sig)
+        finally:
+            visited.discard(i)
 
     def _summarize_arg_sig(self, arg):
         if not isinstance(arg, Argument):
@@ -195,7 +228,16 @@ class GlobalStmtStates(StmtStates):
                 continue
 
             memo_sig = None
+            callee_reads_globals = False
             if self.entry_context_memo is not None and not has_callable_arg:
+                callee_du = self.loader.get_method_def_use_summary(each_callee_id)
+                if callee_du is not None:
+                    ext_used = callee_du.used_external_symbol_ids
+                    if ext_used:
+                        this_id = callee_du.this_symbol_id
+                        non_this_ext = ext_used - ({this_id} if this_id != -1 else set())
+                        callee_reads_globals = bool(non_this_ext)
+            if self.entry_context_memo is not None and not has_callable_arg and not callee_reads_globals:
                 memo_sig = self._build_call_input_signature(each_callee_id, args, this_state_set)
                 memo_hit = self.entry_context_memo.get(memo_sig) if memo_sig is not None else None
                 if memo_hit is not None:
@@ -255,6 +297,7 @@ class GlobalStmtStates(StmtStates):
                     args_list = parameter_mapping_list,
                     classes_of_method = classes_of_method,
                     this_class_ids = this_class_ids,
+                    this_state_set = set(this_state_set),
                 ),
             )
 

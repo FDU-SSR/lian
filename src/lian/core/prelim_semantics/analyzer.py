@@ -370,6 +370,21 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         return symbol_id_to_state_index
 
     def generate_external_symbol_states(self, frame: ComputeFrame, stmt_id, symbol_id, used_symbol, method_summary):
+        if (
+            self.analysis_phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
+            and used_symbol.name == LIAN_INTERNAL.THIS
+            and frame.this_state_set
+        ):
+            valid = set()
+            for idx in frame.this_state_set:
+                st = frame.symbol_state_space[idx]
+                if isinstance(st, State):
+                    valid.add(idx)
+                    frame.initial_state_to_external_symbol[st.state_id] = symbol_id
+            if valid:
+                if len(valid) == 1:
+                    frame.external_symbol_id_to_initial_state_index[symbol_id] = next(iter(valid))
+                return valid
         if self.loader.is_method_decl(symbol_id):
             new_state = State(
                 stmt_id = stmt_id,

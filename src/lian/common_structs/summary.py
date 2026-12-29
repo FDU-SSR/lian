@@ -221,11 +221,12 @@ class DeferredIndexUpdate:
             self.access_path == other.access_path and
             self.state_symbol_id == other.state_symbol_id and
             self.stmt_id == other.stmt_id and
-            self.arg_state_indexes == other.arg_state_indexes
+            self.arg_state_indexes == other.arg_state_indexes and
+            id(self.set_to_update) == id(other.set_to_update)
         )
 
     def __hash__(self):
-        return hash((self.state_index, self.state_symbol_id, self.stmt_id))
+        return hash((self.state_index, self.state_symbol_id, self.stmt_id, id(self.set_to_update)))
 
 @dataclasses.dataclass
 class MethodSummaryInstance(MethodSummaryTemplate):

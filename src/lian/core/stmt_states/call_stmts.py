@@ -1145,6 +1145,16 @@ class CallStmtsMixin:
             }
         )
         app_return = self.event_manager.notify(event)
+        existing_callees = set()
+        for cset in receiver_callee_dict.values():
+            existing_callees.update(cset)
+        extra_callees = (set(defined_symbol.states or ()) | set(named_states or ())) - existing_callees
+        if extra_callees:
+            if receiver_states:
+                for r_idx in receiver_states:
+                    util.add_to_dict_with_default_set(receiver_callee_dict, r_idx, extra_callees)
+            else:
+                util.add_to_dict_with_default_set(receiver_callee_dict, -1, extra_callees)
         args = self.prepare_args(stmt_id, stmt, status, in_states)
         event = EventData(
             self.lang,
@@ -1170,6 +1180,8 @@ class CallStmtsMixin:
             if util.is_available(event.out_data):
                 return event.out_data
             return P2ResultFlag()
+        # Clear callee METHOD_DECL states so the call return value never retains them.
+        defined_symbol.states = set()
         unsolved_callee_states = set()
         callee_info = self.frame.stmt_id_to_callee_info.get(stmt_id)
 

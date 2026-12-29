@@ -555,6 +555,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                             state_flow_graph = sfg,
                             call_site_analyze_counter=self.call_site_analyze_counter,
                             context_analyze_counter=self.context_analyze_counter,
+                            this_state_set=frame.callee_this_state_set,
                         )
                         pending_sigs = getattr(frame, "_pending_callee_sigs", None)
                         if pending_sigs and key in pending_sigs:
@@ -578,6 +579,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 frame.args_list = data.args_list
                 frame.callee_classes_of_method = data.classes_of_method
                 frame.callee_this_class_ids = data.this_class_ids
+                frame.callee_this_state_set = set(data.this_state_set or ())
                 frame.content_already_analyzed = {}
                 for callee_id in data.callee_ids:
                     key = CallSite(data.caller_id, data.call_stmt_id, callee_id)
