@@ -310,11 +310,34 @@ class QueryService:
                 result["note"] = f"showing the first 20 of {len(paths)} paths."
         return result
 
-    def _trace_setup(self, path: str):
+    def _trace_setup(self, path: str, language: str | None = None):
         path = os.path.abspath(os.path.expanduser(path))
-        run = self.ws.load_runs()["runs"].get(run_key(path, "python"))
-        if not run or run["path"] != path or not run.get("snapshot"):
-            raise LianError(f"No verified Python analysis for {path}. Call run_lian on that path first.",
+        data = self.ws.load_runs()
+        runs = data.get("runs", {})
+        run = None
+        if (
+            self._run is not None
+            and os.path.abspath(self._run.get("path", "")) == path
+            and (not language or self._run.get("language") == language)
+        ):
+            run = self._run
+        elif language:
+            run = runs.get(run_key(path, language))
+        else:
+            matches = [
+                (key, r) for key, r in runs.items()
+                if os.path.abspath(r.get("path", "")) == path
+            ]
+            if matches:
+                current_key = data.get("current")
+                matches_dict = dict(matches)
+                if current_key in matches_dict:
+                    run = matches_dict[current_key]
+                else:
+                    matches.sort(key=lambda item: item[1].get("finished", ""), reverse=True)
+                    run = matches[0][1]
+        if not run or os.path.abspath(run.get("path", "")) != path or not run.get("snapshot"):
+            raise LianError(f"No verified analysis for {path}" + (f" ({language})" if language else "") + ". Run analyze on that path first.",
                             code=EXIT_STATE,
                             fix=f"Run `lian analyze {path}` first.")
         self.ws.ensure_fresh(run)
@@ -329,8 +352,9 @@ class QueryService:
             }
 
         def endpoint(file, line, symbol):
-            if line < 1 or not symbol.isidentifier():
-                raise LianError("Use a positive line number and a Python variable name for each endpoint.")
+            valid_sym = symbol.isidentifier() or (symbol.startswith("$") and len(symbol) > 1 and symbol[1:].isidentifier())
+            if line < 1 or not valid_sym:
+                raise LianError("Use a positive line number and a valid variable name for each endpoint.")
             full = (root / Path(file).expanduser()).resolve()
             if full not in files:
                 raise LianError(f"{file} is not part of this analysis. Pass an analyzed file from {path}.")
@@ -339,8 +363,8 @@ class QueryService:
         return path, run, loader, root, endpoint
 
     def trace_value(self, path: str, source_file: str, source_line: int, source_symbol: str,
-                    use_file: str, use_line: int, use_symbol: str) -> dict:
-        path, run, loader, root, endpoint = self._trace_setup(path)
+                    use_file: str, use_line: int, use_symbol: str, language: str | None = None) -> dict:
+        path, run, loader, root, endpoint = self._trace_setup(path, language=language)
         source = endpoint(source_file, source_line, source_symbol)
         use = endpoint(use_file, use_line, use_symbol)
         with _quiet():
@@ -348,16 +372,18 @@ class QueryService:
         self.ws.ensure_fresh(run)
         return {"analyzed": path, "analysis_finished": run["finished"], **result}
 
-    def flows_from(self, path: str, source_file: str, source_line: int, source_symbol: str) -> dict:
-        path, run, loader, root, endpoint = self._trace_setup(path)
+    def flows_from(self, path: str, source_file: str, source_line: int, source_symbol: str,
+                   language: str | None = None) -> dict:
+        path, run, loader, root, endpoint = self._trace_setup(path, language=language)
         source = endpoint(source_file, source_line, source_symbol)
         with _quiet():
             result = flows_from_graphs(loader, root, source)
         self.ws.ensure_fresh(run)
         return {"analyzed": path, "analysis_finished": run["finished"], **result}
 
-    def flows_to(self, path: str, use_file: str, use_line: int, use_symbol: str) -> dict:
-        path, run, loader, root, endpoint = self._trace_setup(path)
+    def flows_to(self, path: str, use_file: str, use_line: int, use_symbol: str,
+                 language: str | None = None) -> dict:
+        path, run, loader, root, endpoint = self._trace_setup(path, language=language)
         use = endpoint(use_file, use_line, use_symbol)
         with _quiet():
             result = flows_to_graphs(loader, root, use)

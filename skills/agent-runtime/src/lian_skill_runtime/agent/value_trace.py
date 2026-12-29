@@ -193,7 +193,11 @@ def trace_graphs(loader, root, source, use):
     }
 
 
-EXPR_PROPAGATION_OPS = {"assign_stmt", "type_cast_stmt", "array_read", "field_read", "slice_read"}
+EXPR_PROPAGATION_OPS = {
+    "assign_stmt", "type_cast_stmt", "array_read", "field_read", "slice_read",
+    "field_write", "array_write", "record_write", "array_append", "array_extend",
+    "array_insert", "record_extend", "await_stmt",
+}
 
 
 def _build_symbol_maps(graph, location, call_sites):
@@ -202,11 +206,15 @@ def _build_symbol_maps(graph, location, call_sites):
     symbols = []
     symbols_by_site = defaultdict(list)
     states = defaultdict(set)
+    state_to_symbols = defaultdict(list)
+    state_children = defaultdict(set)
+    state_parents = defaultdict(set)
     returned = defaultdict(set)
     outgoing = defaultdict(dict)
     use_edges = []
     stmt_defined = defaultdict(list)
     stmt_used = defaultdict(list)
+    ext_call_used = defaultdict(list)
     for node in graph.nodes():
         if node.node_type == node_kind.SYMBOL:
             symbols.append(node)
@@ -217,6 +225,11 @@ def _build_symbol_maps(graph, location, call_sites):
         if (start.node_type == node_kind.STMT and end.node_type == node_kind.SYMBOL
                 and edge.edge_type == edge_kind.SYMBOL_IS_DEFINED):
             stmt_defined[(start.def_stmt_id, start.context_id)].append(end)
+            continue
+        if (start.node_type == node_kind.STATE and end.node_type == node_kind.STATE
+                and edge.edge_type in (edge_kind.STATE_INCLUSION, edge_kind.INDIRECT_STATE_INCLUSION)):
+            state_children[start.node_id].add(end.node_id)
+            state_parents[end.node_id].add(start.node_id)
             continue
         if start.node_type != node_kind.SYMBOL:
             continue
@@ -230,15 +243,27 @@ def _build_symbol_maps(graph, location, call_sites):
             outgoing[start][end] = statements
         elif end.node_type == node_kind.STATE and edge.edge_type == edge_kind.SYMBOL_STATE:
             states[start].add(end.node_id)
+            state_to_symbols[end.node_id].append(start)
         elif end.node_type == node_kind.STMT and edge.edge_type == edge_kind.SYMBOL_IS_USED:
             use_edges.append((start, end.def_stmt_id))
             use_location = location(end.def_stmt_id)
             if use_location:
-                if use_location["operation"] == "return_stmt":
+                op = use_location["operation"]
+                if op == "return_stmt":
                     returned[end.context_id].add((start, end.def_stmt_id))
-                elif use_location["operation"] in EXPR_PROPAGATION_OPS:
+                elif op in EXPR_PROPAGATION_OPS:
                     stmt_used[(end.def_stmt_id, end.context_id)].append(start)
+                elif op == "call_stmt" and end.def_stmt_id not in call_sites:
+                    if getattr(edge, "pos", -1) != 0:
+                        ext_call_used[(end.def_stmt_id, end.context_id)].append(start)
+                elif op == "object_call_stmt" and end.def_stmt_id not in call_sites:
+                    ext_call_used[(end.def_stmt_id, end.context_id)].append(start)
     for (stmt_id, ctx_id), used_syms in stmt_used.items():
+        for src_sym in used_syms:
+            for dst_sym in stmt_defined.get((stmt_id, ctx_id), ()):
+                if src_sym != dst_sym and dst_sym not in outgoing[src_sym]:
+                    outgoing[src_sym][dst_sym] = (stmt_id, dst_sym.def_stmt_id)
+    for (stmt_id, ctx_id), used_syms in ext_call_used.items():
         for src_sym in used_syms:
             for dst_sym in stmt_defined.get((stmt_id, ctx_id), ()):
                 if src_sym != dst_sym and dst_sym not in outgoing[src_sym]:
@@ -248,6 +273,55 @@ def _build_symbol_maps(graph, location, call_sites):
             for result in symbols_by_site[call_id]:
                 if result.context_id != call_id and states[returned_symbol] & states[result]:
                     outgoing[returned_symbol][result] = (return_id, call_id)
+
+    def _walk_hops(start_id, adj, max_hops=2):
+        found = set()
+        frontier = {start_id}
+        seen = {start_id}
+        for _ in range(max_hops):
+            nxt = set()
+            for cur in frontier:
+                for nb in adj.get(cur, ()):
+                    if nb not in seen:
+                        seen.add(nb)
+                        found.add(nb)
+                        nxt.add(nb)
+            if not nxt:
+                break
+            frontier = nxt
+        return found
+
+    by_sym_id = defaultdict(list)
+    for sym in symbols:
+        if sym.node_id > 0:
+            by_sym_id[(sym.node_id, sym.context_id, sym.name)].append(sym)
+    for family in by_sym_id.values():
+        if len(family) < 2:
+            continue
+        for sym in family:
+            for other in family:
+                if other != sym and other not in outgoing[sym]:
+                    outgoing[sym][other] = (sym.def_stmt_id, other.def_stmt_id)
+
+    for sym in symbols:
+        sym_states = states.get(sym)
+        if not sym_states:
+            continue
+        for st_id in sym_states:
+            for other in state_to_symbols.get(st_id, ()):
+                if other != sym and (other.def_stmt_id > sym.def_stmt_id or other.context_id != sym.context_id):
+                    if other not in outgoing[sym]:
+                        outgoing[sym][other] = (sym.def_stmt_id, other.def_stmt_id)
+            for p_id in _walk_hops(st_id, state_parents):
+                for p_sym in state_to_symbols.get(p_id, ()):
+                    if p_sym != sym and (p_sym.def_stmt_id >= sym.def_stmt_id or p_sym.context_id != sym.context_id):
+                        if p_sym not in outgoing[sym]:
+                            outgoing[sym][p_sym] = (sym.def_stmt_id, p_sym.def_stmt_id)
+            for c_id in _walk_hops(st_id, state_children):
+                for c_sym in state_to_symbols.get(c_id, ()):
+                    if c_sym != sym and (c_sym.def_stmt_id > sym.def_stmt_id or c_sym.context_id != sym.context_id):
+                        if c_sym not in outgoing[sym]:
+                            outgoing[sym][c_sym] = (sym.def_stmt_id, c_sym.def_stmt_id)
     return symbols, outgoing, use_edges
 
 
