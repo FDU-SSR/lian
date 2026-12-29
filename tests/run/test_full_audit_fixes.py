@@ -633,6 +633,161 @@ class TestFullAuditFixes(unittest.TestCase):
         self.assertEqual(call_records, [{100320}, {100320}])
         self.assertEqual(model_calls, [42])
 
+    def test_batch2b_basics_arkts_extern_and_js_handler_fixes(self):
+        # 1. Language-aware util.is_variable
+        from lian.util import util as lian_util
+        self.assertTrue(lian_util.is_variable("from", lang="java"))
+        self.assertTrue(lian_util.is_variable("in", lang="javascript"))
+        self.assertFalse(lian_util.is_variable("from", lang="python"))
+        self.assertFalse(lian_util.is_variable("from"))
+        self.assertFalse(lian_util.is_variable("None", lang="java"))
+
+        # 2. await_stmt_def_use + await_stmt_state propagation
+        from lian.basics.stmt_def_use_analysis import StmtDefUseAnalysis
+        from lian.core.stmt_states.basic_stmts import BasicStmtsMixin
+        from lian.config.constants import LIAN_SYMBOL_KIND, CONTROL_FLOW_KIND, JS_PROTOTYPE
+        from lian.basics.import_hierarchy import ImportHierarchy
+        from lian.basics.control_flow import ControlFlowAnalysis
+        from lian.events.default_event_handlers import js_handlers
+        from lian.util.gir_block import GIRBlockViewer
+        from lian.util.data_model import DataModel
+
+        space = SymbolStateSpace()
+        src_sym_idx = space.add(Symbol(stmt_id=1, symbol_id=10, name="fut"))
+        dst_sym_idx = space.add(Symbol(stmt_id=2, symbol_id=11, name="res"))
+        val_state_idx = space.add(State(stmt_id=1, value="42"))
+        space[src_sym_idx].states = {val_state_idx}
+
+        du = StmtDefUseAnalysis.__new__(StmtDefUseAnalysis)
+        du.unit_lang = "rust"
+        du.symbol_state_space = space
+        du.stmt_id_to_status = {}
+        du.frame = SimpleNamespace(defined_states={})
+        du.each_stmt_defined_states = set()
+        du.create_symbol_or_state_and_add_space = lambda sid, name, *a, **kw: src_sym_idx if name == "fut" else val_state_idx
+        du.create_symbol_and_add_space = lambda sid, name, *a, **kw: dst_sym_idx
+        saved_statuses = {}
+        du.add_status_with_symbol_id_sync = lambda sid, stmt, st: saved_statuses.__setitem__(sid, st)
+        du.empty_def_use = lambda sid, stmt: saved_statuses.__setitem__(sid, StmtStatus(sid))
+        du.await_stmt_def_use(2, SimpleNamespace(stmt_id=2, operation="await_stmt", target="res", operand="fut"))
+        self.assertEqual(saved_statuses[2].defined_symbol, dst_sym_idx)
+        self.assertEqual(saved_statuses[2].used_symbols, [src_sym_idx])
+
+        bs = BasicStmtsMixin()
+        bs.frame = SimpleNamespace(symbol_state_space=space, stmt_counters={2: 1})
+        bs.sfg = None
+        bs.read_used_states = lambda idx, in_states: space[idx].states
+        bs.await_stmt_state(2, SimpleNamespace(operation="await_stmt"), saved_statuses[2], set())
+        self.assertEqual(space[dst_sym_idx].states, {val_state_idx})
+
+        # 3. ControlFlowAnalysis: for_stmt entry edge is EMPTY (not LOOP_BACK), goto label after return, try catch_stmt
+        for_rows = [
+            {"stmt_id": 10, "operation": "for_stmt", "parent_stmt_id": 0, "init_body": 11, "condition_prebody": 12, "update_body": 13, "body": 14, "condition": "c"},
+            {"stmt_id": 11, "operation": "block_start", "parent_stmt_id": 10},
+            {"stmt_id": 15, "operation": "assign_stmt", "parent_stmt_id": 11},
+            {"stmt_id": 11, "operation": "block_end", "parent_stmt_id": 10},
+            {"stmt_id": 12, "operation": "block_start", "parent_stmt_id": 10},
+            {"stmt_id": 17, "operation": "assign_stmt", "parent_stmt_id": 12},
+            {"stmt_id": 12, "operation": "block_end", "parent_stmt_id": 10},
+            {"stmt_id": 13, "operation": "block_start", "parent_stmt_id": 10},
+            {"stmt_id": 19, "operation": "assign_stmt", "parent_stmt_id": 13},
+            {"stmt_id": 13, "operation": "block_end", "parent_stmt_id": 10},
+            {"stmt_id": 14, "operation": "block_start", "parent_stmt_id": 10},
+            {"stmt_id": 21, "operation": "assign_stmt", "parent_stmt_id": 14},
+            {"stmt_id": 14, "operation": "block_end", "parent_stmt_id": 10},
+        ]
+        saved_cfgs = {}
+        cfa_loader = SimpleNamespace(get_method_cfg=lambda mid: None, save_method_cfg=lambda mid, g: saved_cfgs.__setitem__(mid, g))
+        for_body = GIRBlockViewer(DataModel(for_rows))
+        cfa = ControlFlowAnalysis(cfa_loader, 1, None, for_body)
+        g = cfa.analyze()
+        self.assertTrue(g.has_edge(17, 10))
+        self.assertEqual(g[17][10]["weight"], CONTROL_FLOW_KIND.EMPTY)
+
+        goto_rows = [
+            {"stmt_id": 30, "operation": "goto_stmt", "parent_stmt_id": 0, "name": "L"},
+            {"stmt_id": 31, "operation": "return_stmt", "parent_stmt_id": 0},
+            {"stmt_id": 32, "operation": "label_stmt", "parent_stmt_id": 0, "name": "L"},
+            {"stmt_id": 33, "operation": "return_stmt", "parent_stmt_id": 0},
+        ]
+        g2 = ControlFlowAnalysis(cfa_loader, 2, None, GIRBlockViewer(DataModel(goto_rows))).analyze()
+        self.assertIn(32, g2)
+        self.assertTrue(g2.has_edge(30, 32))
+
+        try_rows = [
+            {"stmt_id": 40, "operation": "try_stmt", "parent_stmt_id": 0, "body": 41, "catch_body": 42, "else_body": -1, "final_body": -1},
+            {"stmt_id": 41, "operation": "block_start", "parent_stmt_id": 40},
+            {"stmt_id": 43, "operation": "assign_stmt", "parent_stmt_id": 41},
+            {"stmt_id": 41, "operation": "block_end", "parent_stmt_id": 40},
+            {"stmt_id": 42, "operation": "block_start", "parent_stmt_id": 40},
+            {"stmt_id": 45, "operation": "catch_stmt", "parent_stmt_id": 42, "body": 46},
+            {"stmt_id": 46, "operation": "block_start", "parent_stmt_id": 45},
+            {"stmt_id": 47, "operation": "assign_stmt", "parent_stmt_id": 46},
+            {"stmt_id": 46, "operation": "block_end", "parent_stmt_id": 45},
+            {"stmt_id": 42, "operation": "block_end", "parent_stmt_id": 40},
+        ]
+        g3 = ControlFlowAnalysis(cfa_loader, 3, None, GIRBlockViewer(DataModel(try_rows))).analyze()
+        self.assertTrue(g3.has_edge(45, 47))
+
+        # 4. ImportHierarchy does not index UNKNOWN_KIND fake nodes globally
+        ih = ImportHierarchy.__new__(ImportHierarchy)
+        ih.symbol_id_to_symbol_node = {}
+        ih.module_name_to_symbol_nodes = {}
+        ih._delta_log = None
+        ih.add_import_graph_edge = lambda *a, **kw: None
+        ih.add_import_graph_node(LIAN_SYMBOL_KIND.UNKNOWN_KIND, -99, "missing_mod", 0, 1)
+        self.assertNotIn("missing_mod", ih.module_name_to_symbol_nodes)
+        self.assertIn(-99, ih.symbol_id_to_symbol_node)
+
+        # 5. ArkTS inherits TS new_object and template string interpolation cleanly
+        ak_stmts = parse_lang("typescript", "const o = { a: x, b }; const s = `hi ${x}`;", "demo.ets", parser_override=arkts_parser.Parser)
+        all_ak = list(walk_dicts(ak_stmts))
+        self.assertTrue(any("new_object" in d for d in all_ak))
+        self.assertTrue(any("assign_stmt" in d and d["assign_stmt"].get("operator") == "+" for d in all_ak))
+
+        # 6. ExternSystem returns unprocessed when MODEL returns None with no side effects
+        noop_rule = Rule(method_name="noop_fn", model_method=lambda data: None)
+        noop_rule.kind = RULE_KIND.MODEL
+        es = ExternSystem(SimpleNamespace(extern_path=None), SimpleNamespace(), SimpleNamespace())
+        es.lang_to_externs = {"python": {"noop_fn": [noop_rule]}}
+        es_space = SymbolStateSpace()
+        callee_idx = es_space.add(State(stmt_id=1, access_path=[AccessPoint(key="noop_fn")]))
+        es_event = EventData(
+            lang="python",
+            in_data={
+                "frame": SimpleNamespace(symbol_state_space=es_space),
+                "unsolved_callee_states": {callee_idx},
+                "stmt_id": 9,
+                "stmt": SimpleNamespace(stmt_id=9),
+                "status": StmtStatus(stmt_id=9),
+                "in_states": set(),
+                "defined_symbol": Symbol(stmt_id=9, symbol_id=9, name="out"),
+                "args": None,
+                "p2result_flag": P2ResultFlag(),
+                "state_analysis": SimpleNamespace(),
+            },
+        )
+        self.assertTrue(er.is_event_unprocessed(es.handle(es_event)))
+
+        # 7. js_handlers preserve existing fields on method_state and defined_state
+        js_space = SymbolStateSpace()
+        m_idx = js_space.add(State(stmt_id=1, value=100, fields={"existing_field": {77}}))
+        d_idx = js_space.add(State(stmt_id=2, value=100, fields={"keep_method": {88}}))
+        js_frame = SimpleNamespace(
+            symbol_state_space=js_space,
+            loader=SimpleNamespace(is_method_decl=lambda sid: True, is_class_decl=lambda sid: False),
+        )
+        js_handlers.method_decl_prototype(EventData(lang="javascript", in_data={
+            "stmt_id": 1, "symbol_id": 100, "frame": js_frame, "external_state_index": m_idx,
+        }))
+        self.assertIn("existing_field", js_space[m_idx].fields)
+        self.assertIn(JS_PROTOTYPE.PROTOTYPE, js_space[m_idx].fields)
+        js_handlers.new_object_proto(EventData(lang="javascript", in_data={
+            "frame": js_frame, "defined_states": {d_idx}, "type_states": {m_idx},
+        }))
+        self.assertIn("keep_method", js_space[d_idx].fields)
+        self.assertIn(JS_PROTOTYPE.PROTO, js_space[d_idx].fields)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -286,42 +286,51 @@ class UnitScopeHierarchyAnalysis:
                 scope_id = self.determine_scope(row.parent_stmt_id)
                 self.stmt_id_to_scope_id_cache[stmt_id] = scope_id
 
+            if stmt_id not in self.all_scope_ids and stmt_id not in self.stmt_id_to_scope_id_cache and scope_id != -1:
+                self.stmt_id_to_scope_id_cache[stmt_id] = scope_id
+
     def correct_scopes(self):
         for stmt_id in self.class_stmt_ids:
             stmt = self.unit_gir.get_stmt_by_id(stmt_id)
             if util.is_available(stmt.fields):
                 fields_block = self.unit_gir.read_block(stmt.fields)
-                variable_decl_stmts = fields_block.query_operation("variable_decl")
-                for variable_decl in variable_decl_stmts:
-                    item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
-                    item.scope_id = stmt_id
-                    self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
+                if fields_block:
+                    variable_decl_stmts = fields_block.query_operation("variable_decl")
+                    for variable_decl in variable_decl_stmts:
+                        item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
+                        if item is not None:
+                            item.scope_id = stmt_id
+                        self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
 
-                    util.add_to_dict_with_default_set(
-                        self.class_id_to_class_field_ids, stmt_id, variable_decl.stmt_id
-                    )
+                        util.add_to_dict_with_default_set(
+                            self.class_id_to_class_field_ids, stmt_id, variable_decl.stmt_id
+                        )
 
             if util.is_available(stmt.methods):
                 methods_block = self.unit_gir.read_block(stmt.methods)
-                method_decl_stmts = methods_block.query_operation("method_decl")
-                for method_decl in method_decl_stmts:
-                    if method_decl.parent_stmt_id == stmt.methods:
-                        # 只处理直接属于class的methods，不处理嵌套在其他method内部的闭包methods
-                        item = self.scope_space.find_first_by_id(method_decl.stmt_id)
-                        item.scope_id = stmt_id
-                        self.stmt_id_to_scope_id_cache[method_decl.stmt_id] = stmt_id
+                if methods_block:
+                    method_decl_stmts = methods_block.query_operation("method_decl")
+                    for method_decl in method_decl_stmts:
+                        if method_decl.parent_stmt_id == stmt.methods:
+                            # 只处理直接属于class的methods，不处理嵌套在其他method内部的闭包methods
+                            item = self.scope_space.find_first_by_id(method_decl.stmt_id)
+                            if item is not None:
+                                item.scope_id = stmt_id
+                            self.stmt_id_to_scope_id_cache[method_decl.stmt_id] = stmt_id
 
-                        util.add_to_dict_with_default_set(
-                            self.class_id_to_class_method_ids, stmt_id, method_decl.stmt_id
-                        )
+                            util.add_to_dict_with_default_set(
+                                self.class_id_to_class_method_ids, stmt_id, method_decl.stmt_id
+                            )
 
             if util.is_available(stmt.nested):
                 nested_block = self.unit_gir.read_block(stmt.nested)
-                class_decl_stmts = nested_block.query_operation("class_decl")
-                for class_decl in class_decl_stmts:
-                    item = self.scope_space.find_first_by_id(class_decl.stmt_id)
-                    item.scope_id = stmt_id
-                    self.stmt_id_to_scope_id_cache[class_decl.stmt_id] = stmt_id
+                if nested_block:
+                    class_decl_stmts = nested_block.query_operation("class_decl")
+                    for class_decl in class_decl_stmts:
+                        item = self.scope_space.find_first_by_id(class_decl.stmt_id)
+                        if item is not None:
+                            item.scope_id = stmt_id
+                        self.stmt_id_to_scope_id_cache[class_decl.stmt_id] = stmt_id
 
 
         for stmt_id in self.method_stmt_ids:
@@ -335,7 +344,8 @@ class UnitScopeHierarchyAnalysis:
                     for parameter_decl in parameter_decl_stmts:
                         parameter_ids.add(parameter_decl.stmt_id)
                         item = self.scope_space.find_first_by_id(parameter_decl.stmt_id)
-                        item.scope_id = stmt_id
+                        if item is not None:
+                            item.scope_id = stmt_id
                         self.stmt_id_to_scope_id_cache[parameter_decl.stmt_id] = stmt_id
 
             self.method_id_to_parameter_ids[stmt_id] = parameter_ids
@@ -345,22 +355,26 @@ class UnitScopeHierarchyAnalysis:
             init_body = stmt.init_body
             if util.is_available(init_body):
                 init_body_block = self.unit_gir.read_block(init_body)
-                variable_decl_stmts = init_body_block.query_operation("variable_decl")
-                for variable_decl in variable_decl_stmts:
-                    item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
-                    item.scope_id = stmt_id
-                    self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
+                if init_body_block:
+                    variable_decl_stmts = init_body_block.query_operation("variable_decl")
+                    for variable_decl in variable_decl_stmts:
+                        item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
+                        if item is not None:
+                            item.scope_id = stmt_id
+                        self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
 
         for stmt_id in self.with_stmt_ids:
             stmt = self.unit_gir.get_stmt_by_id(stmt_id)
             init_body = stmt.init_body
             if util.is_available(init_body):
                 init_body_block = self.unit_gir.read_block(init_body)
-                variable_decl_stmts = init_body_block.query_operation("variable_decl")
-                for variable_decl in variable_decl_stmts:
-                    item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
-                    item.scope_id = stmt_id
-                    self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
+                if init_body_block:
+                    variable_decl_stmts = init_body_block.query_operation("variable_decl")
+                    for variable_decl in variable_decl_stmts:
+                        item = self.scope_space.find_first_by_id(variable_decl.stmt_id)
+                        if item is not None:
+                            item.scope_id = stmt_id
+                        self.stmt_id_to_scope_id_cache[variable_decl.stmt_id] = stmt_id
 
     def summarize_symbol_decls(self):
         symbol_name_to_scope_ids = {}

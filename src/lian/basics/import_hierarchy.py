@@ -60,9 +60,10 @@ class ImportHierarchy:
             unit_id = unit_id
         )
         self.symbol_id_to_symbol_node[symbol_id] = import_node
-        if symbol_name not in self.module_name_to_symbol_nodes:
-            self.module_name_to_symbol_nodes[symbol_name] = []
-        self.module_name_to_symbol_nodes[symbol_name].append(import_node)
+        if symbol_type != LIAN_SYMBOL_KIND.UNKNOWN_KIND:
+            if symbol_name not in self.module_name_to_symbol_nodes:
+                self.module_name_to_symbol_nodes[symbol_name] = []
+            self.module_name_to_symbol_nodes[symbol_name].append(import_node)
         if self._delta_log is not None:
             self._delta_log.append(("node", symbol_type, symbol_id, symbol_name, parent_node_id, unit_id))
             saved_log = self._delta_log

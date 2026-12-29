@@ -91,7 +91,7 @@ def method_decl_prototype(data: EventData):
         prototype_index = frame.symbol_state_space.add(prototype_state)
         method_state = frame.symbol_state_space[index]
         if isinstance(method_state, State):
-            method_state.fields = {JS_PROTOTYPE.PROTOTYPE: {prototype_index}}
+            method_state.fields[JS_PROTOTYPE.PROTOTYPE] = {prototype_index}
 
         data.out_data = data.in_data
         app_return = er.config_continue_event_processing(app_return)
@@ -120,7 +120,7 @@ def new_object_proto(data: EventData):
                     if not isinstance(prototype, set):
                         continue
 
-                    defined_state.fields = {JS_PROTOTYPE.PROTO: set(prototype)}
+                    defined_state.fields[JS_PROTOTYPE.PROTO] = set(prototype)
                     app_return = er.config_continue_event_processing(app_return)
     data.out_data = data.in_data
     return app_return

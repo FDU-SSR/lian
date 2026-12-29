@@ -312,7 +312,9 @@ class ExternSystem:
             for each_rule in all_rules
             if each_rule.kind == RULE_KIND.CODE
         }
+        handled = False
         if code_mock_ids:
+            handled = True
             result_flag = in_data.state_analysis.compute_target_method_states(
                 in_data.stmt_id,
                 in_data.stmt,
@@ -329,10 +331,22 @@ class ExternSystem:
         for each_rule in all_rules:
             if each_rule.kind == RULE_KIND.RULE:
                 self.exec_configuration_rule(each_rule, data)
+                handled = True
             elif each_rule.kind == RULE_KIND.MODEL:
-                self.exec_model_method(each_rule, data)
+                defined_sym = in_data.defined_symbol
+                before_defined = set(defined_sym.states) if isinstance(defined_sym, Symbol) else set()
+                before_out = data.out_data
+                before_def_states_len = len(in_data.status.defined_states)
+                res = self.exec_model_method(each_rule, data)
+                if (
+                    (res is not None and not er.is_event_unprocessed(res))
+                    or data.out_data is not before_out
+                    or (isinstance(defined_sym, Symbol) and defined_sym.states != before_defined)
+                    or len(in_data.status.defined_states) != before_def_states_len
+                ):
+                    handled = True
 
-        return er.EventHandlerReturnKind.SUCCESS
+        return er.EventHandlerReturnKind.SUCCESS if handled else er.config_event_unprocessed()
 
     def register_model_methods(self):
         # 不要写死，用options配置

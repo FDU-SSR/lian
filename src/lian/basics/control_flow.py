@@ -207,10 +207,9 @@ class ControlFlowAnalysis:
         # self.link_parent_stmts_to_current_stmt(parent_stmts, current_stmt)
         body_id = current_stmt.body
         body = self.read_block(body_id)
-        boundary = self.boundary_of_multi_blocks(current_block, [body_id], current_stmt)
-
         condition_prebody_id = current_stmt.condition_prebody
         condition_prebody = self.read_block(condition_prebody_id)
+        boundary = self.boundary_of_multi_blocks(current_block, [body_id, condition_prebody_id], current_stmt)
 
         previous = parent_stmts[:]
         previous.append(
@@ -252,7 +251,14 @@ class ControlFlowAnalysis:
         #util.debug("for_body "*5)
         body_id = current_stmt.body
         body = self.read_block(body_id)
-        boundary = self.boundary_of_multi_blocks(current_block, [body_id], current_stmt)
+        boundary = self.boundary_of_multi_blocks(
+            current_block,
+            [init_body_id, condition_prebody_id, update_body_id, body_id],
+            current_stmt,
+        )
+
+        # Link Round-1 entry edges from condition_prebody before processing loop-back edges.
+        self.link_parent_stmts_to_current_stmt(last_stmts_condition_prebody, current_stmt)
 
         new_special_stmts = []
         last_stmts = self.analyze_block(
@@ -271,11 +277,9 @@ class ControlFlowAnalysis:
             # util.debug("for_condition_prebody2 "*5)
             last_stmts = self.analyze_block(condition_prebody, last_stmts, new_special_stmts)
 
-        # link condition_prebody and current_stmt
-        # and also generate last_stmts
-        # util.debug("deal_with_last_stmts_of_loop_body "*5)
+        # link loop-back edges and generate loop exit edges
         last_stmts = self.deal_with_last_stmts_of_loop_body(
-            current_stmt, last_stmts + last_stmts_condition_prebody,
+            current_stmt, last_stmts,
             new_special_stmts, global_special_stmts
         )
 
@@ -330,16 +334,17 @@ class ControlFlowAnalysis:
         catch_body_id = current_stmt.catch_body
         if not util.isna(catch_body_id):
             catch_block = self.read_block(catch_body_id)
-            catch_clauses = catch_block.query_field("parent_stmt_id", catch_body_id)
-            for stmt in catch_clauses:
-                # Link each catch clause directly from all ends of the try body
-                self.link_parent_stmts_to_current_stmt(last_stmts_of_body, stmt)
-                if stmt.operation == "catch_clause":
-                    last_stmts_of_catch_body.extend(
-                        self.analyze_block(
-                            self.read_block(stmt.body), [CFGNode(stmt, CONTROL_FLOW_KIND.CATCH_TRUE)], global_special_stmts
+            if catch_block is not None:
+                catch_clauses = catch_block.query_field("parent_stmt_id", catch_body_id)
+                for stmt in catch_clauses:
+                    # Link each catch clause directly from all ends of the try body
+                    self.link_parent_stmts_to_current_stmt(last_stmts_of_body, stmt)
+                    if stmt.operation in ("catch_clause", "catch_stmt"):
+                        last_stmts_of_catch_body.extend(
+                            self.analyze_block(
+                                self.read_block(stmt.body), [CFGNode(stmt, CONTROL_FLOW_KIND.CATCH_TRUE)], global_special_stmts
+                            )
                         )
-                    )
 
         # 3. Else body
         last_stmts_of_else = []
@@ -489,12 +494,25 @@ class ControlFlowAnalysis:
                 continue
             handler = self.stmt_handlers.get(current.operation, None)
             if handler is None:
+                if current.operation == "label_stmt":
+                    self.cfg.graph.add_node(current.stmt_id)
                 self.link_parent_stmts_to_current_stmt(previous, current)
                 previous = [current]
                 pos += 1
             else:
                 previous, boundary = handler(current_block, current, previous, special_stmts)
                 if boundary < 0:
+                    if self.label:
+                        next_label_pos = -1
+                        for scan_pos in range(pos + 1, current_range.end):
+                            cand = current_block.get_stmt_by_pos(scan_pos)
+                            if not util.is_empty(cand) and cand.operation == "label_stmt":
+                                next_label_pos = scan_pos
+                                break
+                        if next_label_pos >= 0:
+                            previous = []
+                            pos = next_label_pos
+                            continue
                     break
                 pos = boundary + 1
 

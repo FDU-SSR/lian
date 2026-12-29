@@ -49,7 +49,7 @@ class StmtStatesBase:
         "assert_stmt": "regular_stmt_state",
         "pass_stmt": "regular_stmt_state",
         "with_stmt": "regular_stmt_state",
-        "await_stmt": "regular_stmt_state",
+        "await_stmt": "await_stmt_state",
         "catch_clause": "regular_stmt_state",
         "unsafe_block": "regular_stmt_state",
 

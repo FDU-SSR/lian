@@ -87,6 +87,7 @@ class StmtDefUseAnalysis:
             "throw_stmt"                            : self.throw_stmt_def_use,
             "try_stmt"                              : self.try_stmt_def_use,
             "catch_stmt"                            : self.catch_stmt_def_use,
+            "catch_clause"                          : self.catch_stmt_def_use,
             "asm_stmt"                              : self.asm_stmt_def_use,
             "assert_stmt"                           : self.assert_stmt_def_use,
             "pass_stmt"                             : self.pass_stmt_def_use,
@@ -344,7 +345,7 @@ class StmtDefUseAnalysis:
         if util.is_empty(name):
             return -1
 
-        if util.is_variable(name):
+        if util.is_variable(name, self.unit_lang):
             return self.create_symbol_and_add_space(stmt_id, name, default_data_type)
         index = self.create_state_and_add_space(stmt_id, name, default_data_type, state_type)
         self.each_stmt_defined_states.add(index)
@@ -613,7 +614,25 @@ class StmtDefUseAnalysis:
         self.empty_def_use(stmt_id, stmt)
 
     def await_stmt_def_use(self, stmt_id, stmt):
-        self.empty_def_use(stmt_id, stmt)
+        operand = getattr(stmt, "operand", None)
+        target = getattr(stmt, "target", None)
+        if util.is_available(operand):
+            used_symbol_list = [self.create_symbol_or_state_and_add_space(stmt_id, operand)]
+            defined_symbol = self.create_symbol_and_add_space(stmt_id, target) if util.is_available(target) else -1
+            self.add_status_with_symbol_id_sync(
+                stmt_id,
+                stmt,
+                StmtStatus(stmt_id, defined_symbol=defined_symbol, used_symbols=used_symbol_list),
+            )
+        elif util.is_available(target):
+            used_symbol_list = [self.create_symbol_or_state_and_add_space(stmt_id, target)]
+            self.add_status_with_symbol_id_sync(
+                stmt_id,
+                stmt,
+                StmtStatus(stmt_id, used_symbols=used_symbol_list),
+            )
+        else:
+            self.empty_def_use(stmt_id, stmt)
 
     def global_stmt_def_use(self, stmt_id, stmt):
         defined_symbol = self.create_symbol_and_add_space(stmt_id, stmt.name)
