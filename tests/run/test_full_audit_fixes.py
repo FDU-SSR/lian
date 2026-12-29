@@ -788,6 +788,122 @@ class TestFullAuditFixes(unittest.TestCase):
         self.assertIn("keep_method", js_space[d_idx].fields)
         self.assertIn(JS_PROTOTYPE.PROTO, js_space[d_idx].fields)
 
+    def test_batch4a_sfg_normalized_storage_and_legacy_compat(self):
+        import os
+        import tempfile
+        from lian.common_structs import AccessPoint, SFGEdge, SFGNode, StateFlowGraph
+        from lian.config import schema
+        from lian.config.constants import SFG_EDGE_KIND, SFG_NODE_KIND
+        from lian.util.data_model import DataModel, Row
+        from lian.util.loader.graph_loaders import StateFlowGraphLoader
+
+        row_schema = {
+            "stmt_id": 0,
+            "operation": 1,
+            "start_row": 2,
+            "start_col": 3,
+            "end_row": 4,
+            "end_col": 5,
+        }
+        stmt_row = Row((10, "call_stmt", 3, 0, 3, 12), row_schema, 0)
+        stmt_node = SFGNode(
+            node_type=SFG_NODE_KIND.STMT,
+            def_stmt_id=10,
+            name="call_stmt",
+            stmt=stmt_row,
+            context=1,
+        )
+        sym_nodes = [
+            SFGNode(
+                node_type=SFG_NODE_KIND.SYMBOL,
+                def_stmt_id=i,
+                index=i,
+                node_id=100 + i,
+                name=f"v{i}",
+                context=1,
+            )
+            for i in range(1, 5)
+        ]
+        state_node = SFGNode(
+            node_type=SFG_NODE_KIND.STATE,
+            def_stmt_id=20,
+            index=20,
+            node_id=200,
+            context=1,
+            access_path=[AccessPoint(kind=1, key="field_a", state_id=200)],
+        )
+
+        sfg = StateFlowGraph(42)
+        for pos, sym in enumerate(sym_nodes):
+            edge = None if pos == 3 else SFGEdge(
+                edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED,
+                stmt_id=10,
+                round=1,
+                pos=pos,
+                name=f"arg{pos}",
+            )
+            sfg.add_edge(sym, stmt_node, edge)
+        sfg.add_edge(
+            stmt_node,
+            state_node,
+            SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_STATE, stmt_id=10, round=1, pos=0, name=""),
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bundle_path = os.path.join(tmpdir, "state_flow_graph")
+            loader = StateFlowGraphLoader(
+                SimpleNamespace(workspace=tmpdir, debug=False, quiet=True),
+                schema.state_flow_graph_schema_p2,
+                bundle_path,
+                4,
+                2,
+                cache_on_export=False,
+            )
+
+            rows = loader.flatten_item_when_saving(42, sfg.graph)
+            self.assertEqual(len(rows), sfg.graph.number_of_nodes() + sfg.graph.number_of_edges())
+            node_rows = [r for r in rows if r["node_idx"] >= 0]
+            edge_rows = [r for r in rows if r["node_idx"] < 0]
+            self.assertEqual(len(node_rows), 6)
+            self.assertEqual(len(edge_rows), 5)
+            self.assertEqual(set(rows[0].keys()), set(schema.state_flow_graph_schema_p2))
+
+            loader.save(42, sfg.graph)
+            loader.export()
+            loader.item_cache.clean()
+            loader.bundle_cache.clean()
+            if loader.decoded_cache is not None:
+                loader.decoded_cache.clean()
+
+            reloaded = loader.get_item_by_id(42)
+            self.assertEqual(reloaded.number_of_nodes(), sfg.graph.number_of_nodes())
+            self.assertEqual(reloaded.number_of_edges(), sfg.graph.number_of_edges())
+            for u, v, data in sfg.graph.edges(data=True):
+                self.assertTrue(reloaded.has_edge(u, v))
+                self.assertEqual(reloaded.get_edge_data(u, v)["weight"], data["weight"])
+            reloaded_stmt = next(n for n in reloaded.nodes() if n.node_type == SFG_NODE_KIND.STMT)
+            self.assertEqual(reloaded_stmt.stmt.operation, "call_stmt")
+            reloaded_state = next(n for n in reloaded.nodes() if n.node_type == SFG_NODE_KIND.STATE)
+            self.assertEqual(len(reloaded_state.access_path), 1)
+            self.assertEqual(reloaded_state.access_path[0].key, "field_a")
+            self.assertEqual(reloaded_state.access_path[0].state_id, 200)
+
+            legacy_rows = [
+                {
+                    "method_id": 42,
+                    "source_node": loader._serialize_node(u),
+                    "edge": loader._serialize_edge(w),
+                    "dest_node": loader._serialize_node(v),
+                }
+                for u, v, w in sfg.graph.edges(data="weight", default=None)
+            ]
+            legacy_dm = DataModel(legacy_rows, columns=["method_id", "source_node", "edge", "dest_node"])
+            legacy_graph = loader.unflatten_item_dataframe_when_loading(42, legacy_dm)
+            self.assertEqual(legacy_graph.number_of_nodes(), sfg.graph.number_of_nodes())
+            self.assertEqual(legacy_graph.number_of_edges(), sfg.graph.number_of_edges())
+            for u, v, data in sfg.graph.edges(data=True):
+                self.assertEqual(legacy_graph.get_edge_data(u, v)["weight"], data["weight"])
+
 
 if __name__ == "__main__":
     unittest.main()

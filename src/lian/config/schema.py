@@ -94,9 +94,11 @@ symbol_graph_schema_p2 = [
 
 state_flow_graph_schema_p2 = [
     "method_id",
-    "source_node",
+    "node_idx",
+    "node_data",
+    "src_idx",
+    "dst_idx",
     "edge",
-    "dest_node"
 ]
 
 stmt_status_schema = [

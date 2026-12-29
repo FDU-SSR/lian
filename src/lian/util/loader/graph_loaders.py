@@ -1072,6 +1072,22 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
                 return edge
             return self._deserialize_edge(raw_edge)
 
+        schema_map = getattr(item_df, "_schema", None)
+        if schema_map is not None and "node_idx" in schema_map:
+            nodes = {}
+            for row in item_df:
+                if not row:
+                    continue
+                n_idx = row.node_idx
+                if n_idx is not None and int(n_idx) >= 0:
+                    nodes[int(n_idx)] = self._deserialize_node(row.node_data)
+                else:
+                    src = nodes.get(int(row.src_idx))
+                    dst = nodes.get(int(row.dst_idx))
+                    if src is not None and dst is not None:
+                        symbol_graph.add_edge(src, dst, _load_edge(row.edge))
+            return symbol_graph.graph
+
         for row in item_df:
             if not row or not row.source_node or not row.dest_node:
                 continue
@@ -1083,25 +1099,37 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         return symbol_graph.graph
 
     def flatten_item_when_saving(self, method_id, state_flow_graph: nx.DiGraph):
-        edges = []
-        node_cache, edge_cache = {}, {}
+        node_rows = []
+        edge_rows = []
+        node_to_idx = {}
+        edge_cache = {}
 
-        def _node_str(node):
+        def _node_idx(node):
             nid = id(node)
-            s = node_cache.get(nid)
-            if s is None:
-                s = self._serialize_node(node)
-                node_cache[nid] = s
-            return s
+            idx = node_to_idx.get(nid)
+            if idx is None:
+                idx = len(node_rows)
+                node_to_idx[nid] = idx
+                node_rows.append({
+                    "method_id": method_id,
+                    "node_idx": idx,
+                    "node_data": self._serialize_node(node),
+                    "src_idx": -1,
+                    "dst_idx": -1,
+                    "edge": "",
+                })
+            return idx
 
         for src_node, dst_node, edge in state_flow_graph.edges(data='weight', default=None):
             edge_s = edge_cache.get(edge)
             if edge_s is None:
                 edge_s = edge_cache[edge] = self._serialize_edge(edge)
-            edges.append({
+            edge_rows.append({
                 "method_id": method_id,
-                "source_node": _node_str(src_node),
+                "node_idx": -1,
+                "node_data": "",
+                "src_idx": _node_idx(src_node),
+                "dst_idx": _node_idx(dst_node),
                 "edge": edge_s,
-                "dest_node": _node_str(dst_node),
             })
-        return edges
+        return node_rows + edge_rows

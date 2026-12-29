@@ -805,7 +805,9 @@ class TestRound2ScalabilityAndPerfFixes(unittest.TestCase):
         edge = SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_STATE, stmt_id=1)
         g.add_edge(n1, n2, weight=edge)
         sfg_rows = sfg_loader.flatten_item_when_saving(42, g)
-        self.assertEqual(len(sfg_rows), 1)
+        self.assertEqual(len(sfg_rows), 3)
+        self.assertEqual(sum(1 for r in sfg_rows if r["node_idx"] >= 0), 2)
+        self.assertEqual(sum(1 for r in sfg_rows if r["node_idx"] < 0), 1)
         g2 = sfg_loader.unflatten_item_dataframe_when_loading(42, DataModel(sfg_rows))
         self.assertEqual(len(g2.edges), 1)
 
