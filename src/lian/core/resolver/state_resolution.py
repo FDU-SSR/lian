@@ -300,7 +300,20 @@ class StateResolutionMixin:
         unchanged_state_indexes,
         required_state_indexes,
     ):
-        pending = list(state_indexes)
+        if not state_indexes:
+            return False
+        has_unknown = False
+        for idx in state_indexes:
+            if idx in required_state_indexes:
+                return True
+            if idx not in unchanged_state_indexes:
+                has_unknown = True
+        if not has_unknown:
+            return False
+
+        raw_space = getattr(symbol_state_space, "space", None)
+        space_len = len(raw_space) if raw_space is not None else 0
+        pending = [idx for idx in state_indexes if idx not in unchanged_state_indexes]
         visited = set()
         parents = {}
         required_seeds = set()
@@ -318,7 +331,10 @@ class StateResolutionMixin:
             if state_index in unchanged_state_indexes:
                 continue
             visited.add(state_index)
-            state = symbol_state_space[state_index]
+            if raw_space is not None and type(state_index) is int:
+                state = raw_space[state_index] if 0 <= state_index < space_len else None
+            else:
+                state = symbol_state_space[state_index]
             if not isinstance(state, State):
                 continue
             newest_indexes = available_state_indexes.get(state.state_id)
@@ -409,24 +425,42 @@ class StateResolutionMixin:
                 _, current_indexes, current_result = task
                 return_indexes = set()
                 indexes_to_resolve = set()
+                unknown_indexes = set()
+                raw_space = getattr(symbol_state_space, "space", None)
+                space_len = len(raw_space) if raw_space is not None else 0
                 for state_index in current_indexes:
                     if state_index in state_index_old_to_new:
                         return_indexes.update(state_index_old_to_new[state_index])
                         continue
-                    if not isinstance(symbol_state_space[state_index], State):
+                    if state_index in unchanged_state_indexes:
+                        state_index_old_to_new[state_index] = {state_index}
+                        return_indexes.add(state_index)
                         continue
-                    if self._reachable_states_need_resolution(
+                    if state_index in required_state_indexes:
+                        indexes_to_resolve.add(state_index)
+                        continue
+                    if raw_space is not None and type(state_index) is int:
+                        state_obj = raw_space[state_index] if 0 <= state_index < space_len else None
+                    else:
+                        state_obj = symbol_state_space[state_index]
+                    if not isinstance(state_obj, State):
+                        continue
+                    unknown_indexes.add(state_index)
+                if unknown_indexes:
+                    self._reachable_states_need_resolution(
                         symbol_state_space,
-                        {state_index},
+                        unknown_indexes,
                         available_state_indexes,
                         state_index_old_to_new,
                         unchanged_state_indexes,
                         required_state_indexes,
-                    ):
-                        indexes_to_resolve.add(state_index)
-                    else:
-                        state_index_old_to_new[state_index] = {state_index}
-                        return_indexes.add(state_index)
+                    )
+                    for idx in unknown_indexes:
+                        if idx in required_state_indexes:
+                            indexes_to_resolve.add(idx)
+                        else:
+                            state_index_old_to_new[idx] = {idx}
+                            return_indexes.add(idx)
 
                 if not indexes_to_resolve:
                     current_result["indexes"] = return_indexes
@@ -534,18 +568,29 @@ class StateResolutionMixin:
                     children.append(
                         ("tangping", None, newest_state.tangping_elements)
                     )
-                    if not any(
-                        child_indexes
-                        and self._reachable_states_need_resolution(
+                    needs_resolve = False
+                    unknown_children = set()
+                    for _, _, child_indexes in children:
+                        if not child_indexes:
+                            continue
+                        for cidx in child_indexes:
+                            if cidx in required_state_indexes:
+                                needs_resolve = True
+                                break
+                            if cidx not in unchanged_state_indexes:
+                                unknown_children.add(cidx)
+                        if needs_resolve:
+                            break
+                    if not needs_resolve and unknown_children:
+                        needs_resolve = self._reachable_states_need_resolution(
                             symbol_state_space,
-                            child_indexes,
+                            unknown_children,
                             available_state_indexes,
                             state_index_old_to_new,
                             unchanged_state_indexes,
                             required_state_indexes,
                         )
-                        for _, _, child_indexes in children
-                    ):
+                    if not needs_resolve:
                         util.add_to_dict_with_default_set(
                             state_index_old_to_new,
                             state_index,
@@ -632,6 +677,14 @@ class StateResolutionMixin:
         if not arg_access_path:
             return source_state_indexes.copy()
 
+        raw_space = getattr(current_space, "space", None)
+        space_len = len(raw_space) if raw_space is not None else 0
+
+        def _get(idx):
+            if raw_space is not None and type(idx) is int:
+                return raw_space[idx] if 0 <= idx < space_len else None
+            return current_space[idx]
+
         new_source_states = source_state_indexes.copy()
         for one_point in arg_access_path:
             if not new_source_states:
@@ -639,7 +692,7 @@ class StateResolutionMixin:
             tmp_indexes = set()
             point_kind = one_point.kind
             for source_state_index in new_source_states:
-                source = current_space[source_state_index]
+                source = _get(source_state_index)
                 if not source:
                     continue
 
@@ -662,7 +715,7 @@ class StateResolutionMixin:
                     for state_index in candidate_state_indexes:
                         if state_index == -1:
                             continue
-                        tmp_state = current_space[state_index]
+                        tmp_state = _get(state_index)
                         if not isinstance(tmp_state, State):
                             continue
                         fields = tmp_state.fields
@@ -676,7 +729,7 @@ class StateResolutionMixin:
                     for state_index in candidate_state_indexes:
                         if state_index == -1:
                             continue
-                        tmp_state = current_space[state_index]
+                        tmp_state = _get(state_index)
                         if not isinstance(tmp_state, State):
                             continue
                         array = tmp_state.array
@@ -685,13 +738,13 @@ class StateResolutionMixin:
 
             final_indexes = set()
             for tmp_index in tmp_indexes:
-                tmp_content = current_space[tmp_index]
+                tmp_content = _get(tmp_index)
                 if isinstance(tmp_content, Symbol):
                     final_indexes.update(tmp_content.states)
                 else:
                     final_indexes.add(tmp_index)
 
-            new_source_states = final_indexes.copy()
+            new_source_states = final_indexes
 
         return new_source_states
 

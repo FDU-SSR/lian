@@ -743,7 +743,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         while len(frame.stmt_worklist) != 0:
             if check_budget:
                 step_counter += 1
-                if (step_counter & 0xFF) == 0 and self._entry_budget_exhausted(
+                if (step_counter & 0x3F) == 0 and self._entry_budget_exhausted(
                     frame.method_id, frame.symbol_state_space
                 ):
                     break

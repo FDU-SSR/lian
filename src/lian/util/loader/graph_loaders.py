@@ -1067,54 +1067,131 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
             return None
         return SFGEdge().from_tuple(tuple(raw_edge))
 
+    def _deserialize_node_fast(self, raw_node, stmt_cache, ap_cache):
+        if isinstance(raw_node, str):
+            raw_node = json.loads(raw_node)
+        node = SFGNode.__new__(SFGNode)
+        node.from_tuple(tuple(raw_node))
+        stmt = node.stmt
+        if isinstance(stmt, dict):
+            sid = stmt.get("stmt_id")
+            if sid is not None:
+                cached_stmt = stmt_cache.get(sid)
+                if cached_stmt is None:
+                    cached_stmt = types.SimpleNamespace(**stmt)
+                    stmt_cache[sid] = cached_stmt
+                node.stmt = cached_stmt
+            else:
+                node.stmt = types.SimpleNamespace(**stmt)
+        ap_list = node.access_path
+        if isinstance(ap_list, list) and ap_list:
+            new_ap = []
+            for item in ap_list:
+                if isinstance(item, dict):
+                    k = item.get("key")
+                    if type(k) is str or type(k) is int:
+                        ap_key = (item.get("kind"), k, item.get("state_id"))
+                        cached_ap = ap_cache.get(ap_key)
+                        if cached_ap is None:
+                            cached_ap = AccessPoint(**item)
+                            ap_cache[ap_key] = cached_ap
+                        new_ap.append(cached_ap)
+                    else:
+                        new_ap.append(AccessPoint(**item))
+                else:
+                    new_ap.append(item)
+            node.access_path = new_ap
+        return node
+
+    def _deserialize_edge_fast(self, raw_edge):
+        if raw_edge is None:
+            return None
+        if isinstance(raw_edge, str):
+            raw_edge = json.loads(raw_edge)
+        if raw_edge is None:
+            return None
+        if len(raw_edge) == 5:
+            return SFGEdge(*raw_edge)
+        return SFGEdge().from_tuple(tuple(raw_edge))
+
     def unflatten_item_dataframe_when_loading(self, method_id, item_df):
-        symbol_graph = StateFlowGraph(method_id)
+        graph = nx.DiGraph()
         node_cache = {}
         edge_cache = {}
+        stmt_cache = {}
+        ap_cache = {}
 
         def _load_node(raw_node):
             if isinstance(raw_node, str):
                 node = node_cache.get(raw_node)
                 if node is None:
-                    node = self._deserialize_node(raw_node)
+                    node = self._deserialize_node_fast(raw_node, stmt_cache, ap_cache)
                     node_cache[raw_node] = node
                 return node
-            return self._deserialize_node(raw_node)
+            return self._deserialize_node_fast(raw_node, stmt_cache, ap_cache)
 
         def _load_edge(raw_edge):
             if isinstance(raw_edge, str):
                 edge = edge_cache.get(raw_edge)
                 if edge is None:
-                    edge = self._deserialize_edge(raw_edge)
+                    edge = self._deserialize_edge_fast(raw_edge)
                     edge_cache[raw_edge] = edge
                 return edge
-            return self._deserialize_edge(raw_edge)
+            return self._deserialize_edge_fast(raw_edge)
 
         schema_map = getattr(item_df, "_schema", None)
         if schema_map is not None and "node_idx" in schema_map:
             nodes = {}
+            df = getattr(item_df, "_data", None)
+            if df is not None and hasattr(df, "columns") and "node_idx" in df.columns:
+                n_idx_col = df["node_idx"].to_numpy()
+                n_data_col = df["node_data"].to_numpy()
+                src_col = df["src_idx"].to_numpy()
+                dst_col = df["dst_idx"].to_numpy()
+                edge_col = df["edge"].to_numpy()
+                edges = []
+                for n_idx, n_data, s_idx, d_idx, e_raw in zip(
+                    n_idx_col, n_data_col, src_col, dst_col, edge_col
+                ):
+                    if n_idx is not None and int(n_idx) >= 0:
+                        nodes[int(n_idx)] = self._deserialize_node_fast(n_data, stmt_cache, ap_cache)
+                    else:
+                        src = nodes.get(int(s_idx))
+                        dst = nodes.get(int(d_idx))
+                        if src is not None and dst is not None:
+                            edges.append((src, dst, {"weight": _load_edge(e_raw)}))
+                if edges:
+                    graph.add_edges_from(edges)
+                return graph
+
+            edges = []
             for row in item_df:
                 if not row:
                     continue
                 n_idx = row.node_idx
                 if n_idx is not None and int(n_idx) >= 0:
-                    nodes[int(n_idx)] = self._deserialize_node(row.node_data)
+                    nodes[int(n_idx)] = self._deserialize_node_fast(row.node_data, stmt_cache, ap_cache)
                 else:
                     src = nodes.get(int(row.src_idx))
                     dst = nodes.get(int(row.dst_idx))
                     if src is not None and dst is not None:
-                        symbol_graph.add_edge(src, dst, _load_edge(row.edge))
-            return symbol_graph.graph
+                        edges.append((src, dst, {"weight": _load_edge(row.edge)}))
+            if edges:
+                graph.add_edges_from(edges)
+            return graph
 
+        edges = []
         for row in item_df:
             if not row or not row.source_node or not row.dest_node:
                 continue
-            symbol_graph.add_edge(
+            edges.append((
                 _load_node(row.source_node),
                 _load_node(row.dest_node),
-                _load_edge(row.edge)
-            )
-        return symbol_graph.graph
+                {"weight": _load_edge(row.edge)},
+            ))
+        if edges:
+            graph.add_edges_from(edges)
+        return graph
 
     def flatten_item_when_saving(self, method_id, state_flow_graph: nx.DiGraph):
         node_rows = []

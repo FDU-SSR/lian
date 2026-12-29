@@ -1745,6 +1745,53 @@ class TestBatch1StorageAuditFixes(unittest.TestCase):
                     store.query_conn()
             fake_qconn.close.assert_called_once()
 
+    def test_sfg_loader_fast_numpy_roundtrip(self):
+        import networkx as nx
+        import pandas as pd
+        from lian.common_structs import AccessPoint, SFGEdge, SFGNode
+        from lian.config.constants import ACCESS_POINT_KIND, SFG_EDGE_KIND, SFG_NODE_KIND
+        from lian.util.data_model import DataModel, Row
+        from lian.util.loader.graph_loaders import StateFlowGraphLoader
+
+        loader = StateFlowGraphLoader(
+            options=SimpleNamespace(workspace=""),
+            item_schema=["method_id", "node_idx", "node_data", "src_idx", "dst_idx", "edge"],
+            bundle_path_summary="",
+            item_cache_capacity=4,
+            bundle_cache_capacity=4,
+        )
+        g = nx.DiGraph()
+        schema = {"stmt_id": 0, "start_row": 1, "operation": 2}
+        stmt1 = Row((101, 4, "noop"), schema, 0)
+        stmt2 = Row((102, 5, "noop"), schema, 1)
+        n1 = SFGNode(
+            node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=101, index=0, node_id=10,
+            name="x", stmt=stmt1,
+            access_path=[AccessPoint(kind=ACCESS_POINT_KIND.FIELD_ELEMENT, key="a", state_id=7)],
+        )
+        n2 = SFGNode(
+            node_type=SFG_NODE_KIND.STATE, def_stmt_id=102, index=1, node_id=20,
+            name="y", stmt=stmt2,
+            access_path=[AccessPoint(kind=ACCESS_POINT_KIND.FIELD_ELEMENT, key="a", state_id=7)],
+        )
+        edge = SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_FLOW, stmt_id=102, round=1, pos=0, name="arg")
+        g.add_edge(n1, n2, weight=edge)
+
+        rows = loader.flatten_item_when_saving(99, g)
+        dm = DataModel(pd.DataFrame(rows))
+        loaded = loader.unflatten_item_dataframe_when_loading(99, dm)
+        self.assertEqual(loaded.number_of_nodes(), 2)
+        self.assertEqual(loaded.number_of_edges(), 1)
+        (src, dst, data), = loaded.edges(data=True)
+        self.assertEqual(src.name, "x")
+        self.assertEqual(dst.name, "y")
+        self.assertEqual(src.stmt.stmt_id, 101)
+        self.assertEqual(dst.stmt.start_row, 5)
+        self.assertIsInstance(src.access_path[0], AccessPoint)
+        self.assertEqual(src.access_path[0].key, "a")
+        self.assertIs(src.access_path[0], dst.access_path[0])
+        self.assertEqual(data["weight"], edge)
+
 
 if __name__ == "__main__":
     unittest.main()

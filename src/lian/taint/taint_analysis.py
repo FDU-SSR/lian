@@ -1650,7 +1650,10 @@ class TaintAnalysis:
 
         all_flows = []
         skipped_entry_points = []
-        for method_id in self.loader.get_all_method_ids():
+        sfg_loader = getattr(self.loader, "_state_flow_graph_p3_loader", None)
+        bundle_map = getattr(sfg_loader, "item_id_to_bundle_id", None) if sfg_loader is not None else None
+        entry_candidates = sorted(bundle_map.keys()) if bundle_map else self.loader.get_all_method_ids()
+        for method_id in entry_candidates:
             self.current_entry_point = method_id
             try:
                 self.sfg = self.loader.get_global_sfg_by_entry_point(method_id)

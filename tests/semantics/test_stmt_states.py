@@ -1304,6 +1304,47 @@ class TestBatch2SemanticsAndExternFixes(unittest.TestCase):
         self.assertTrue(cyc_res)
         self.assertLessEqual(len(space) - before_len, 2 * config.MAX_FIELD_MERGE_DEPTH + 10)
 
+    def test_batched_retrieve_latest_states_and_ras_no_copy_fast_path(self):
+        from lian.common_structs import AccessPoint, StateDefNode
+        from lian.config.constants import STATE_TYPE_KIND
+
+        space = SymbolStateSpace()
+        # unchanged_idx has no newer def; old_idx has newer_idx with same state_id=401
+        unchanged_idx = space.add(State(stmt_id=1, state_id=400, value="u"))
+        old_idx = space.add(State(stmt_id=2, state_id=401, value="old"))
+        newer_idx = space.add(State(stmt_id=3, state_id=401, value="new"))
+        def_new = StateDefNode(index=newer_idx, state_id=401, stmt_id=3)
+        frame = SimpleNamespace(
+            symbol_state_space=space,
+            defined_states={401: {def_new}},
+        )
+        resolver = Resolver(SimpleNamespace(), EventManager(SimpleNamespace(event_handlers=[])), SimpleNamespace())
+        old_to_new = {}
+        unchanged = set()
+        required = set()
+        res = resolver.retrieve_latest_states(
+            frame, 4, space, {unchanged_idx, old_idx}, {def_new}, old_to_new,
+            unchanged_state_indexes=unchanged, required_state_indexes=required,
+        )
+        self.assertEqual(res, {unchanged_idx, newer_idx})
+        self.assertIn(unchanged_idx, unchanged)
+        self.assertIn(old_idx, required)
+
+        # resolve_anything_with_same_src_symbol_in_summary_generation avoids copy when no child is ANYTHING
+        leaf_idx = space.add(State(stmt_id=5, state_id=500, state_type=STATE_TYPE_KIND.REGULAR, value="ok"))
+        parent_idx = space.add(State(
+            stmt_id=6, state_id=501, state_type=STATE_TYPE_KIND.ANYTHING,
+            source_symbol_id=99, fields={"f": {leaf_idx}},
+            access_path=[AccessPoint(key="p"), AccessPoint(key="f")],
+        ))
+        resolver.reset_ras_result_cache()
+        before_len = len(space)
+        out_idx = resolver.resolve_anything_with_same_src_symbol_in_summary_generation(
+            parent_idx, frame, 7, callee_id=2, parameter_symbol_id=99
+        )
+        self.assertEqual(out_idx, parent_idx)
+        self.assertEqual(len(space), before_len)
+
 
 if __name__ == "__main__":
     unittest.main()
