@@ -53,6 +53,7 @@ from lian.util.loader.graph_loaders import (
 )
 from lian.util.loader.metadata_store import MetadataStore
 from lian.util.loader.query_api import LoaderQueryMixin
+from lian.util.readable_gir import clear_gir_str_cache
 from lian.util.loader.semantic_loaders import (
     BitVectorManagerLoader,
     CalleeParameterMapping,
@@ -1033,6 +1034,12 @@ class Loader(LoaderQueryMixin):
         self._method_gir_viewer_cache.clean()
         self.method_body_cache.clean()
         self.stmt_gir_cache.clean()
+        self.method_header_cache.clean()
+        self._method_decl_parameters_cache.clean()
+        self._gir_loader.export()
+        self._gir_loader.bundle_cache.clean()
+        self._gir_loader.item_cache.clean()
+        clear_gir_str_cache()
 
     def evict_p1_decoded_method(self, method_id):
         """Drop per-method P1 decoded entries once P2 finishes initializing the method."""

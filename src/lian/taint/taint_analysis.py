@@ -923,6 +923,56 @@ class TaintRuleApplier:
         return sink_tag, vuln_type
 
 
+def build_sarif_report(flow_json: list[dict]) -> dict:
+    rules_by_id = {}
+    results = []
+    for flow in flow_json:
+        rule_id = flow.get("vuln_type") or "TAINT_FLOW"
+        if rule_id not in rules_by_id:
+            rules_by_id[rule_id] = {
+                "id": rule_id,
+                "shortDescription": {"text": rule_id},
+            }
+        source_file = flow.get("source_file_path") or ""
+        sink_file = flow.get("sink_file_path") or ""
+        source_line = max(1, int(flow.get("source_line") or 1))
+        sink_line = max(1, int(flow.get("sink_line") or 1))
+        thread_locations = []
+        for step in flow.get("data_flow") or ():
+            step_line = max(1, int(step.get("start_line") or 1))
+            thread_locations.append({
+                "location": {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": step.get("file_path") or sink_file},
+                        "region": {"startLine": step_line},
+                    },
+                    "message": {"text": str(step.get("gir") or "")},
+                }
+            })
+        result = {
+            "ruleId": rule_id,
+            "level": "error",
+            "message": {"text": f"Taint flow from {source_file}:{source_line} to {sink_file}:{sink_line}"},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": sink_file},
+                    "region": {"startLine": sink_line},
+                }
+            }],
+        }
+        if thread_locations:
+            result["codeFlows"] = [{"threadFlows": [{"locations": thread_locations}]}]
+        results.append(result)
+    return {
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [{
+            "tool": {"driver": {"name": "Lian", "rules": list(rules_by_id.values())}},
+            "results": results,
+        }],
+    }
+
+
 class TaintAnalysis:
     def __init__(self, lian, options):
         self.lian = lian
@@ -1310,6 +1360,10 @@ class TaintAnalysis:
         output_file = os.path.join(output_dir, "taint_data_flow.json")
         with open(output_file, "w", encoding="utf-8") as f:
             json.dump(flow_json, f, ensure_ascii=False, indent=2)
+        if getattr(self.options, "sarif", False):
+            sarif_file = os.path.join(output_dir, "taint_results.sarif")
+            with open(sarif_file, "w", encoding="utf-8") as f:
+                json.dump(build_sarif_report(flow_json), f, ensure_ascii=False, indent=2)
         if not quiet:
             print(f"Wrote taint data flows to {output_file}")
 
@@ -1349,6 +1403,9 @@ class TaintAnalysis:
                 os.makedirs(output_dir, exist_ok=True)
                 with open(os.path.join(output_dir, "taint_data_flow.json"), "w", encoding="utf-8") as f:
                     json.dump([], f)
+                if getattr(self.options, "sarif", False):
+                    with open(os.path.join(output_dir, "taint_results.sarif"), "w", encoding="utf-8") as f:
+                        json.dump(build_sarif_report([]), f, ensure_ascii=False, indent=2)
         else:
             self.print_and_write_flows(all_flows)
 

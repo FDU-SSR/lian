@@ -287,6 +287,7 @@ class P1BasicSemanticAnalysis:
         for bucket in buckets:
             bucket.sort(key=lambda uid: gir_bundles.get(uid, -1))
 
+        self.loader.close()
         results = run_fork_workers((self, import_analysis), _p1_cfg_defuse_worker, buckets)
 
         callees_loader = self.loader._method_internal_callees_loader

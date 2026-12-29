@@ -666,6 +666,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             entry_points,
             key=lambda ep: (-len(self.loader.convert_method_id_to_stmt_ids(ep)), ep),
         )
+        self.loader.close()
         results = run_fork_dynamic(self, ordered_entries, _p3_entry_worker, num_workers)
 
         summary_loader = self.loader._method_summary_instance_loader

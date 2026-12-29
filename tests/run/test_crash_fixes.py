@@ -1961,6 +1961,75 @@ internal static class Program {
                         self.assertEqual(sc.unit_id, u.module_id, f"Scope.unit_id not rewritten for {u.exported_name}")
             ld2.close()
 
+    def test_batch3a_standalone_taint_sarif_entry_points_and_cache_release(self):
+        import sys
+        from unittest.mock import patch
+        from lian.main import Lian
+        from lian.basics.entry_points import EntryPointGenerator
+        from lian.util.loader import Loader
+        from lian.util.readable_gir import _DEFAULT_READABLE_GIR, clear_gir_str_cache
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = os.path.join(tmp, "proj")
+            ws_root = os.path.join(tmp, "ws")
+            rules_dir = os.path.join(tmp, "rules")
+            os.makedirs(proj)
+            os.makedirs(rules_dir)
+            with open(os.path.join(proj, "app.py"), "w", encoding="utf-8") as f:
+                f.write("def main():\n    data = get_src()\n    run_sink(data)\n\nmain()\n")
+            with open(os.path.join(rules_dir, "source.yaml"), "w", encoding="utf-8") as f:
+                f.write("- lang: python\n  rules:\n    - operation: call_stmt\n      name: get_src\n")
+            with open(os.path.join(rules_dir, "sink.yaml"), "w", encoding="utf-8") as f:
+                f.write("- lang: python\n  rules:\n    - operation: call_stmt\n      name: run_sink\n      target: [\"%arg0\"]\n      vuln_type: CMDI\n")
+            with open(os.path.join(rules_dir, "entry.yaml"), "w", encoding="utf-8") as f:
+                f.write(
+                    "- lang: python\n  unit_name: \"a.py\"\n  method_list: [\"foo\"]\n"
+                    "- lang: c\n  unit_name: \"main.c\"\n  method_list: [\"main\"]\n"
+                )
+
+            # 1. EntryPointGenerator filters by active lang and matches dotted unit_name exactly
+            ep_c = EntryPointGenerator(SimpleNamespace(lang=["c"], default_settings=rules_dir), None, None)
+            self.assertEqual([r.lang for r in ep_c.entry_point_rules], ["c"])
+            ep_py = EntryPointGenerator(SimpleNamespace(lang=["python"], default_settings=rules_dir), None, None)
+            self.assertTrue(ep_py.filter_rule_by_unit_info(SimpleNamespace(unit_path="/p/a.py", module_id=1, lang="python")))
+            self.assertEqual(ep_py.filter_rule_by_unit_info(SimpleNamespace(unit_path="/p/data.py", module_id=2, lang="python")), [])
+
+            # 2. Run semantic only, then standalone `lian taint` with --sarif and no in_path/-f
+            with patch.object(sys, "argv", ["lian", "semantic", "-l", "python", "--nomock", "-q", "-f", "-w", ws_root, proj]):
+                Lian().run()
+            real_ws = os.path.join(ws_root, "lian_workspace")
+            with patch.object(sys, "argv", ["lian", "taint", "-l", "python", "--sarif", "-q", "--default-settings", rules_dir, "-w", real_ws]):
+                Lian().run()
+
+            flow_path = os.path.join(real_ws, "taint", "taint_data_flow.json")
+            sarif_path = os.path.join(real_ws, "taint", "taint_results.sarif")
+            self.assertTrue(os.path.isfile(flow_path))
+            self.assertTrue(os.path.isfile(sarif_path))
+            with open(flow_path, encoding="utf-8") as f:
+                flows = json.load(f)
+            with open(sarif_path, encoding="utf-8") as f:
+                sarif = json.load(f)
+            self.assertGreaterEqual(len(flows), 1)
+            self.assertEqual(sarif.get("version"), "2.1.0")
+            self.assertGreaterEqual(len(sarif["runs"][0]["results"]), 1)
+            self.assertEqual(sarif["runs"][0]["results"][0]["ruleId"], "CMDI")
+            self.assertIn("codeFlows", sarif["runs"][0]["results"][0])
+
+            # 3. release_p1_and_p2_write_only_caches clears GIR/method/header caches
+            ld = Loader(SimpleNamespace(workspace=real_ws, debug=False, quiet=True, lang_extensions=[".py"]))
+            ld.restore(lazy=True)
+            ld.method_header_cache.put(1, "h")
+            ld._method_decl_parameters_cache.put(1, "p")
+            ld._gir_loader.bundle_cache.put(1, "b")
+            _DEFAULT_READABLE_GIR._gir_str_cache.put(1, (None, "s"))
+            ld.release_p1_and_p2_write_only_caches()
+            self.assertEqual(len(ld.method_header_cache.cache), 0)
+            self.assertEqual(len(ld._method_decl_parameters_cache.cache), 0)
+            self.assertEqual(len(ld._gir_loader.bundle_cache.cache), 0)
+            self.assertEqual(len(_DEFAULT_READABLE_GIR._gir_str_cache.cache), 0)
+            clear_gir_str_cache()
+            ld.close()
+
 
 if __name__ == "__main__":
     unittest.main()

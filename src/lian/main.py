@@ -93,6 +93,12 @@ class Lian:
 
     def set_workspace_dir(self, default_workspace_dir = config.DEFAULT_WORKSPACE):
         self.set_workspace_dir_flag = True
+        if self.options.sub_command == "taint" and (
+            os.path.isfile(os.path.join(self.options.workspace, config.METADATA_DB_PATH))
+            or os.path.isdir(os.path.join(self.options.workspace, config.FRONTEND_DIR))
+        ):
+            self.options.default_workspace_dir = default_workspace_dir
+            return self
         if os.path.basename(os.path.normpath(self.options.workspace)) != default_workspace_dir:
             self.options.workspace = os.path.join(self.options.workspace, default_workspace_dir)
         self.options.default_workspace_dir = default_workspace_dir
@@ -124,10 +130,15 @@ class Lian:
         self.extern_system = ExternSystem(self.options, self.loader, self.resolver)
         self.event_manager.register_extern_system(self.extern_system)
 
-        # prepare folders and unit info tables
-        preparation.run(self.options, self.loader)
-        if self.options.incremental:
-            UnitLevelIncrementalChecker.init(self.options, self.event_manager, self.loader)
+        if self.options.sub_command == "taint":
+            if not os.path.isdir(self.options.workspace):
+                util.error_and_quit(f"Workspace not found for taint analysis: {self.options.workspace}")
+            self.loader.restore(lazy=True)
+        else:
+            # prepare folders and unit info tables
+            preparation.run(self.options, self.loader)
+            if self.options.incremental:
+                UnitLevelIncrementalChecker.init(self.options, self.event_manager, self.loader)
         if not self.options.nomock:
             self.extern_system.init()
 

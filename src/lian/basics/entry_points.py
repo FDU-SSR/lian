@@ -45,24 +45,60 @@ class EntryPointGenerator:
         self.entry_point_results = set()
         self._indexed_rule_count = -1
         self._generic_rules_by_lang = {}
-        self._unit_name_rules_by_lang = {}
+        self._unit_name_exact_by_lang = {}
+        self._unit_name_substr_by_lang = {}
         self._load_settings()
 
     def _ensure_rule_index(self):
         if self._indexed_rule_count == len(self.entry_point_rules):
             return
         generic_by_lang = {}
-        unit_name_by_lang = {}
+        exact_by_lang = {}
+        substr_by_lang = {}
         for idx, rule in enumerate(self.entry_point_rules):
             lang_key = rule.lang if rule.is_lang_available else ""
             entry = (idx, rule)
             if rule.is_unit_name_available:
-                unit_name_by_lang.setdefault(lang_key, {}).setdefault(rule.unit_name, []).append(entry)
+                if "." in rule.unit_name:
+                    exact_by_lang.setdefault(lang_key, {}).setdefault(rule.unit_name, []).append(entry)
+                else:
+                    substr_by_lang.setdefault(lang_key, {}).setdefault(rule.unit_name, []).append(entry)
             else:
                 generic_by_lang.setdefault(lang_key, []).append(entry)
         self._generic_rules_by_lang = generic_by_lang
-        self._unit_name_rules_by_lang = unit_name_by_lang
+        self._unit_name_exact_by_lang = exact_by_lang
+        self._unit_name_substr_by_lang = substr_by_lang
         self._indexed_rule_count = len(self.entry_point_rules)
+
+    def _filter_yaml_by_active_langs(self, raw_text: str):
+        active_langs = set(getattr(self.options, "lang", None) or ())
+        if not active_langs or "&" in raw_text:
+            return raw_text
+        blocks = []
+        cur = []
+        for line in raw_text.splitlines(keepends=True):
+            if line.startswith("- "):
+                if cur:
+                    blocks.append("".join(cur))
+                cur = [line]
+            elif cur:
+                cur.append(line)
+        if cur:
+            blocks.append("".join(cur))
+        kept = []
+        for block in blocks:
+            lang_val = None
+            for line in block.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("- lang:"):
+                    lang_val = stripped.split(":", 1)[1].strip().strip("\"'")
+                    break
+                if stripped.startswith("lang:"):
+                    lang_val = stripped.split(":", 1)[1].strip().strip("\"'")
+                    break
+            if lang_val is None or lang_val in active_langs:
+                kept.append(block)
+        return "".join(kept)
 
     def _parse_config_file(self, file_path):
         # 判断是否可以打开
@@ -70,12 +106,15 @@ class EntryPointGenerator:
             util.error("Failed to open entry point file: " + file_path)
             return
 
-        data = None
         with open(file_path, "r") as f:
-            data = util.yaml_safe_load(f)
-            if data is None:
-                util.error("Failed to load entry point file: " + file_path)
-                return
+            raw_text = f.read()
+        filtered = self._filter_yaml_by_active_langs(raw_text)
+        if not filtered.strip():
+            return
+        data = util.yaml_safe_load(filtered)
+        if data is None:
+            util.error("Failed to load entry point file: " + file_path)
+            return
 
         for line in data:
             try:
@@ -118,7 +157,11 @@ class EntryPointGenerator:
                 if _matches_unit(rule):
                     matched.append((idx, rule))
 
-            for rule_unit_name, grouped_rules in self._unit_name_rules_by_lang.get(lang_key, {}).items():
+            for idx, rule in self._unit_name_exact_by_lang.get(lang_key, {}).get(unit_name, ()):
+                if _matches_unit(rule):
+                    matched.append((idx, rule))
+
+            for rule_unit_name, grouped_rules in self._unit_name_substr_by_lang.get(lang_key, {}).items():
                 if rule_unit_name not in unit_name:
                     continue
                 for idx, rule in grouped_rules:

@@ -1027,6 +1027,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
             task_method_lists.sort(key=lambda item: (-item[0], -item[1]))
             worker_count = min(num_workers, len(task_method_lists))
+            self.loader.close()
             results = run_fork_dynamic(
                 self,
                 [mids for _, _, mids in task_method_lists],

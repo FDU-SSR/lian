@@ -25,7 +25,10 @@ class ArgsParser:
             parser.add_argument("--benchmark", action="store_true", help="Limit analysis to N files for benchmarking (N=config.MAX_BENCHMARK_FILES)")
             # parser.add_argument("-r", "--recursive", action="store_true",
             #                    help="Recursively search the input directory")
-            parser.add_argument('in_path', nargs='+', type=str, help='the input')
+            if parser is parser_security:
+                parser.add_argument('in_path', nargs='*', type=str, help='the input')
+            else:
+                parser.add_argument('in_path', nargs='+', type=str, help='the input')
             parser.add_argument("-q", "--quiet", action="store_true", help="Disable the verbose output")
             parser.add_argument('-w', "--workspace", default=config.DEFAULT_WORKSPACE, type=str, help='the workspace directory (default:lian_workspace)')
             parser.add_argument("-f", "--force", action="store_true", help="Enable the FORCE mode for rewritting the workspace directory")
@@ -48,6 +51,7 @@ class ArgsParser:
             parser.add_argument("--enable-context-budget", action="store_true", help="Enable P3 context budget (per-method/per-entry context limits, default off)")
 
             parser.add_argument("--nomock", action="store_true", help="Disable the external processing module")
+            parser.add_argument("--sarif", action="store_true", help="Also export taint flows in SARIF 2.1.0 format")
 
         return self
 
@@ -84,6 +88,7 @@ class ArgsParser:
             basic_semantics = False,
             enable_context_budget = False,
             strict_parse_mode = False,
+            sarif = False,
         )
 
     def print_help(self):
@@ -94,7 +99,9 @@ class ArgsParser:
         if not self.options.sub_command:
             correctness = False
         else:
-            if not self.options.lang or not self.options.in_path:
+            if not self.options.lang:
+                correctness = False
+            elif self.options.sub_command != "taint" and not self.options.in_path:
                 correctness = False
 
         if len(self.options.default_settings) == 0:
