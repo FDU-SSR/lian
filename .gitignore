@@ -299,7 +299,6 @@ gitconfig
 
 scripts/grammar.js
 scripts/tree-sitter-langs
-tests/temp
 
 /lian_workspace/
 lian_workspace/
@@ -318,11 +317,10 @@ results/
 *.bc
 *.ll
 
-/tests
+/tests/tmp/
 /tests/inc/
 /tests/incremental/
+/tests/benchmark_results/
 .cache
-
-init_test
 
 .codex
