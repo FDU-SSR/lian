@@ -517,6 +517,7 @@ class UnitSymbolDeclSummaryLoader:
 class StmtIDToScopeIDLoader:
     def __init__(self, path, metadata_store=None):
         self.stmt_id_to_scope_id = {}
+        self._missing_stmt_ids = set()
         self.path = path
         self.metadata_store = metadata_store
         self._dirty = False
@@ -527,6 +528,7 @@ class StmtIDToScopeIDLoader:
         self._lazy_db = True
         self._fully_restored = False
         self._dirty = False
+        self._missing_stmt_ids.clear()
 
     def _ensure_restored(self):
         if self._lazy_db and not self._fully_restored:
@@ -537,11 +539,15 @@ class StmtIDToScopeIDLoader:
         if len(stmt_id_to_scope_id) == 0:
             return
         self.stmt_id_to_scope_id.update(stmt_id_to_scope_id)
+        for sid in stmt_id_to_scope_id:
+            self._missing_stmt_ids.discard(sid)
         self._dirty = True
 
     def get(self, stmt_id):
         if stmt_id in self.stmt_id_to_scope_id:
             return self.stmt_id_to_scope_id[stmt_id]
+        if stmt_id in self._missing_stmt_ids:
+            return -1
         if self._lazy_db and not self._fully_restored and self.metadata_store is not None:
             if isinstance(stmt_id, bool) or not isinstance(stmt_id, (int, numpy.integer)):
                 return -1
@@ -552,9 +558,13 @@ class StmtIDToScopeIDLoader:
                 "SELECT scope_id FROM stmt_to_scope WHERE stmt_id = ?",
                 (int(stmt_id),),
             ).fetchone()
-            val = int(row[0]) if row is not None else -1
-            self.stmt_id_to_scope_id[stmt_id] = val
-            return val
+            if row is not None:
+                val = int(row[0])
+                self.stmt_id_to_scope_id[stmt_id] = val
+                return val
+            if len(self._missing_stmt_ids) < 8192:
+                self._missing_stmt_ids.add(stmt_id)
+            return -1
         return -1
 
     def export(self):
@@ -587,6 +597,7 @@ class StmtIDToScopeIDLoader:
                     self._dirty = False
                     self._lazy_db = False
                     self._fully_restored = True
+                    self._missing_stmt_ids.clear()
                     return
         df = DataModel().load(self.path)
         for row in df:
@@ -596,6 +607,7 @@ class StmtIDToScopeIDLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = True
+        self._missing_stmt_ids.clear()
 
 
 class UnitIDToStmtIDLoader:
@@ -632,8 +644,10 @@ class UnitIDToStmtIDLoader:
         self.unit_id_to_stmt_ids[unit_id] = all_ids
         for stmt_id in all_ids:
             self.stmt_id_to_unit_id[stmt_id] = unit_id
-        self._intervals = []
-        self._interval_starts = []
+        if self._intervals:
+            kept = [item for item in self._intervals if item[2] != unit_id]
+            kept.append((min(all_ids), max(all_ids), unit_id))
+            self._rebuild_intervals(kept)
         self._dirty = True
 
     def get(self, stmt_id):

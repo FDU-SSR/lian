@@ -199,13 +199,15 @@ def to_int(v, default=-1):
 
 
 def to_json_safe(value):
+    if value is None:
+        return None
     if isinstance(value, (bool, numpy.bool_)):
         return bool(value)
     if isinstance(value, (int, numpy.integer)):
         return int(value)
     if isinstance(value, (float, numpy.floating)):
         fv = float(value)
-        return None if math.isnan(fv) else fv
+        return None if (math.isnan(fv) or math.isinf(fv)) else fv
     if isinstance(value, numpy.ndarray):
         return [to_json_safe(x) for x in value.tolist()]
     if isinstance(value, (set, frozenset, tuple)):

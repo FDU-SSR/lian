@@ -1031,7 +1031,7 @@ internal static class Program {
             self.assertIsInstance(st, State)
             self.assertEqual(st.state_id, 501)
             self.assertEqual(st.fields, {"a": {0}})
-            self.assertEqual(st.array, [[0]])
+            self.assertEqual(st.array, [{0}])
 
             # Also verify _find_subsuming_state_index tolerates list-typed array slots after Feather reload
             from lian.common_structs import ComputeFrame, CallGraph
@@ -1710,6 +1710,106 @@ internal static class Program {
         self.assertFalse(applier.apply_rules_from_code(make_node(2, 9, "x = req.args"), rules))  # unit_path mismatch
         self.assertTrue(applier.apply_rules_from_code(make_node(2, 19, "y = input()"), rules))  # empty unit_path rule
         self.assertFalse(applier.apply_rules_from_code(make_node(1, 9, "x = req.args", SFG_NODE_KIND.SYMBOL), rules))
+
+    def test_batch1a_infra_and_loader_roundtrip_fixes(self):
+        import pandas as pd
+        from lian.common_structs import BitVectorManager
+        from lian.util import util
+        from lian.util.data_model import DataModel
+        from lian.util.loader.basic_loaders import StmtIDToScopeIDLoader, UnitIDToStmtIDLoader
+        from lian.util.loader.metadata_store import MetadataStore, to_json_safe
+        from lian.util.loader.semantic_loaders import BitVectorManagerLoader, MethodSymbolToDefinedLoader
+
+        # 1. util.is_empty handles numpy scalars and pd.Series
+        self.assertFalse(util.is_empty(np.int64(0)))
+        self.assertFalse(util.is_empty(np.bool_(False)))
+        self.assertFalse(util.is_empty(pd.Series([1])))
+        self.assertTrue(util.is_empty(pd.Series([], dtype=object)))
+
+        # 2. MetadataStore.to_json_safe preserves None and converts inf to None
+        self.assertIsNone(to_json_safe(None))
+        self.assertIsNone(to_json_safe(float("inf")))
+        self.assertIsNone(to_json_safe(float("-inf")))
+
+        # 3. SymbolStateSpaceLoader Feather round-trip preserves State.array as list[set[int]] and data_type_ids
+        with tempfile.TemporaryDirectory() as tmpdir:
+            s2_path = os.path.join(tmpdir, "s2space")
+            s2_loader = SymbolStateSpaceLoader(SimpleNamespace(), [], s2_path, 100, 10)
+            space = SymbolStateSpace()
+            st = State(
+                stmt_id=5,
+                state_id=10,
+                data_type="obj",
+                data_type_ids=frozenset({7, 13}),
+                array=[{1, 2}, {3}],
+                fields={9: {4}},
+            )
+            space.add(st)
+            s2_loader.save(1, space)
+            s2_loader.export()
+            s2_loader.export_indexing()
+
+            s2_reload = SymbolStateSpaceLoader(SimpleNamespace(), [], s2_path, 100, 10)
+            s2_reload.restore_indexing()
+            restored_space = s2_reload.get_item_by_id(1)
+            restored_st = restored_space[0]
+            self.assertEqual(restored_st.array, [{1, 2}, {3}])
+            self.assertTrue(all(isinstance(slot, set) for slot in restored_st.array))
+            self.assertEqual(restored_st.data_type_ids, frozenset({7, 13}))
+
+            # 4. GeneralLoader does not persist bundle_id == -1 for empty items
+            empty_path = os.path.join(tmpdir, "empty_s2")
+            store = MetadataStore(os.path.join(tmpdir, "metadata.db"))
+            empty_loader = SymbolStateSpaceLoader(SimpleNamespace(), [], empty_path, 100, 10, metadata_store=store)
+            empty_loader.save(99, SymbolStateSpace())
+            empty_loader.export()
+            empty_loader.export_indexing()
+            with store.read_session() as conn:
+                rows = conn.execute(
+                    "SELECT bundle_id FROM loader_bundle_index WHERE loader_name = ?",
+                    (empty_loader.loader_name,),
+                ).fetchall()
+            self.assertEqual(rows, [])
+
+            # 5. StmtIDToScopeIDLoader lazy miss does not pollute stmt_id_to_scope_id
+            scope_loader = StmtIDToScopeIDLoader(os.path.join(tmpdir, "s2s"), metadata_store=store)
+            scope_loader.save({10: 1})
+            scope_loader.export()
+            scope_lazy = StmtIDToScopeIDLoader(os.path.join(tmpdir, "s2s"), metadata_store=store)
+            scope_lazy.mark_lazy_restore()
+            self.assertEqual(scope_lazy.get(99999), -1)
+            self.assertNotIn(99999, scope_lazy.stmt_id_to_scope_id)
+            scope_lazy.save({11: 2})
+            scope_lazy.export()
+            with store.read_session() as conn:
+                all_rows = dict(conn.execute("SELECT stmt_id, scope_id FROM stmt_to_scope").fetchall())
+            self.assertNotIn(99999, all_rows)
+            self.assertEqual(all_rows[10], 1)
+            self.assertEqual(all_rows[11], 2)
+
+            # 6. UnitIDToStmtIDLoader.save() after restore() preserves restored intervals
+            u2s = UnitIDToStmtIDLoader(os.path.join(tmpdir, "u2s"), metadata_store=store)
+            u2s.save(1, [100, 101, 102])
+            u2s.export()
+            u2s_reload = UnitIDToStmtIDLoader(os.path.join(tmpdir, "u2s"), metadata_store=store)
+            u2s_reload.restore()
+            u2s_reload.save(2, [200, 201])
+            self.assertEqual(u2s_reload.get(101), 1)
+            self.assertEqual(u2s_reload.get(200), 2)
+            store.close()
+
+        # 7. BitVectorManagerLoader DataModel restore sets counter = max(bit_pos) + 1
+        bv_dm = DataModel([
+            {"method_id": 1, "bit_pos": 1, "index": 0, "state_id": 10, "symbol_id": 0, "stmt_id": 5},
+            {"method_id": 1, "bit_pos": 5, "index": 1, "state_id": 11, "symbol_id": 0, "stmt_id": 6},
+        ])
+        bvm = BitVectorManagerLoader.__new__(BitVectorManagerLoader).unflatten_item_dataframe_when_loading(1, bv_dm)
+        self.assertEqual(bvm.counter, 6)
+
+        # 8. MethodSymbolToDefinedLoader handles list elements
+        mdef_dm = DataModel([{"method_id": 1, "symbol_id": 20, "defined": [[1, 100]]}])
+        mdef = MethodSymbolToDefinedLoader.__new__(MethodSymbolToDefinedLoader).unflatten_item_dataframe_when_loading(1, mdef_dm)
+        self.assertIn(SymbolDefNode(index=1, symbol_id=20, stmt_id=100), mdef[20])
 
 
 if __name__ == "__main__":

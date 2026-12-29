@@ -1702,7 +1702,7 @@ class TestLoaderJsonFastPathAndRowSlots(unittest.TestCase):
         full_dm = DataModel(raw_rows)
         decoded_full = ss_loader.unflatten_item_dataframe_when_loading(1, full_dm)
         self.assertEqual(decoded_full[1].fields, {"f": {0}})
-        self.assertEqual(decoded_full[1].array, [[1]])
+        self.assertEqual(decoded_full[1].array, [{1}])
         self.assertEqual(decoded_full[1].tangping_elements, {2})
         self.assertEqual(decoded_full[1].access_path, non_empty_state.access_path)
 
@@ -1998,7 +1998,8 @@ class TestSourceCacheAndFastPaths(unittest.TestCase):
         self.assertTrue(util.is_empty(frozenset()))
         self.assertTrue(util.is_empty(np.array([])))
         self.assertTrue(util.is_empty(pd.DataFrame()))
-        self.assertTrue(util.is_empty(np.int64(0)))
+        self.assertFalse(util.is_empty(np.int64(0)))
+        self.assertFalse(util.is_empty(np.bool_(False)))
 
         for val in (0, 1, -1, False, True, 0.0, "a", [0], {0}, (0,), np.array([1]), pd.DataFrame([{"a": 1}])):
             self.assertFalse(util.is_empty(val), msg=f"is_empty({val!r}) expected False")

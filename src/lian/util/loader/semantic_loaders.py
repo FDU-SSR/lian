@@ -73,7 +73,7 @@ class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
                 continue
             bit_pos_to_id[int(row.bit_pos)] = bit_id
             id_to_bit_pos[bit_id] = int(row.bit_pos)
-        manager.counter = counter
+        manager.counter = max(bit_pos_to_id) + 1 if bit_pos_to_id else 1
         manager.id_to_bit_pos = id_to_bit_pos
         manager.bit_pos_to_id = bit_pos_to_id
         return manager
@@ -311,26 +311,60 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             "value",
             "tangping_flag",
         )
-        for (
-            symbol_or_state,
-            stmt_id,
-            symbol_id,
-            source_unit_id,
-            source_symbol_id,
-            source_state_id,
-            name,
-            default_data_type,
-            states,
-            raw_ap,
-            raw_tp,
-            raw_fields,
-            raw_array,
-            data_type,
-            state_type,
-            state_id,
-            value,
-            tangping_flag,
-        ) in _iter_loader_columns(flattened_item, cols):
+        has_dt_ids = (
+            isinstance(flattened_item, list)
+            and any((isinstance(row, dict) and "data_type_ids" in row) or hasattr(row, "data_type_ids") for row in flattened_item)
+        ) or (
+            hasattr(flattened_item, "_schema")
+            and "data_type_ids" in flattened_item._schema
+        )
+        if has_dt_ids:
+            cols = cols + ("data_type_ids",)
+        for row_vals in _iter_loader_columns(flattened_item, cols):
+            if has_dt_ids:
+                (
+                    symbol_or_state,
+                    stmt_id,
+                    symbol_id,
+                    source_unit_id,
+                    source_symbol_id,
+                    source_state_id,
+                    name,
+                    default_data_type,
+                    states,
+                    raw_ap,
+                    raw_tp,
+                    raw_fields,
+                    raw_array,
+                    data_type,
+                    state_type,
+                    state_id,
+                    value,
+                    tangping_flag,
+                    raw_dt_ids,
+                ) = row_vals
+            else:
+                (
+                    symbol_or_state,
+                    stmt_id,
+                    symbol_id,
+                    source_unit_id,
+                    source_symbol_id,
+                    source_state_id,
+                    name,
+                    default_data_type,
+                    states,
+                    raw_ap,
+                    raw_tp,
+                    raw_fields,
+                    raw_array,
+                    data_type,
+                    state_type,
+                    state_id,
+                    value,
+                    tangping_flag,
+                ) = row_vals
+                raw_dt_ids = None
             if symbol_or_state == SYMBOL_OR_STATE.SYMBOL:
                 item = Symbol(
                     stmt_id = int(stmt_id) if not util.isna(stmt_id) else -1,
@@ -360,10 +394,22 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                     if isinstance(tangping_elements, list):
                         tangping_elements = set(tangping_elements)
                 fields = {} if (not raw_fields or raw_fields == "{}") else json.loads(raw_fields, object_hook=json_dict_value_list_to_set_hook)
-                array = [] if (not raw_array or raw_array == "[]") else json.loads(raw_array, object_hook=json_dict_value_list_to_set_hook)
+                if not raw_array or raw_array == "[]":
+                    array = []
+                else:
+                    array = [
+                        set(slot) if isinstance(slot, list) else slot
+                        for slot in json.loads(raw_array)
+                    ]
+                if not raw_dt_ids or raw_dt_ids == "[]" or util.isna(raw_dt_ids):
+                    data_type_ids = frozenset()
+                else:
+                    parsed_dt_ids = json.loads(raw_dt_ids) if isinstance(raw_dt_ids, str) else raw_dt_ids
+                    data_type_ids = frozenset(int(x) for x in parsed_dt_ids)
                 item = State(
                     stmt_id = int(stmt_id) if not util.isna(stmt_id) else -1,
                     data_type = data_type,
+                    data_type_ids = data_type_ids,
                     state_type = int(state_type) if not util.isna(state_type) else 0,
                     state_id = int(state_id) if not util.isna(state_id) else -1,
                     value = value,
@@ -394,6 +440,7 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
         c_default_dt = []
         c_states = []
         c_dt = []
+        c_dt_ids = []
         c_val = []
         c_fields = []
         c_array = []
@@ -421,6 +468,7 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                     c_src_sym.append(missing)
                     c_src_state.append(missing)
                     c_ap.append(missing)
+                    c_dt_ids.append(missing)
                 elif sos == ST or sos == EXT_ST:
                     c_src_unit.append(missing)
                     c_sym_id.append(missing)
@@ -430,6 +478,7 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
                     c_src_sym.append(row["source_symbol_id"])
                     c_src_state.append(row["source_state_id"])
                     c_ap.append(row["access_path"])
+                    c_dt_ids.append(row.get("data_type_ids", "[]"))
                 else:
                     return None
                 c_index.append(row["index"])
@@ -455,6 +504,7 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             "states": c_states,
             "state_id": c_state_id,
             "data_type": c_dt,
+            "data_type_ids": c_dt_ids,
             "value": c_val,
             "fields": c_fields,
             "array": c_array,
@@ -517,7 +567,7 @@ class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
                 if symbol_id not in defined_symbols:
                     defined_symbols[symbol_id] = set()
                 for each_defined in row["defined"]:
-                    if isinstance(each_defined, (tuple, numpy.ndarray)):
+                    if isinstance(each_defined, (tuple, list, numpy.ndarray)):
                         defined_symbols[symbol_id].add(
                             SymbolDefNode(index=int(each_defined[0]), symbol_id=int(symbol_id), stmt_id=int(each_defined[1]))
                         )
@@ -530,7 +580,7 @@ class MethodSymbolToDefinedLoader(MethodLevelAnalysisResultLoader):
 
             defined = row.defined
             for each_defined in defined:
-                if isinstance(each_defined, (tuple, numpy.ndarray)):
+                if isinstance(each_defined, (tuple, list, numpy.ndarray)):
                     defined_symbols[row.symbol_id].add(
                         SymbolDefNode(index = int(each_defined[0]), symbol_id = int(row.symbol_id), stmt_id = int(each_defined[1]))
                     )

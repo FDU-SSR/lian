@@ -33,9 +33,11 @@ def is_empty(element):
         return element != element
     if t in _CONTAINER_TYPES:
         return not element
+    if isinstance(element, (np.integer, np.bool_)):
+        return False
     if isinstance(element, (np.floating, float)):
         return bool(math.isnan(element))
-    if isinstance(element, (pd.DataFrame, np.ndarray)):
+    if isinstance(element, (pd.DataFrame, pd.Series, np.ndarray)):
         return element.size == 0
     return not element
 

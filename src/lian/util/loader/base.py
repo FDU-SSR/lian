@@ -445,8 +445,11 @@ class GeneralLoader:
         coerce = self._coerce_callsite_keys
         rows = []
         for key, value in self.item_id_to_bundle_id.items():
+            bid = int(value)
+            if bid < 0:
+                continue
             key_kind, item_key = _encode_index_key(key, coerce_callsite=coerce)
-            rows.append((self.loader_name, key_kind, item_key, int(value)))
+            rows.append((self.loader_name, key_kind, item_key, bid))
         with self.metadata_store.write_session() as sess:
             conn = sess.conn()
             conn.execute(
@@ -486,6 +489,8 @@ class GeneralLoader:
             return
         results = []
         for (key, value) in self.item_id_to_bundle_id.items():
+            if int(value) < 0:
+                continue
             results.append([key, value])
 
         DataModel(results, columns = schema.loader_indexing_schema).save(self.loader_indexing_path)
