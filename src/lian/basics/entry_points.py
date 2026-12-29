@@ -136,13 +136,19 @@ class EntryPointGenerator:
                 util.error_and_quit(f"Failed to parse entry point file ({file_path}), error: {e}")
 
     def _load_settings(self):
-        for root, dirs, files in os.walk(self.options.default_settings):
-            for file_name in files:
-                processing_flag, _ = util.check_file_processing_flag_and_extract_lang(file_name, config.ENTRY_POINTS_FILE)
-                if not processing_flag:
-                    continue
-
-                self._parse_config_file(os.path.join(root, file_name))
+        dirs = [self.options.default_settings]
+        extra = getattr(self.options, "additional_settings", "")
+        if extra and os.path.isdir(extra):
+            dirs.append(extra)
+        for settings_dir in dirs:
+            if not settings_dir or not os.path.isdir(settings_dir):
+                continue
+            for root, _dirs, files in os.walk(settings_dir):
+                for file_name in files:
+                    processing_flag, _ = util.check_file_processing_flag_and_extract_lang(file_name, config.ENTRY_POINTS_FILE)
+                    if not processing_flag:
+                        continue
+                    self._parse_config_file(os.path.join(root, file_name))
 
     def filter_rule_by_unit_info(self, unit_info):
         self._ensure_rule_index()

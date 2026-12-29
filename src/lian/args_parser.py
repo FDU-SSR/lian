@@ -43,7 +43,7 @@ class ArgsParser:
             parser.add_argument("--strict-parse-mode", action="store_true", help="Enable the strict way to parse code")
             parser.add_argument("-inc", "--incremental", action="store_true", help="Reuse previous analysis results for GIR, scope and cfg")
             parser.add_argument("--default-settings", type=str, help="Specify the default settings folder")
-            parser.add_argument("--additional-settings",  type=str, help="Specify the additional settings folder")
+            parser.add_argument("--additional-settings", "--rules", dest="additional_settings", type=str, help="Extra rules folder layered on top of default_settings")
             parser.add_argument("--graph", action="store_true", help="Output sfg (state flow graph) to .dot files")
             parser.add_argument("--complete-graph", action="store_true", help="Output the sfg with more detailed information for each node")
             parser.add_argument("--enable-p2", action="store_true", help="Enable the second phase of analysis")

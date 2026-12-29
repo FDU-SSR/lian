@@ -92,7 +92,7 @@ class SourceCodeRule:
 
 
 class RuleManager:
-    def __init__(self, default_settings = None):
+    def __init__(self, default_settings = None, additional_settings = None):
         self.all_sources = []
         self.all_sinks = []
         self.all_propagations = []
@@ -104,6 +104,7 @@ class RuleManager:
         self.taint_source_from_code = config.TAINT_SOURCE_FROM_CODE
         self.taint_sink_from_code = config.TAINT_SINK_FROM_CODE
         self.default_settings = default_settings
+        self.additional_settings = additional_settings
         if default_settings:
             self.taint_source = os.path.join(default_settings, "source.yaml")
             self.taint_sink = os.path.join(default_settings, "sink.yaml")
@@ -245,16 +246,33 @@ class RuleManager:
                         symbol_name=rule.get("symbol_name", None),
                     ))
 
+    def _load_settings_dir(self, settings_dir):
+        if not settings_dir or not os.path.isdir(settings_dir):
+            return
+        source_path = os.path.join(settings_dir, "source.yaml")
+        sink_path = os.path.join(settings_dir, "sink.yaml")
+        prop_path = os.path.join(settings_dir, "propagation.yaml")
+        src_code_path = os.path.join(settings_dir, "source_from_code.yaml")
+        sink_code_path = os.path.join(settings_dir, "sink_from_code.yaml")
+        if os.path.exists(source_path):
+            self._load_rules(source_path, "source", self.all_sources, include_attr=True, include_key=True)
+        if os.path.exists(sink_path):
+            self._load_rules(sink_path, "sink", self.all_sinks, include_key=True, include_vuln_type=True)
+        if os.path.exists(prop_path):
+            self._load_rules(prop_path, "prop", self.all_propagations)
+        if os.path.exists(src_code_path):
+            self._load_source_code_rules(src_code_path, "source", self.all_sources_from_code)
+        if os.path.exists(sink_code_path):
+            self._load_source_code_rules(sink_code_path, "sink", self.all_sinks_from_code)
+
     def init(self):
         if self.default_settings:
-            if self.taint_source and os.path.exists(self.taint_source):
-                self._load_rules(self.taint_source, "source", self.all_sources, include_attr=True, include_key=True)
-            if self.taint_sink and os.path.exists(self.taint_sink):
-                self._load_rules(self.taint_sink, "sink", self.all_sinks, include_key=True, include_vuln_type=True)
-            if self.taint_prop and os.path.exists(self.taint_prop):
-                self._load_rules(self.taint_prop, "prop", self.all_propagations)
+            self._load_settings_dir(self.default_settings)
+        else:
+            if self.taint_source_from_code and os.path.exists(self.taint_source_from_code):
+                self._load_source_code_rules(self.taint_source_from_code, "source", self.all_sources_from_code)
+            if self.taint_sink_from_code and os.path.exists(self.taint_sink_from_code):
+                self._load_source_code_rules(self.taint_sink_from_code, "sink", self.all_sinks_from_code)
 
-        if self.taint_source_from_code and os.path.exists(self.taint_source_from_code):
-            self._load_source_code_rules(self.taint_source_from_code, "source", self.all_sources_from_code)
-        if self.taint_sink_from_code and os.path.exists(self.taint_sink_from_code):
-            self._load_source_code_rules(self.taint_sink_from_code, "sink", self.all_sinks_from_code)
+        if self.additional_settings and os.path.isdir(self.additional_settings):
+            self._load_settings_dir(self.additional_settings)
