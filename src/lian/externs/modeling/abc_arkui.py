@@ -45,19 +45,24 @@ ARKUI_WRAPPER_MARKERS = (
 WRAPPER_VALUE_KEY = "value"
 
 
-# Navigation 的 payload 在 pushPathByName -> pageMap -> NavDestination.onReady
-# 这一条框架调用链中传递。key 使用当前 SymbolStateSpace 的对象 id，避免 P2/P3
-# 或不同入口点之间误用另一个状态空间的下标。
-_NAVIGATION_PAYLOADS_BY_SPACE = {}
+def _arkui_state_owner(frame):
+    """Store ArkUI cross-callback state on the root SymbolStateSpace to avoid globals and id() reuse."""
+    stack = getattr(frame, "frame_stack", None)
+    frames = getattr(stack, "_stack", None) if stack is not None else None
+    if frames:
+        root_space = getattr(frames[0], "symbol_state_space", None)
+        if root_space is not None:
+            return root_space
+    return frame.symbol_state_space
 
-# observeComponentCreation2(callback, { name: "TargetPage" }) 会把组件名交给
-# callback；callback 内部随后执行 ViewPU.create(component)。记录这层关联后，
-# create 模型才能精确找到 TargetPage 对应的 initialRender。
-_COMPONENT_NAME_BY_CALLBACK_METHOD = {}
 
-# ABC 生命周期的字段读取可能生成不同的 dataSource 状态 id。条目按状态空间和
-# aboutToAppear 方法保存，供对应 initialRender 的 LazyForEach 读取。
-_LAZY_ITEMS_BY_LIFECYCLE = {}
+def _arkui_bucket(frame, attr_name, factory):
+    owner = _arkui_state_owner(frame)
+    bucket = getattr(owner, attr_name, None)
+    if bucket is None:
+        bucket = factory()
+        setattr(owner, attr_name, bucket)
+    return bucket
 
 
 def _access_path_key(point):
@@ -415,13 +420,9 @@ def model_data_source_add_item(data):
     if not item_states:
         return
     if frame.method_name == "aboutToAppear":
-        key = (id(frame.symbol_state_space), frame.method_id)
-        # 保留状态空间的引用，防止后续入口复用其 id 后误取旧条目。
-        space, saved_items = _LAZY_ITEMS_BY_LIFECYCLE.setdefault(
-            key, (frame.symbol_state_space, set())
-        )
-        if space is frame.symbol_state_space:
-            saved_items.update(item_states)
+        _arkui_bucket(frame, "_arkui_lazy_items_by_lifecycle", dict).setdefault(
+            frame.method_id, set()
+        ).update(item_states)
     for state_index in receiver_states:
         state = in_data.frame.symbol_state_space[state_index]
         if not isinstance(state, State):
@@ -526,8 +527,9 @@ def model_callback(data):
     ):
         component_name = _read_object_field_string(in_data, 1, "name")
         if util.is_available(component_name):
+            comp_map = _arkui_bucket(in_data.frame, "_arkui_component_name_by_callback", dict)
             for method_id in callback_method_ids:
-                _COMPONENT_NAME_BY_CALLBACK_METHOD[method_id] = component_name
+                comp_map[method_id] = component_name
 
     this_states = set()
     receiver_state_id = _receiver_state_id(in_data)
@@ -583,7 +585,7 @@ def model_navigation_push_path_by_name(data):
     if not util.is_available(target_name) or not payload_states:
         return
 
-    _NAVIGATION_PAYLOADS_BY_SPACE[id(frame.symbol_state_space)] = set(payload_states)
+    setattr(_arkui_state_owner(frame), "_arkui_navigation_payloads", set(payload_states))
 
     page_map_methods = _find_page_map_methods(in_data)
     if not page_map_methods:
@@ -625,7 +627,8 @@ def model_view_create(data):
         for index in _read_arg_slot_states(in_data, 0)
         if isinstance(in_data.frame.symbol_state_space[index], State)
     }
-    component_name = _COMPONENT_NAME_BY_CALLBACK_METHOD.get(in_data.frame.method_id, "")
+    comp_map = getattr(_arkui_state_owner(in_data.frame), "_arkui_component_name_by_callback", None)
+    component_name = comp_map.get(in_data.frame.method_id, "") if comp_map else ""
     if not component_states or not util.is_available(component_name):
         return
 
@@ -679,10 +682,12 @@ def model_lazy_foreach_create(data):
             item_states.update(items_state.tangping_elements)
             for slot in items_state.array:
                 item_states.update(slot)
-    for lifecycle_id in _find_about_to_appear_before_initial_render(frame.loader, frame.method_id):
-        saved = _LAZY_ITEMS_BY_LIFECYCLE.get((id(frame.symbol_state_space), lifecycle_id))
-        if saved and saved[0] is frame.symbol_state_space:
-            item_states.update(saved[1])
+    lazy_map = getattr(_arkui_state_owner(frame), "_arkui_lazy_items_by_lifecycle", None)
+    if lazy_map:
+        for lifecycle_id in _find_about_to_appear_before_initial_render(frame.loader, frame.method_id):
+            saved = lazy_map.get(lifecycle_id)
+            if saved:
+                item_states.update(saved)
 
     callback_method_ids = set()
     for slot in (3, 4):
@@ -718,7 +723,7 @@ def model_nav_destination_on_ready(data):
         callback_method_ids.update(_collect_callback_method_ids(in_data, state_index))
 
     payload_states = set(
-        _NAVIGATION_PAYLOADS_BY_SPACE.get(id(in_data.frame.symbol_state_space), set())
+        getattr(_arkui_state_owner(in_data.frame), "_arkui_navigation_payloads", ())
     )
     if not callback_method_ids or not payload_states:
         return

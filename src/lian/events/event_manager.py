@@ -85,6 +85,9 @@ class EventManager:
         self._dispatch_cache[key] = matched
         return matched
 
+    def has_handlers(self, event, lang) -> bool:
+        return bool(self._get_handlers(event, lang))
+
     def notify(self, data:EventData):
         event_return = er.config_event_unprocessed()
         handlers = self._get_handlers(data.event, data.lang)

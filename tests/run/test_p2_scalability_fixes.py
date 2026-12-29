@@ -595,7 +595,10 @@ class TestRound2ScalabilityAndPerfFixes(unittest.TestCase):
         analysis.complete_graph = False
         analysis.loader = loader
         analysis.resolver = None
-        analysis.event_manager = SimpleNamespace(notify=lambda *a, **kw: 0)
+        analysis.event_manager = SimpleNamespace(
+            notify=lambda *a, **kw: 0,
+            has_handlers=lambda *a, **kw: False,
+        )
         analysis.lang = "c"
         return analysis, frame, space
 
@@ -1758,7 +1761,10 @@ class TestNonArrayNumericKeyAndPureLiteralContainers(unittest.TestCase):
         resolver = SimpleNamespace(resolve_anything_in_summary_generation=lambda *a, **kw: set())
         analysis = StmtStates(
             analysis_phase_id=ANALYSIS_PHASE_ID.PRELIM_SEMANTICS,
-            event_manager=SimpleNamespace(notify=lambda *a, **kw: 0),
+            event_manager=SimpleNamespace(
+                notify=lambda *a, **kw: 0,
+                has_handlers=lambda *a, **kw: False,
+            ),
             loader=None,
             resolver=resolver,
             compute_frame=frame,
@@ -1896,7 +1902,10 @@ class TestAvoidDeepcopyHotspots(unittest.TestCase):
         frame.classes_of_method = [100, 200]
         analysis = StmtStates(
             analysis_phase_id=ANALYSIS_PHASE_ID.PRELIM_SEMANTICS,
-            event_manager=SimpleNamespace(notify=lambda *a, **kw: 0),
+            event_manager=SimpleNamespace(
+                notify=lambda *a, **kw: 0,
+                has_handlers=lambda *a, **kw: False,
+            ),
             loader=loader,
             resolver=SimpleNamespace(),
             compute_frame=frame,

@@ -904,6 +904,181 @@ class TestFullAuditFixes(unittest.TestCase):
             for u, v, data in sfg.graph.edges(data=True):
                 self.assertEqual(legacy_graph.get_edge_data(u, v)["weight"], data["weight"])
 
+    def test_batch4b_event_fastpath_out_state_bits_arkui_scope_and_extern_rules(self):
+        import gc
+        import weakref
+        import networkx as nx
+        from lian.common_structs import (
+            BitVectorManager,
+            P2ResultFlag,
+            State,
+            StateDefNode,
+            StmtStatus,
+            Symbol,
+            SymbolStateSpace,
+        )
+        from lian.config import config
+        from lian.config.constants import CONFIG_ITEM_Kind, EVENT_KIND, RULE_KIND
+        from lian.core.prelim_semantics.analyzer import P2PrelimSemanticAnalysis
+        from lian.events.event_manager import EventManager
+        from lian.events.handler_template import EventData
+        from lian.externs.extern_rule import Rule
+        from lian.externs.extern_system import ConfigurationItem, ExternSystem
+        from lian.externs.modeling import abc_arkui
+
+        # 1. EventManager.has_handlers fast-path & cache invalidation
+        em = EventManager(SimpleNamespace(event_handlers=[], debug=False))
+        self.assertFalse(em.has_handlers(EVENT_KIND.P2STATE_RETURN_STMT_AFTER, "python"))
+        self.assertFalse(em.has_handlers(EVENT_KIND.P2STATE_FIELD_WRITE_AFTER, "go"))
+        em.register(EVENT_KIND.P2STATE_RETURN_STMT_AFTER, lambda d: None, langs=["python"])
+        self.assertTrue(em.has_handlers(EVENT_KIND.P2STATE_RETURN_STMT_AFTER, "python"))
+        self.assertFalse(em.has_handlers(EVENT_KIND.P2STATE_RETURN_STMT_AFTER, "java"))
+        em.register(EVENT_KIND.P2STATE_FIELD_WRITE_AFTER, lambda d: None, langs=[config.ANY_LANG])
+        self.assertTrue(em.has_handlers(EVENT_KIND.P2STATE_FIELD_WRITE_AFTER, "go"))
+
+        # 2. Multi-round compute_stmt_states keeps old_status_defined_states when not continue_flag
+        analyzer = P2PrelimSemanticAnalysis.__new__(P2PrelimSemanticAnalysis)
+        space = SymbolStateSpace()
+        def_sym_idx = space.add(Symbol(stmt_id=10, symbol_id=10, name="x"))
+        def_state = State(stmt_id=10, state_id=100, source_symbol_id=10, value="orig")
+        def_state_idx = space.add(def_state)
+        space[def_sym_idx].states = {def_state_idx}
+        upstream_state_node = StateDefNode(index=99, state_id=999, stmt_id=1)
+        def_state_node = StateDefNode(index=def_state_idx, state_id=100, stmt_id=10)
+        status = StmtStatus(
+            stmt_id=10,
+            defined_symbol=def_sym_idx,
+            defined_states={def_state_idx},
+            in_state_bits=set(),
+            out_state_bits={def_state_node},
+        )
+        sym_graph = nx.DiGraph()
+        sym_graph.add_node(10)
+        frame = SimpleNamespace(
+            symbol_state_space=space,
+            symbol_graph=SimpleNamespace(graph=sym_graph),
+            stmt_id_to_status={10: status},
+            method_summary_template=SimpleNamespace(),
+            defined_states={100: {def_state_node}},
+            all_state_defs={def_state_node},
+            state_bit_vector_manager=BitVectorManager(),
+            tracked_dead_temp_owners=set(),
+            temp_owner_to_state_ids={},
+            dead_temp_state_owners_after_stmt={},
+            latest_source_cache={},
+        )
+        analyzer.collect_in_state_bits = lambda sid, st, fr: {upstream_state_node}
+        analyzer.get_used_symbol_indexes = lambda sid, fr, st: set()
+        analyzer.group_used_symbol_id_to_indexes = lambda idxs, fr: {}
+        analyzer.group_in_states = lambda sid, st, idxs, fr, status_: {}
+        analyzer.complete_in_states_and_check_continue_flag = lambda *a, **k: False
+
+        analyzer.compute_stmt_states(10, SimpleNamespace(operation="assign_stmt"), frame)
+        self.assertIn(upstream_state_node, status.out_state_bits)
+        self.assertIn(def_state_node, status.out_state_bits)
+        self.assertEqual(status.defined_states, {def_state_idx})
+
+        # 3. abc_arkui: no module globals, isolated spaces, and no GC leak
+        for name in (
+            "_NAVIGATION_PAYLOADS_BY_SPACE",
+            "_COMPONENT_NAME_BY_CALLBACK_METHOD",
+            "_LAZY_ITEMS_BY_LIFECYCLE",
+        ):
+            self.assertFalse(hasattr(abc_arkui, name), f"{name} should be removed")
+
+        class _WeakSpace(SymbolStateSpace):
+            pass
+
+        s1 = _WeakSpace()
+        s2 = _WeakSpace()
+        ref1 = weakref.ref(s1)
+        f1 = SimpleNamespace(symbol_state_space=s1, frame_stack=None, method_id=1)
+        f2 = SimpleNamespace(symbol_state_space=s2, frame_stack=None, method_id=1)
+        abc_arkui._arkui_bucket(f1, "_arkui_component_name_by_callback", dict)[1] = "PageA"
+        setattr(abc_arkui._arkui_state_owner(f1), "_arkui_navigation_payloads", {7})
+        self.assertIsNone(getattr(abc_arkui._arkui_state_owner(f2), "_arkui_component_name_by_callback", None))
+        self.assertIsNone(getattr(abc_arkui._arkui_state_owner(f2), "_arkui_navigation_payloads", None))
+        del f1, s1
+        gc.collect()
+        self.assertIsNone(ref1())
+
+        # 4. ExternSystem.exec_configuration_rule: %arg0 -> %this (object_call_stmt), %this -> %return, unset=True
+        es = ExternSystem(SimpleNamespace(debug=False), SimpleNamespace(), SimpleNamespace())
+        r_space = SymbolStateSpace()
+        recv_sym_idx = r_space.add(Symbol(stmt_id=1, symbol_id=1, name="obj"))
+        field_sym_idx = r_space.add(Symbol(stmt_id=1, symbol_id=2, name="push"))
+        arg0_sym_idx = r_space.add(Symbol(stmt_id=1, symbol_id=3, name="tainted"))
+        ret_sym_idx = r_space.add(Symbol(stmt_id=1, symbol_id=4, name="ret"))
+        recv_st_idx = r_space.add(State(stmt_id=1, state_id=10, value="arr"))
+        taint_st_idx = r_space.add(State(stmt_id=1, state_id=20, value="secret"))
+        r_space[recv_sym_idx].states = {recv_st_idx}
+        r_space[arg0_sym_idx].states = {taint_st_idx}
+
+        state_map = {recv_sym_idx: {recv_st_idx}, field_sym_idx: set(), arg0_sym_idx: {taint_st_idx}}
+        class _FakeSA:
+            def read_used_states(self, sym_idx, _in_states):
+                return set(state_map.get(sym_idx, ()))
+            def create_copy_of_state_and_add_space(self, st_status, st_id, src_idx, stmt):
+                orig = r_space[src_idx]
+                return r_space.add(State(stmt_id=st_id, state_id=orig.state_id, value=orig.value, tangping_elements=set(orig.tangping_elements)))
+            def create_state_and_add_space(self, st_status, st_id, source_symbol_id=-1):
+                return r_space.add(State(stmt_id=st_id, state_id=999, source_symbol_id=source_symbol_id, value="clean"))
+
+        fake_sa = _FakeSA()
+        r_status = StmtStatus(stmt_id=5, defined_symbol=ret_sym_idx, used_symbols=[recv_sym_idx, field_sym_idx, arg0_sym_idx])
+        r_frame = SimpleNamespace(symbol_state_space=r_space)
+        ev = EventData(
+            "python",
+            EVENT_KIND.P2STATE_EXTERN_CALLEE,
+            SimpleNamespace(
+                stmt_id=5,
+                stmt=SimpleNamespace(operation="object_call_stmt"),
+                status=r_status,
+                frame=r_frame,
+                in_states={},
+                state_analysis=fake_sa,
+                defined_symbol=r_space[ret_sym_idx],
+                unsolved_callee_states=set(),
+                resolver=SimpleNamespace(),
+            ),
+        )
+        # %arg0 -> %this
+        push_rule = Rule(
+            kind=RULE_KIND.RULE,
+            method_name="push",
+            src=[ConfigurationItem(kind=CONFIG_ITEM_Kind.ARG, arg_pos=0)],
+            dst=[ConfigurationItem(kind=CONFIG_ITEM_Kind.THIS)],
+        )
+        es.exec_configuration_rule(push_rule, ev)
+        self.assertTrue(r_status.defined_states)
+        new_recv_idx = max(r_status.defined_states)
+        self.assertIn(taint_st_idx, r_space[new_recv_idx].tangping_elements)
+
+        # %this -> %return reads propagated tangping_elements back out
+        state_map[recv_sym_idx] = {new_recv_idx}
+        pop_rule = Rule(
+            kind=RULE_KIND.RULE,
+            method_name="pop",
+            src=[ConfigurationItem(kind=CONFIG_ITEM_Kind.THIS)],
+            dst=[ConfigurationItem(kind=CONFIG_ITEM_Kind.RETURN)],
+        )
+        es.exec_configuration_rule(pop_rule, ev)
+        self.assertIn(taint_st_idx, r_space[ret_sym_idx].states)
+
+        # unset=True produces a fresh clean state on %return
+        sanitize_rule = Rule(
+            kind=RULE_KIND.RULE,
+            method_name="escape",
+            src=[],
+            dst=[ConfigurationItem(kind=CONFIG_ITEM_Kind.RETURN)],
+            unset=True,
+        )
+        es.exec_configuration_rule(sanitize_rule, ev)
+        self.assertEqual(len(r_space[ret_sym_idx].states), 1)
+        clean_idx = next(iter(r_space[ret_sym_idx].states))
+        self.assertNotEqual(clean_idx, taint_st_idx)
+        self.assertEqual(r_space[clean_idx].value, "clean")
+
 
 if __name__ == "__main__":
     unittest.main()

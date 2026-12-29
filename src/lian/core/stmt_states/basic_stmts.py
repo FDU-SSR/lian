@@ -54,7 +54,7 @@ def _coerce_concrete_binary_value(value, data_type):
 
 class BasicStmtsMixin:
     def regular_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
-        if stmt.operation == "return_stmt":
+        if stmt.operation == "return_stmt" and self.event_manager.has_handlers(EVENT_KIND.P2STATE_RETURN_STMT_AFTER, self.lang):
             event = EventData(
                 self.lang,
                 EVENT_KIND.P2STATE_RETURN_STMT_AFTER,
@@ -673,27 +673,29 @@ class BasicStmtsMixin:
         type_state_to_new_index = {}
         type_state_to_callee_methods = {}
 
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_NEW_OBJECT_BEFORE,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "frame": self.frame,
-                "in_states": in_states,
-                "state_analysis": self,
-                "defined_symbol": defined_symbol,
-                "defined_states": defined_symbol.states,
-                "type_states": type_states,
-                "type_state_to_new_index": type_state_to_new_index,
-                "type_state_to_callee_methods": type_state_to_callee_methods,
-                "p2result_flag": p2result_flag,
-                "args": args
-            }
-        )
-        app_return = self.event_manager.notify(event)
+        app_return = er.config_event_unprocessed()
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_NEW_OBJECT_BEFORE, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_NEW_OBJECT_BEFORE,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "frame": self.frame,
+                    "in_states": in_states,
+                    "state_analysis": self,
+                    "defined_symbol": defined_symbol,
+                    "defined_states": defined_symbol.states,
+                    "type_states": type_states,
+                    "type_state_to_new_index": type_state_to_new_index,
+                    "type_state_to_callee_methods": type_state_to_callee_methods,
+                    "p2result_flag": p2result_flag,
+                    "args": args
+                }
+            )
+            app_return = self.event_manager.notify(event)
 
         # 如果需要先去分析callee，先中断
         if p2result_flag.interruption_flag:
@@ -721,27 +723,28 @@ class BasicStmtsMixin:
 
 
         p2result_flag = P2ResultFlag()
-        event = EventData(
-            self.lang,
-            EVENT_KIND.P2STATE_NEW_OBJECT_AFTER,
-            {
-                "resolver": self.resolver,
-                "stmt_id": stmt_id,
-                "stmt": stmt,
-                "status": status,
-                "frame": self.frame,
-                "in_states": in_states,
-                "state_analysis": self,
-                "defined_symbol": defined_symbol,
-                "defined_states": defined_symbol.states,
-                "type_states": type_states,
-                "type_state_to_new_index": type_state_to_new_index,
-                "type_state_to_callee_methods": type_state_to_callee_methods,
-                "p2result_flag": p2result_flag,
-                "args": args
-            }
-        )
-        self.event_manager.notify(event)
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_NEW_OBJECT_AFTER, self.lang):
+            event = EventData(
+                self.lang,
+                EVENT_KIND.P2STATE_NEW_OBJECT_AFTER,
+                {
+                    "resolver": self.resolver,
+                    "stmt_id": stmt_id,
+                    "stmt": stmt,
+                    "status": status,
+                    "frame": self.frame,
+                    "in_states": in_states,
+                    "state_analysis": self,
+                    "defined_symbol": defined_symbol,
+                    "defined_states": defined_symbol.states,
+                    "type_states": type_states,
+                    "type_state_to_new_index": type_state_to_new_index,
+                    "type_state_to_callee_methods": type_state_to_callee_methods,
+                    "p2result_flag": p2result_flag,
+                    "args": args
+                }
+            )
+            self.event_manager.notify(event)
 
         return p2result_flag
 

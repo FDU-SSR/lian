@@ -427,19 +427,20 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         index = frame.symbol_state_space.add(new_state)
         frame.initial_state_to_external_symbol[new_state.state_id] = symbol_id
         frame.external_symbol_id_to_initial_state_index[symbol_id] = index
-        event = EventData(
-            frame.lang,
-            EVENT_KIND.P2STATE_GENERATE_EXTERNAL_STATES,
-            {
-                "stmt_id": stmt_id,
-                "frame": frame,
-                "state_analysis": self,
-                "symbol_id": symbol_id,
-                "new_state": new_state,
-                "external_state_index": index
-            }
-        )
-        app_return = self.event_manager.notify(event)
+        if self.event_manager.has_handlers(EVENT_KIND.P2STATE_GENERATE_EXTERNAL_STATES, frame.lang):
+            event = EventData(
+                frame.lang,
+                EVENT_KIND.P2STATE_GENERATE_EXTERNAL_STATES,
+                {
+                    "stmt_id": stmt_id,
+                    "frame": frame,
+                    "state_analysis": self,
+                    "symbol_id": symbol_id,
+                    "new_state": new_state,
+                    "external_state_index": index
+                }
+            )
+            self.event_manager.notify(event)
 
         status = frame.stmt_id_to_status[stmt_id]
         util.add_to_dict_with_default_set(
@@ -687,7 +688,10 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         if not continue_flag:
             self.restore_states_of_defined_symbol_and_status(stmt_id, frame, status, old_defined_symbol_states, old_implicitly_defined_symbols, old_status_defined_states)
             if status.in_state_bits != old_in_state_bits:
-                status.out_state_bits = status.in_state_bits
+                if old_status_defined_states or getattr(frame, "dead_temp_state_owners_after_stmt", None):
+                    self.update_out_states(stmt_id, frame, status, old_index_ceiling, old_status_defined_states)
+                else:
+                    status.out_state_bits = status.in_state_bits
             return P2ResultFlag()
 
         self.unset_states_of_defined_symbol(stmt_id, frame, status)

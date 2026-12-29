@@ -171,7 +171,8 @@ class ExternSystem:
             name = self.safe_read_configuration_element(each_rule, "name", default="")
             src = self.safe_read_configuration_element(each_rule, "src")
             dst = self.safe_read_configuration_element(each_rule, "dst")
-            if len(name) == 0 or len(dst) == 0:
+            unset = bool(self.safe_read_configuration_element(each_rule, "unset", default=False))
+            if len(name) == 0 or (len(dst) == 0 and not unset):
                 continue
 
             class_name, method_name = self.split_name_to_class_and_method_name(name)
@@ -187,7 +188,8 @@ class ExternSystem:
                 class_name= class_name,
                 method_name = method_name,
                 src = src_results,
-                dst = dst_results
+                dst = dst_results,
+                unset = unset,
             )
             results.append(a_rule)
 
@@ -228,6 +230,32 @@ class ExternSystem:
             new_src_states.add(new_state_index)
         return new_src_states
 
+    @staticmethod
+    def _collect_this_states(in_data):
+        stmt = in_data.stmt
+        status = in_data.status
+        frame = in_data.frame
+        state_analysis = in_data.state_analysis
+        if getattr(stmt, "operation", None) == "object_call_stmt" and status.used_symbols:
+            return set(state_analysis.read_used_states(status.used_symbols[0], in_data.in_states))
+        parent_state_ids = set()
+        for unsolved_state_index in (getattr(in_data, "unsolved_callee_states", None) or ()):
+            unsolved_state = frame.symbol_state_space[unsolved_state_index]
+            if not isinstance(unsolved_state, State):
+                continue
+            access_path = getattr(unsolved_state, "access_path", None) or ()
+            if len(access_path) >= 2:
+                parent_state_id = getattr(access_path[-2], "state_id", -1)
+                if parent_state_id >= 0:
+                    parent_state_ids.add(parent_state_id)
+        if not parent_state_ids:
+            return set()
+        return {
+            index
+            for index in in_data.resolver.collect_newest_states_by_state_ids(frame, status, parent_state_ids)
+            if index >= 0
+        }
+
     def exec_configuration_rule(self, rule, data):
         in_data = data.in_data
         stmt_id = in_data.stmt_id
@@ -236,11 +264,15 @@ class ExternSystem:
         frame = in_data.frame
         state_analysis = in_data.state_analysis
 
+        arg_offset = 2 if getattr(stmt, "operation", None) == "object_call_stmt" else 1
         all_arg_state_indexes = []
-        arg_symbol_indexes = status.used_symbols[1:] if len(status.used_symbols) > 1 else []
+        arg_symbol_indexes = status.used_symbols[arg_offset:] if len(status.used_symbols) > arg_offset else []
         for symbol_index in arg_symbol_indexes:
             state_indexes = state_analysis.read_used_states(symbol_index, in_data.in_states)
             all_arg_state_indexes.append(state_indexes)
+
+        needs_this = any(item.kind == CONFIG_ITEM_Kind.THIS for item in (*rule.src, *rule.dst))
+        this_states = self._collect_this_states(in_data) if needs_this else set()
 
         defined_symbol = in_data.defined_symbol
 
@@ -251,18 +283,52 @@ class ExternSystem:
                     src_state_indexes.update(all_arg_state_indexes[each_src_item.arg_pos])
             elif each_src_item.kind == CONFIG_ITEM_Kind.RETURN and isinstance(defined_symbol, Symbol):
                 src_state_indexes.update(defined_symbol.states)
+            elif each_src_item.kind == CONFIG_ITEM_Kind.THIS:
+                src_state_indexes.update(this_states)
+                for idx in this_states:
+                    st = frame.symbol_state_space[idx]
+                    if isinstance(st, State) and st.tangping_elements:
+                        src_state_indexes.update(st.tangping_elements)
 
         for each_dst_item in rule.dst:
             if each_dst_item.kind == CONFIG_ITEM_Kind.ARG:
-                sym_pos = each_dst_item.arg_pos + 1
+                sym_pos = each_dst_item.arg_pos + arg_offset
                 if 0 < sym_pos < len(status.used_symbols):
                     arg_symbol = frame.symbol_state_space[status.used_symbols[sym_pos]]
                     if isinstance(arg_symbol, Symbol):
-                        arg_symbol.states = self.copy_src_state_indexes(
-                            frame, state_analysis, status, stmt_id, stmt, src_state_indexes
-                        )
+                        if rule.unset and not src_state_indexes:
+                            clean_idx = state_analysis.create_state_and_add_space(
+                                status, stmt_id, source_symbol_id=arg_symbol.symbol_id
+                            )
+                            arg_symbol.states = {clean_idx}
+                            status.defined_states.add(clean_idx)
+                        else:
+                            copied = self.copy_src_state_indexes(
+                                frame, state_analysis, status, stmt_id, stmt, src_state_indexes
+                            )
+                            arg_symbol.states = copied
+                            status.defined_states.update(copied)
+            elif each_dst_item.kind == CONFIG_ITEM_Kind.THIS:
+                for r_idx in this_states:
+                    new_r_idx = state_analysis.create_copy_of_state_and_add_space(
+                        status, stmt_id, r_idx, stmt
+                    )
+                    new_r_state = frame.symbol_state_space[new_r_idx]
+                    if isinstance(new_r_state, State):
+                        if rule.unset and not src_state_indexes:
+                            new_r_state.tangping_elements.clear()
+                        else:
+                            new_r_state.tangping_elements.update(src_state_indexes)
+                    status.defined_states.add(new_r_idx)
             elif each_dst_item.kind == CONFIG_ITEM_Kind.RETURN and isinstance(defined_symbol, Symbol):
-                defined_symbol.states = set(src_state_indexes)
+                if rule.unset and not src_state_indexes:
+                    clean_idx = state_analysis.create_state_and_add_space(
+                        status, stmt_id, source_symbol_id=defined_symbol.symbol_id
+                    )
+                    defined_symbol.states = {clean_idx}
+                    status.defined_states.add(clean_idx)
+                else:
+                    defined_symbol.states = set(src_state_indexes)
 
     def exec_model_method(self, rule, data):
         return rule.model_method(data)
