@@ -15,6 +15,5 @@ if SRC_PATH not in sys.path:
 
 TEST_DIR = str(REPO_ROOT / "tests")
 FIXTURES_DIR = str(REPO_ROOT / "tests" / "fixtures")
-SAMPLES_DIR = str(REPO_ROOT / "tests" / "samples")
 TMP_DIR = tempfile.gettempdir()
 OUTPUT_DIR = os.path.join(TMP_DIR, "lian_workspace")
