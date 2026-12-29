@@ -769,15 +769,37 @@ class CallStmtsMixin:
                 return event.out_data
 
         if er.is_event_unprocessed(app_return):
+            access_path = [AccessPoint(
+                kind=ACCESS_POINT_KIND.CALL_RETURN,
+                key=util.read_stmt_field(defined_symbol.name)
+            )]
+            if (
+                getattr(stmt, "operation", None) == "object_call_stmt"
+                and status.used_symbols
+                and util.is_available(getattr(stmt, "name", None))
+            ):
+                recv_idx = status.used_symbols[0]
+                recv_states = self.read_used_states(recv_idx, in_states)
+                if not recv_states:
+                    recv_sym = self.frame.symbol_state_space[recv_idx]
+                    if isinstance(recv_sym, Symbol):
+                        recv_states = recv_sym.states
+                for st_idx in recv_states or ():
+                    st = self.frame.symbol_state_space[st_idx]
+                    if isinstance(st, State) and len(st.access_path) > 0:
+                        access_path = self._copy_access_path(st.access_path) + [
+                            AccessPoint(
+                                kind=ACCESS_POINT_KIND.FIELD_ELEMENT,
+                                key=str(stmt.name),
+                            )
+                        ]
+                        break
             unsolved_state_index = self.create_state_and_add_space(
                 status, stmt_id,
                 source_symbol_id=defined_symbol.symbol_id,
                 state_type=STATE_TYPE_KIND.UNSOLVED,
                 data_type=util.read_stmt_field(stmt.data_type),  # LianInternal.RETURN_VALUE,
-                access_path=[AccessPoint(
-                    kind=ACCESS_POINT_KIND.CALL_RETURN,
-                    key=util.read_stmt_field(defined_symbol.name)
-                )],
+                access_path=access_path,
                 # args=args
             )
             self.update_access_path_state_id(unsolved_state_index)

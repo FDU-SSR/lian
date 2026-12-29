@@ -197,7 +197,7 @@ class WorkspaceBuilder:
             src_real = os.path.realpath(src)
             dst_abs = os.path.abspath(dst_path)
             workspace_real = os.path.realpath(self.options.workspace)
-            skip_dirs = {".git", ".hg", ".svn", "__pycache__"}
+            skip_dirs = lang_config.AUTO_DETECT_SKIP_DIRS
 
             def _scan_dir(pair):
                 cur_src, cur_dst = pair

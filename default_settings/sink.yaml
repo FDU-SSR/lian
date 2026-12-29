@@ -297,7 +297,7 @@
       target: ["%arg0"]
       vuln_type: generic_sink
     - operation: object_call_stmt
-      name: Runtime.getRuntime().exec
+      name: Runtime.getRuntime.exec
       target: ["%arg0"]
       vuln_type: command_injection
     - operation: object_call_stmt

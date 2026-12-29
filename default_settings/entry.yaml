@@ -7,13 +7,13 @@
   method_list: ["%unit_init", "aboutToappear", "Index", "InitialRender", "onCreate", "onPageshow", "onWindowStageCreate", "func_main_0"]
 
 - lang: csharp
-  method_list: ["%unit_init"]
+  method_list: ["%unit_init", "Main"]
 
 - lang: go
-  method_list: ["%unit_init"]
+  method_list: ["%unit_init", "main"]
 
 - lang: java
-  method_list: ["%unit_init"]
+  method_list: ["%unit_init", "main"]
 
 - lang: javascript
   method_list: ["%unit_init"]

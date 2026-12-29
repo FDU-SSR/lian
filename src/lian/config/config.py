@@ -1,5 +1,7 @@
 
 import os
+import site
+import sys
 
 EMPTY                                                        = 0
 START_INDEX                                                  = 100
@@ -48,19 +50,29 @@ ROOT_DIR = (
     if os.path.basename(os.path.dirname(SRC_LIAN_DIR)) == "src"
     else SRC_LIAN_DIR
 )
-LANG_SO_DIR = os.environ.get("LIAN_LIB_DIR") or (
-    os.path.join(ROOT_DIR, "lib")
-    if os.path.isdir(os.path.join(ROOT_DIR, "lib"))
-    else os.path.join(SRC_LIAN_DIR, "lib")
-)
+def _resolve_asset_dir(env_var: str, rel_name: str) -> str:
+    env_val = os.environ.get(env_var)
+    if env_val:
+        return env_val
+    candidates = [
+        os.path.join(ROOT_DIR, rel_name),
+        os.path.join(SRC_LIAN_DIR, rel_name),
+        os.path.join(sys.prefix, "share", "lian", rel_name),
+    ]
+    user_base = getattr(site, "USER_BASE", None)
+    if user_base:
+        candidates.append(os.path.join(user_base, "share", "lian", rel_name))
+    for path in candidates:
+        if os.path.isdir(path):
+            return path
+    return os.path.join(SRC_LIAN_DIR, rel_name)
+
+
+LANG_SO_DIR = _resolve_asset_dir("LIAN_LIB_DIR", "lib")
 EXTERNS_MOCK_CODE_DIR = os.path.join(SRC_LIAN_DIR, "externs", "mock")
 EXTERN_RULES_DIR = os.path.join(SRC_LIAN_DIR, "externs", "rules")
 MOCK_METHOD_NAME_SEPARATOR = "_1_"
-DEFAULT_SETTINGS = os.environ.get("LIAN_DEFAULT_SETTINGS") or (
-    os.path.join(ROOT_DIR, "default_settings")
-    if os.path.isdir(os.path.join(ROOT_DIR, "default_settings"))
-    else os.path.join(SRC_LIAN_DIR, "default_settings")
-)
+DEFAULT_SETTINGS = _resolve_asset_dir("LIAN_DEFAULT_SETTINGS", "default_settings")
 DEFAULT_SETTINGS_PATH = DEFAULT_SETTINGS
 
 BUNDLE_CACHE_CAPACITY                                        = 256

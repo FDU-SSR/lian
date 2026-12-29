@@ -814,7 +814,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
 
             if not frame.has_been_inited:
-                if not self.options.quiet:
+                if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                     print(f"Analyzing <method {frame.method_id}>")
                 if self.init_compute_frame(frame, frame_stack) is None:
                     self.analyzed_method_list.add(frame.method_id)
@@ -827,7 +827,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 # create a new frame and add it to the stack
                 frame.interruption_flag = True
                 data:InterruptionData = result.interruption_data
-                if not self.options.quiet:
+                if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                     print(f"Interrupt! Now handle unsolved_callee_ids: {data.callee_ids}")
                 if len(data.callee_ids) != 0:
                     frame.stmts_with_symbol_update.add(data.call_stmt_id)

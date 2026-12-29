@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import sys
 import argparse
 import types
@@ -110,6 +111,12 @@ class ArgsParser:
 
         if len(self.options.default_settings) == 0:
             correctness = False
+        elif not os.path.isdir(self.options.default_settings):
+            util.error_and_quit(f"Default settings directory not found: {self.options.default_settings}")
+
+        extra_settings = getattr(self.options, "additional_settings", "")
+        if extra_settings and not os.path.isdir(extra_settings):
+            util.error_and_quit(f"Additional settings / rules directory not found: {extra_settings}")
 
         if not correctness:
             self.print_help()

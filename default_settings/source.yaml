@@ -122,13 +122,13 @@
       name: source
     - operation: call_stmt
       name: getenv
-    - operation: field_read
+    - operation: array_read
       name: $_GET
-    - operation: field_read
+    - operation: array_read
       name: $_POST
-    - operation: field_read
+    - operation: array_read
       name: $_REQUEST
-    - operation: field_read
+    - operation: array_read
       name: $_COOKIE
 
 - lang: c

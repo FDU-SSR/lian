@@ -568,7 +568,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                         util.debug(f"\t<method {frame.method_id}> has content to be analyzed: {frame.content_already_analyzed}")
                     continue
 
-            if not self.options.quiet:
+            if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                 print(f"Analyzing <method {frame.method_id} name: {frame.method_name}>")
 
             result: P2ResultFlag = self.analyze_stmts(frame)
@@ -608,7 +608,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             frame_stack.pop()
             frame.stmt_state_analysis = None
             frame.frame_stack = None
-            if not self.options.quiet:
+            if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                 print(f"<method {frame.method_id}> is Done")
 
         while len(frame_stack) >= 2:

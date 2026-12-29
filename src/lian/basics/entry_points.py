@@ -143,12 +143,14 @@ class EntryPointGenerator:
         for settings_dir in dirs:
             if not settings_dir or not os.path.isdir(settings_dir):
                 continue
-            for root, _dirs, files in os.walk(settings_dir):
-                for file_name in files:
-                    processing_flag, _ = util.check_file_processing_flag_and_extract_lang(file_name, config.ENTRY_POINTS_FILE)
-                    if not processing_flag:
-                        continue
-                    self._parse_config_file(os.path.join(root, file_name))
+            for file_name in sorted(os.listdir(settings_dir)):
+                full_path = os.path.join(settings_dir, file_name)
+                if not os.path.isfile(full_path):
+                    continue
+                processing_flag, _ = util.check_file_processing_flag_and_extract_lang(file_name, config.ENTRY_POINTS_FILE)
+                if not processing_flag:
+                    continue
+                self._parse_config_file(full_path)
 
     def filter_rule_by_unit_info(self, unit_info):
         self._ensure_rule_index()

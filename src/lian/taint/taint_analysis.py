@@ -691,6 +691,41 @@ class TaintRuleApplier:
 
         return False
 
+    def apply_array_read_source_rules(self, node):
+        symbol_node, state_nodes = self.taint_analysis.get_stmt_define_symbol_and_states_node(node)
+        if not symbol_node:
+            return False
+        unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
+        line_num = self._safe_line_num(node)
+        lang = self._get_unit_lang(node.def_stmt_id)
+
+        candidates = set()
+        arr_name = getattr(node.stmt, "array", None)
+        if isinstance(arr_name, str) and arr_name:
+            candidates.add(arr_name)
+        array_sym_node, array_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
+        if array_sym_node is not None and getattr(array_sym_node, "name", None):
+            candidates.add(array_sym_node.name)
+        for st in (array_state_nodes or ()):
+            formatted = util.access_path_formatter(st.access_path)
+            if formatted:
+                candidates.add(formatted)
+        for st in (state_nodes or ()):
+            formatted = util.access_path_formatter(st.access_path)
+            if formatted:
+                candidates.add(formatted)
+        if not candidates:
+            return False
+
+        for rule in self.rule_manager.all_sources:
+            if rule.operation != "array_read":
+                continue
+            if not self._rule_matches_scope(rule, unit_path, unit_name, line_num, lang):
+                continue
+            if rule.name in candidates or (rule.target and rule.target in candidates):
+                return True
+        return False
+
     def apply_call_stmt_source_rules(self, node):
         if node.node_type != SFG_NODE_KIND.STMT or node.name != "call_stmt":
             return False
@@ -1248,6 +1283,10 @@ class TaintAnalysis:
                 defined_symbol_node, defined_state_nodes = self.get_stmt_define_symbol_and_states_node(node)
                 if defined_symbol_node is not None:
                     node_list.append(defined_symbol_node)
+            elif node.name == "array_read" and self.rule_applier.apply_array_read_source_rules(node):
+                defined_symbol_node, defined_state_nodes = self.get_stmt_define_symbol_and_states_node(node)
+                if defined_symbol_node is not None:
+                    node_list.append(defined_symbol_node)
             # 为了兼容codeql规则
             else:
                 rules = self.rule_manager.all_sources_from_code
@@ -1556,13 +1595,13 @@ class TaintAnalysis:
             with open(sarif_file, "w", encoding="utf-8") as f:
                 json.dump(build_sarif_report(flow_json), f, ensure_ascii=False, indent=2)
 
-        if quiet:
-            return
         if output_format == "json":
             print(json.dumps(flow_json, ensure_ascii=False, indent=2))
             return
         if output_format == "sarif":
             print(json.dumps(build_sarif_report(flow_json), ensure_ascii=False, indent=2))
+            return
+        if quiet:
             return
 
         print(f"\nFound {len(flow_json)} taint finding(s):")
@@ -1638,13 +1677,12 @@ class TaintAnalysis:
                 if getattr(self.options, "sarif", False):
                     with open(os.path.join(output_dir, "taint_results.sarif"), "w", encoding="utf-8") as f:
                         json.dump(build_sarif_report([]), f, ensure_ascii=False, indent=2)
-            if not self.options.quiet:
-                if output_format == "json":
-                    print("[]")
-                elif output_format == "sarif":
-                    print(json.dumps(build_sarif_report([]), ensure_ascii=False, indent=2))
-                else:
-                    print("No taint findings found.")
+            if output_format == "json":
+                print("[]")
+            elif output_format == "sarif":
+                print(json.dumps(build_sarif_report([]), ensure_ascii=False, indent=2))
+            elif not self.options.quiet:
+                print("No taint findings found.")
         else:
             self.print_and_write_flows(all_flows)
 

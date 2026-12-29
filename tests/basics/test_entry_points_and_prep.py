@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
+import sys
 
 from tests import _bootstrap  # noqa: F401
 from lian.config import config
@@ -270,6 +272,64 @@ class TestEntryPointsAndPreparation(unittest.TestCase):
             matched = ep.filter_rule_by_unit_info(SimpleNamespace(unit_path="/p/app.py", module_id=1, lang="python"))
             self.assertEqual(len(matched), 1)
             self.assertEqual(matched[0].method_list, frozenset({"main"}))
+
+    def test_entry_point_load_settings_is_non_recursive(self):
+        from lian.basics.entry_points import EntryPointGenerator
+
+        with tempfile.TemporaryDirectory() as rules_dir:
+            sub = os.path.join(rules_dir, "cve_benchmarks")
+            os.makedirs(sub)
+            with open(os.path.join(rules_dir, "entry.yaml"), "w", encoding="utf-8") as f:
+                f.write('- lang: python\n  method_list: ["top_entry"]\n')
+            with open(os.path.join(sub, "entry.yaml"), "w", encoding="utf-8") as f:
+                f.write('- lang: python\n  method_list: ["nested_should_ignore"]\n')
+            ep = EntryPointGenerator(SimpleNamespace(lang=["python"], default_settings=rules_dir), None, None)
+            all_methods = set().union(*(r.method_list for r in ep.entry_point_rules))
+            self.assertEqual(all_methods, {"top_entry"})
+
+    def test_args_parser_rejects_invalid_settings_dirs(self):
+        from lian.args_parser import ArgsParser
+
+        for flag in ("--default-settings", "--rules"):
+            ap = ArgsParser().init()
+            with patch.object(sys, "argv", ["lian", "run", "-l", "python", flag, "/nonexistent_lian_dir_xyz", "/tmp"]):
+                with self.assertRaises(SystemExit) as ctx:
+                    ap.parse_cmds()
+                self.assertNotEqual(ctx.exception.code, 0)
+
+    def test_preparation_skips_auto_detect_skip_dirs_and_config_resolves_share_dir(self):
+        from lian.config import config as cfg
+        from lian.preparation import WorkspaceBuilder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = os.path.join(tmp, "repo")
+            ws_dir = os.path.join(tmp, "ws")
+            for rel in ("app.py", "node_modules/x.py", ".venv/y.py", "dist/z.py", "build/w.py"):
+                p = os.path.join(repo_dir, rel)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                Path(p).write_text("x = 1\n", encoding="utf-8")
+            opts = SimpleNamespace(
+                lang="python",
+                lang_extensions=[".py"],
+                workspace=ws_dir,
+                strict_parse_mode=False,
+                enable_header_preprocess=False,
+                incremental=False,
+            )
+            wb = WorkspaceBuilder(opts)
+            wb.copytree_with_extension(repo_dir, os.path.join(ws_dir, cfg.SOURCE_CODE_DIR), place_files=False)
+            found = {os.path.basename(p) for p in wb.dst_file_to_src_file.values()}
+            self.assertEqual(found, {"app.py"})
+
+            fake_prefix = os.path.join(tmp, "fake_prefix")
+            share_ds = os.path.join(fake_prefix, "share", "lian", "default_settings")
+            os.makedirs(share_ds)
+            with patch.object(cfg, "ROOT_DIR", os.path.join(tmp, "no_root")), \
+                 patch.object(cfg, "SRC_LIAN_DIR", os.path.join(tmp, "no_pkg")), \
+                 patch.object(cfg.sys, "prefix", fake_prefix), \
+                 patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LIAN_DEFAULT_SETTINGS", None)
+                self.assertEqual(cfg._resolve_asset_dir("LIAN_DEFAULT_SETTINGS", "default_settings"), share_ds)
 
 
 

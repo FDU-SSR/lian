@@ -362,6 +362,74 @@ class TestMultilangE2E(unittest.TestCase):
             self.assertIn("command_injection", rule_ids, f"Built-in os.system rule missed: {flows}")
             self.assertIn("custom_vuln", rule_ids, f"Layered --rules custom_sink missed: {flows}")
 
+    def test_lian_run_format_json_stdout_clean_with_and_without_quiet(self):
+        import io
+        from contextlib import redirect_stdout
+        from lian.main import main as cli_main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = os.path.join(tmp, "proj")
+            ws_root = os.path.join(tmp, "ws")
+            self._write_file(
+                proj,
+                "app.py",
+                "import os\n\ndef main():\n    cmd = input()\n    os.system(cmd)\n",
+            )
+            for extra_flags in ([], ["-q"]):
+                buf = io.StringIO()
+                with patch.object(sys, "argv", [
+                    "lian", "run", "--enable-p2", "--nomock", "--format", "json",
+                    *extra_flags, "-f", "-w", ws_root, proj,
+                ]), redirect_stdout(buf):
+                    cli_main()
+                parsed = json.loads(buf.getvalue())
+                self.assertIsInstance(parsed, list)
+                self.assertTrue(any(fl.get("vuln_type") == "command_injection" for fl in parsed), parsed)
+
+    def test_builtin_rules_detect_php_java_and_go_main_entrypoints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. PHP $_GET array_read -> system
+            php_proj = os.path.join(tmp, "php_proj")
+            php_ws = os.path.join(tmp, "php_ws")
+            self._write_file(php_proj, "index.php", "<?php\n$x = $_GET['id'];\nsystem($x);\n")
+            self._run_lian(["lian", "run", "--enable-p2", "--nomock", "--sarif", "-q", "-f", "-w", php_ws, php_proj])
+            php_flows, _ = self._load_taint_outputs(os.path.join(php_ws, "lian_workspace"))
+            self.assertTrue(php_flows, "Built-in PHP $_GET -> system rule missed")
+
+            # 2. Java main -> Runtime.getRuntime().exec
+            java_proj = os.path.join(tmp, "java_proj")
+            java_ws = os.path.join(tmp, "java_ws")
+            self._write_file(
+                java_proj,
+                "App.java",
+                "class App {\n"
+                "  public static void main(String[] args) throws Exception {\n"
+                "    String cmd = System.getenv(\"CMD\");\n"
+                "    Runtime.getRuntime().exec(cmd);\n"
+                "  }\n"
+                "}\n",
+            )
+            self._run_lian(["lian", "run", "--enable-p2", "--nomock", "--sarif", "-q", "-f", "-w", java_ws, java_proj])
+            java_flows, _ = self._load_taint_outputs(os.path.join(java_ws, "lian_workspace"))
+            self.assertTrue(java_flows, "Built-in Java main -> Runtime.getRuntime().exec rule missed")
+
+            # 3. Go main -> os.Getenv -> exec.Command
+            go_proj = os.path.join(tmp, "go_proj")
+            go_ws = os.path.join(tmp, "go_ws")
+            self._write_file(
+                go_proj,
+                "main.go",
+                'package main\n'
+                'import ("os"; "os/exec")\n'
+                'func main() {\n'
+                '  cmd := os.Getenv("CMD")\n'
+                '  exec.Command(cmd)\n'
+                '}\n',
+            )
+            self._run_lian(["lian", "run", "--enable-p2", "--nomock", "--sarif", "-q", "-f", "-w", go_ws, go_proj])
+            go_flows, _ = self._load_taint_outputs(os.path.join(go_ws, "lian_workspace"))
+            self.assertTrue(go_flows, "Built-in Go main -> os.Getenv -> exec.Command rule missed")
+
 
 if __name__ == "__main__":
     unittest.main()

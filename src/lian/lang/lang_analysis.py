@@ -376,7 +376,7 @@ class GIRParser:
         """
         lang_option = determine_lang_by_path(file_unit)
 
-        if not self.options.quiet:
+        if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
             print("GIR-Parsing:", file_unit)
 
         unflattened_gir = self.parse_unit_to_unflattened_gir(
@@ -556,7 +556,7 @@ class LangAnalysis:
             def _drain_one():
                 nonlocal current_node_id
                 unit_info, unit_path, lang_option, future = pending.popleft()
-                if not self.options.quiet:
+                if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                     print("GIR-Parsing:", unit_path)
                 unflattened_gir = future.result() if future is not None else None
                 current_node_id, gir = gir_parser.flatten_unit_gir(
