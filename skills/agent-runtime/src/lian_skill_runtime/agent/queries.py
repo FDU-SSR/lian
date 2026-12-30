@@ -483,6 +483,7 @@ class QueryService:
             enrich_flow_with_guards,
             extract_unguarded_sinks,
             format_guards_rel,
+            loader_get,
             rel_path,
             resolve_file_path,
             safe_line,
@@ -514,10 +515,7 @@ class QueryService:
                     continue
                 fp = resolve_file_path(loader, uid)
                 in_target_file = (not file) or self.file_matches(fp, file)
-                try:
-                    sh = list(loader.get_unit_scope_hierarchy(uid) or ())
-                except Exception:
-                    sh = []
+                sh = list(loader_get(loader, "get_unit_scope_hierarchy", uid, default=()))
                 sh_by_uid[uid] = sh
                 cls_names = {}
                 cls_attrs_by_cid = {}
@@ -560,15 +558,12 @@ class QueryService:
             target_rel = rel_path(p_info["file"], root)
             target_name = str(p_info["name"] or sym)
             params: list[str] = []
-            try:
-                for sid in (loader.convert_method_id_to_stmt_ids(primary_id) or ()):
-                    st = loader.get_stmt_gir(int(sid))
-                    if st is not None and str(getattr(st, "operation", "") or "") == "parameter_decl":
-                        pn = str(getattr(st, "name", "") or "").strip()
-                        if pn and not pn.startswith("%"):
-                            params.append(pn)
-            except Exception:
-                pass
+            for sid in loader_get(loader, "convert_method_id_to_stmt_ids", primary_id, default=()):
+                st = loader.get_stmt_gir(int(sid))
+                if st is not None and str(getattr(st, "operation", "") or "") == "parameter_decl":
+                    pn = str(getattr(st, "name", "") or "").strip()
+                    if pn and not pn.startswith("%"):
+                        params.append(pn)
             target_summary = {
                 "name": target_name,
                 "class": cls_of_mid.get(primary_id, ""),
@@ -582,10 +577,7 @@ class QueryService:
             # Reachable public entrypoints & shortest call chains from P3 call paths
             cand_set = set(cand_ids)
             entry_best: dict[int, list[dict]] = {}
-            try:
-                paths = loader.get_call_paths_p3() or ()
-            except Exception:
-                paths = ()
+            paths = loader_get(loader, "get_call_paths_p3", default=())
             for path in paths:
                 if not path:
                     continue
@@ -623,10 +615,7 @@ class QueryService:
                         if getattr(r, "scope_kind", None) != LIAN_SYMBOL_KIND.METHOD_KIND:
                             continue
                         cmid = int(r.stmt_id)
-                        try:
-                            sids = list(loader.convert_method_id_to_stmt_ids(cmid) or ())
-                        except Exception:
-                            sids = []
+                        sids = list(loader_get(loader, "convert_method_id_to_stmt_ids", cmid, default=()))
                         var_types: dict[str, str] = {}
                         for sid in sids:
                             st = loader.get_stmt_gir(int(sid))
@@ -702,10 +691,7 @@ class QueryService:
                         break
                     frontier = next_frontier
             if not reachable_eps:
-                try:
-                    raw_callers = sorted(loader.get_callers(target_name, phase="p3", match_by="name") or ())
-                except Exception:
-                    raw_callers = []
+                raw_callers = sorted(loader_get(loader, "get_callers", target_name, phase="p3", match_by="name", default=()))
                 for cname in raw_callers[:8]:
                     reachable_eps.append({"name": cname, "call_chain": []})
 
@@ -747,10 +733,7 @@ class QueryService:
 
             # Direct P3 callees
             callees_out: list[dict] = []
-            try:
-                sites = loader.get_call_sites_by_caller_in_p3(primary_id) or ()
-            except Exception:
-                sites = ()
+            sites = loader_get(loader, "get_call_sites_by_caller_in_p3", primary_id, default=())
             for _cid, stmt_id, callee_id in sites:
                 cf, cln = self.call_line(loader, int(stmt_id))
                 callees_out.append({

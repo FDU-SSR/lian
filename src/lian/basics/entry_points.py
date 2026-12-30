@@ -6,6 +6,7 @@ import dataclasses
 from lian.util import util
 from lian.config import config
 from lian.util.loader import Loader
+from lian.taint.guard_analysis import loader_get
 from lian.config.constants import (LIAN_SYMBOL_KIND)
 
 _AUTO_SKIP_DUNDER_METHODS = frozenset({
@@ -148,7 +149,7 @@ class EntryPointGenerator:
                         **line
                     )
                 )
-            except Exception as e:
+            except (TypeError, ValueError) as e:
                 util.error_and_quit(f"Failed to parse entry point file ({file_path}), error: {e}")
 
     @staticmethod
@@ -411,34 +412,26 @@ class EntryPointGenerator:
         sh_loaded_uids = set()
         for mid in self.entry_point_results:
             imid = int(mid)
-            try:
-                uid = int(loader.convert_stmt_id_to_unit_id(imid) or -1)
-            except Exception:
-                uid = -1
+            raw_uid = loader_get(loader, "convert_stmt_id_to_unit_id", imid)
+            uid = int(raw_uid) if raw_uid is not None else -1
             unit_by_mid[imid] = uid
-            if uid >= 0 and uid not in sh_loaded_uids and hasattr(loader, "get_unit_scope_hierarchy"):
+            if uid >= 0 and uid not in sh_loaded_uids:
                 sh_loaded_uids.add(uid)
-                try:
-                    sh = loader.get_unit_scope_hierarchy(uid) or ()
-                    cids = {
-                        int(r.stmt_id)
-                        for r in sh
-                        if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND
-                    }
-                    for r in sh:
-                        if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.METHOD_KIND:
-                            sc_id = int(getattr(r, "scope_id", -1))
-                            cls_by_mid[int(r.stmt_id)] = sc_id if sc_id in cids else -1
-                except Exception:
-                    pass
+                sh = loader_get(loader, "get_unit_scope_hierarchy", uid, default=())
+                cids = {
+                    int(r.stmt_id)
+                    for r in sh
+                    if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND
+                }
+                for r in sh:
+                    if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.METHOD_KIND:
+                        sc_id = int(getattr(r, "scope_id", -1))
+                        cls_by_mid[int(r.stmt_id)] = sc_id if sc_id in cids else -1
         for mid in self.entry_point_results:
             imid = int(mid)
             uid = unit_by_mid.get(imid, -1)
             caller_cls = cls_by_mid.get(imid, -1)
-            try:
-                callees = loader.get_method_internal_callees(mid) or ()
-            except Exception:
-                callees = ()
+            callees = loader_get(loader, "get_method_internal_callees", mid, default=())
             fanout[imid] = len(callees)
             for item in callees:
                 sid = getattr(item, "stmt_id", None)
@@ -448,10 +441,7 @@ class EntryPointGenerator:
                 raw_name = str(getattr(stmt, "name", "") or "").strip() if stmt is not None else ""
                 if raw_name:
                     callers_for_name.setdefault((uid, caller_cls, raw_name.rsplit(".", 1)[-1]), set()).add(imid)
-            try:
-                body_size[imid] = len(loader.convert_method_id_to_stmt_ids(mid) or ())
-            except Exception:
-                body_size[imid] = 0
+            body_size[imid] = len(loader_get(loader, "convert_method_id_to_stmt_ids", mid, default=()))
 
         pinned = []
         auto_kept = []

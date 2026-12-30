@@ -129,11 +129,68 @@ def safe_line(stmt: Any) -> int | None:
     return int(row) + 1
 
 
+_NON_AUTH_SEC_RE = re.compile(
+    r"\b(?:startswith|commonpath|is_relative_to|relative_to|normpath|allowlist|whitelist|"
+    r"match|fullmatch|isinstance|escape|sanitize|quote|validate|verify|check_path|safe_join)\b",
+    re.IGNORECASE,
+)
+
+
+def loader_get(loader: Any, attr: str, *args: Any, default: Any = None, **kwargs: Any) -> Any:
+    """Call an optional Loader method cleanly without swallowing internal errors."""
+    fn = getattr(loader, attr, None)
+    if fn is None:
+        return default
+    res = fn(*args, **kwargs)
+    return default if res is None else res
+
+
+def is_ambiguous_sql_sink_valid(method_name: str, recv: str, code_line: str, has_db_context: bool) -> bool:
+    """Single source-of-truth filter for ambiguous DB methods (execute/executemany/raw/extra)."""
+    is_db_recv = bool(
+        recv and recv not in ("self", "cls", "this", "%this")
+        and not recv.startswith("%") and _DB_RECEIVER_RE.search(recv)
+    )
+    if is_db_recv:
+        return True
+    self_call = bool(code_line and re.search(rf"\bself\.{re.escape(method_name)}\s*\(", code_line))
+    return bool(
+        has_db_context and not self_call and (
+            not recv or recv.startswith("%") or _DB_RECEIVER_RE.search(recv)
+            or _SQL_FRAGMENT_RE.search(code_line)
+        )
+    )
+
+
+def unit_has_db_context(loader: Any, unit_id: int | None, file_path: str, cache: dict[str, bool]) -> bool:
+    """GIR-first DB import check with cached source-text fallback for inline SQL strings."""
+    if not file_path:
+        return False
+    if file_path in cache:
+        return cache[file_path]
+    found = False
+    if unit_id is not None and int(unit_id) > 0:
+        gir = loader_get(loader, "get_unit_gir", int(unit_id))
+        if gir is not None:
+            for stmt in gir:
+                op = str(getattr(stmt, "operation", "") or "")
+                if op in ("import_stmt", "from_import_stmt"):
+                    imp_text = f"{getattr(stmt, 'source', '') or ''} {getattr(stmt, 'name', '') or ''}"
+                    if _DB_CONTEXT_RE.search(imp_text):
+                        found = True
+                        break
+    if not found and os.path.isfile(file_path):
+        try:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
+                found = bool(_DB_CONTEXT_RE.search(fh.read()))
+        except OSError:
+            found = False
+    cache[file_path] = found
+    return found
+
+
 def resolve_file_path(loader: Any, unit_id: int) -> str:
-    try:
-        mod = loader.convert_module_id_to_module_info(unit_id)
-    except Exception:
-        return ""
+    mod = loader_get(loader, "convert_module_id_to_module_info", unit_id)
     if mod is None:
         return ""
     orig = getattr(mod, "original_path", None)
@@ -286,13 +343,11 @@ def _cached_source_line(fp: str, ln: int | None, line_cache: dict[str, list[str]
 
 
 def _method_decorator_guards(loader: Any, mid: int, line_cache: dict[str, list[str]] | None) -> list[dict[str, Any]]:
-    if not hasattr(loader, "get_unit_scope_hierarchy") or not hasattr(loader, "convert_stmt_id_to_unit_id"):
+    raw_uid = loader_get(loader, "convert_stmt_id_to_unit_id", mid)
+    if raw_uid is None:
         return []
-    try:
-        uid = int(loader.convert_stmt_id_to_unit_id(mid))
-        sh = loader.get_unit_scope_hierarchy(uid)
-    except Exception:
-        return []
+    uid = int(raw_uid)
+    sh = loader_get(loader, "get_unit_scope_hierarchy", uid, default=())
     if not sh:
         return []
     fp = resolve_file_path(loader, uid)
@@ -321,45 +376,25 @@ def _method_decorator_guards(loader: Any, mid: int, line_cache: dict[str, list[s
 
 def _resolve_fallback_callee_mids(loader: Any, stmt_id: int, caller_mid: int) -> list[int]:
     """Resolve same-unit/same-class self/cls/direct helper calls when P3 call edges are absent."""
-    if not (
-        hasattr(loader, "get_stmt_gir")
-        and hasattr(loader, "convert_stmt_id_to_unit_id")
-        and hasattr(loader, "convert_unit_id_to_method_ids")
-        and hasattr(loader, "convert_method_id_to_method_name")
-    ):
-        return []
-    try:
-        stmt = loader.get_stmt_gir(int(stmt_id))
-    except Exception:
-        return []
+    stmt = loader_get(loader, "get_stmt_gir", int(stmt_id))
     if stmt is None:
         return []
     op = str(getattr(stmt, "operation", "") or "")
     short = str(getattr(stmt, "name", "") or "").strip().rsplit(".", 1)[-1]
     recv = str(getattr(stmt, "receiver", "") or "").strip()
-    if not short:
+    if not short or (op == "object_call_stmt" and recv not in ("self", "cls", "this", "%this")) or op not in ("object_call_stmt", "call_stmt"):
         return []
-    if op == "object_call_stmt":
-        if recv not in ("self", "cls", "this", "%this"):
-            return []
-    elif op != "call_stmt":
+    raw_uid = loader_get(loader, "convert_stmt_id_to_unit_id", int(stmt_id))
+    if raw_uid is None:
         return []
-
-    try:
-        uid = int(loader.convert_stmt_id_to_unit_id(int(stmt_id)))
-        unit_mids = list(loader.convert_unit_id_to_method_ids(uid) or ())
-    except Exception:
-        return []
+    uid = int(raw_uid)
+    unit_mids = list(loader_get(loader, "convert_unit_id_to_method_ids", uid, default=()))
     matched = [
         int(m) for m in unit_mids
-        if int(m) != caller_mid and str(loader.convert_method_id_to_method_name(int(m)) or "").strip() == short
+        if int(m) != caller_mid and str(loader_get(loader, "convert_method_id_to_method_name", int(m), default="")).strip() == short
     ]
-    if not matched or not hasattr(loader, "get_unit_scope_hierarchy"):
-        return matched
-
-    try:
-        sh = loader.get_unit_scope_hierarchy(uid) or ()
-    except Exception:
+    sh = list(loader_get(loader, "get_unit_scope_hierarchy", uid, default=()))
+    if not matched or not sh:
         return matched
     cls_ids = {int(r.stmt_id) for r in sh if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND}
     cls_of: dict[int, int | None] = {}
@@ -390,24 +425,15 @@ def _callee_contains_security_guard(
     _visiting: set[int] | None = None,
 ) -> str:
     """Lightweight interprocedural check returning '', 'access_control', or 'general'."""
-    if _depth > 1 or not hasattr(loader, "convert_stmt_id_to_method_id"):
+    raw_caller_mid = loader_get(loader, "convert_stmt_id_to_method_id", stmt_id) if _depth <= 1 else None
+    if raw_caller_mid is None:
         return ""
-    try:
-        caller_mid = int(loader.convert_stmt_id_to_method_id(stmt_id))
-    except Exception:
-        return ""
-    callee_mids: list[int] = []
-    if hasattr(loader, "get_call_sites_by_caller_in_p3"):
-        try:
-            sites = loader.get_call_sites_by_caller_in_p3(caller_mid) or ()
-            callee_mids = [
-                int(callee_id) for _c, csid, callee_id in sites
-                if int(csid) == int(stmt_id) and int(callee_id) > 0
-            ]
-        except Exception:
-            callee_mids = []
-    if not callee_mids:
-        callee_mids = _resolve_fallback_callee_mids(loader, int(stmt_id), caller_mid)
+    caller_mid = int(raw_caller_mid)
+    sites = loader_get(loader, "get_call_sites_by_caller_in_p3", caller_mid, default=())
+    callee_mids = [
+        int(callee_id) for _c, csid, callee_id in sites
+        if int(csid) == int(stmt_id) and int(callee_id) > 0
+    ] or _resolve_fallback_callee_mids(loader, int(stmt_id), caller_mid)
     if not callee_mids:
         return ""
 
@@ -423,16 +449,9 @@ def _callee_contains_security_guard(
         found_scope = ""
         saw_auth = False
         try:
-            try:
-                csids = list(loader.convert_method_id_to_stmt_ids(cmid) or ())
-            except Exception:
-                csids = []
-            fp = ""
-            if csids and hasattr(loader, "convert_stmt_id_to_unit_id"):
-                try:
-                    fp = resolve_file_path(loader, int(loader.convert_stmt_id_to_unit_id(int(csids[0]))))
-                except Exception:
-                    fp = ""
+            csids = list(loader_get(loader, "convert_method_id_to_stmt_ids", cmid, default=()))
+            raw_cuid = loader_get(loader, "convert_stmt_id_to_unit_id", int(csids[0])) if csids else None
+            fp = resolve_file_path(loader, int(raw_cuid)) if raw_cuid is not None else ""
             for csid in csids[:60]:
                 st = loader.get_stmt_gir(int(csid))
                 if st is None:
@@ -463,11 +482,7 @@ def _callee_contains_security_guard(
                 elif op in ("if_stmt", "switch_stmt"):
                     text = code or get_gir_str(st)
                     if _SECURITY_GUARD_RE.search(text):
-                        if _AUTH_GUARD_RE.search(text) and not re.search(
-                            r"\b(?:startswith|commonpath|is_relative_to|relative_to|normpath|allowlist|whitelist|match|fullmatch|isinstance|escape|sanitize|quote|validate|verify|check_path|safe_join)\b",
-                            text,
-                            re.IGNORECASE,
-                        ):
+                        if _AUTH_GUARD_RE.search(text) and not _NON_AUTH_SEC_RE.search(text):
                             saw_auth = True
                         else:
                             found_scope = "general"
@@ -498,10 +513,10 @@ def extract_cfg_guards_for_stmt(
     if not hasattr(loader, "get_method_cfg") or not hasattr(loader, "convert_stmt_id_to_method_id"):
         return []
     sid = int(stmt_id)
-    try:
-        mid = int(loader.convert_stmt_id_to_method_id(sid))
-    except Exception:
+    raw_mid = loader_get(loader, "convert_stmt_id_to_method_id", sid)
+    if raw_mid is None or not hasattr(loader, "get_method_cfg"):
         return []
+    mid = int(raw_mid)
 
     dec_guards = [
         {**dg, "is_security_guard": _guard_applies_to_vuln(dg, vuln_type)}
@@ -509,10 +524,7 @@ def extract_cfg_guards_for_stmt(
     ]
     cached_dom = dom_cache.get(mid) if (dom_cache is not None and mid in dom_cache) else "__MISS__"
     if cached_dom == "__MISS__":
-        try:
-            cfg = loader.get_method_cfg(mid)
-        except Exception:
-            cfg = None
+        cfg = loader_get(loader, "get_method_cfg", mid)
         if cfg is None or not isinstance(cfg, nx.DiGraph):
             if dom_cache is not None:
                 dom_cache[mid] = None
@@ -596,13 +608,7 @@ def extract_cfg_guards_for_stmt(
             guard_text = code or cond
             has_sec = bool(_SECURITY_GUARD_RE.search(guard_text))
             is_auth = bool(_AUTH_GUARD_RE.search(guard_text))
-            has_non_auth_sec = bool(
-                re.search(
-                    r"\b(?:startswith|commonpath|is_relative_to|relative_to|normpath|allowlist|whitelist|match|fullmatch|isinstance|escape|sanitize|quote|validate|verify|check_path|safe_join)\b",
-                    guard_text,
-                    re.IGNORECASE,
-                )
-            )
+            has_non_auth_sec = bool(_NON_AUTH_SEC_RE.search(guard_text))
             relevant = is_auth or not target_idents or bool(_extract_idents(guard_text) & target_idents)
             guard_entry: dict[str, Any] = {
                 "file_path": fp, "line": ln, "stmt_id": int(d),
@@ -788,14 +794,9 @@ def _load_sink_tables(
 
 
 def _unit_lang(loader: Any, unit_id: int, file_path: str) -> str:
-    try:
-        mod = loader.convert_module_id_to_module_info(unit_id)
-        lang = str(getattr(mod, "lang", "") or "").strip().lower() if mod is not None else ""
-        if lang:
-            return lang
-    except Exception:
-        pass
-    return _EXT_TO_LANG.get(os.path.splitext(file_path)[1].lower(), "")
+    mod = loader_get(loader, "convert_module_id_to_module_info", unit_id)
+    lang = str(getattr(mod, "lang", "") or "").strip().lower() if mod is not None else ""
+    return lang or _EXT_TO_LANG.get(os.path.splitext(file_path)[1].lower(), "")
 
 
 def _is_const_sql_call(code_line: str) -> bool:
@@ -830,22 +831,24 @@ _SHELL_INTERP_EXEC_RE = re.compile(
 )
 
 
-def _has_inline_safe_flag(code_line: str, safe_flags: list[str]) -> str:
+def match_safe_flag(code_line: str, safe_flags: list[str], *, allow_nofollow: bool = True) -> str:
     if not code_line or not safe_flags:
         return ""
     for flag in safe_flags:
         if flag == "shell=False":
-            if re.search(r"""\bshell\s*=\s*True\b""", code_line):
+            if re.search(r"""\bshell\s*=\s*True\b""", code_line) or _SHELL_INTERP_EXEC_RE.search(code_line):
                 continue
-            if _SHELL_INTERP_EXEC_RE.search(code_line):
-                continue
-            if re.search(r"""\bshell\s*=\s*False\b""", code_line):
+            if re.search(r"""\bshell\s*=\s*False\b|\(\s*\[['"][^'"]+['"][^\]]*\]\s*\)""", code_line):
                 return flag
-            if re.search(r"""\(\s*\[['"][^'"]+['"][^\]]*\]\s*\)""", code_line):
-                return flag
+        elif flag == "O_NOFOLLOW" and not allow_nofollow:
+            continue
         elif re.search(rf"""\b{re.escape(str(flag))}\b""", code_line):
             return flag
     return ""
+
+
+def _has_inline_safe_flag(code_line: str, safe_flags: list[str]) -> str:
+    return match_safe_flag(code_line, safe_flags, allow_nofollow=True)
 
 
 def _classify_sink_stmt(
@@ -899,18 +902,7 @@ def _classify_sink_stmt(
                 if code_line and any(re.search(rf"\b{re.escape(ex)}\.{re.escape(raw_name)}\s*\(", code_line, re.IGNORECASE) for ex in excluded):
                     return None
             if vtype == "sql_injection" and raw_name in _AMBIGUOUS_SQL_METHODS and full not in obj_full:
-                is_db_recv = bool(
-                    recv and recv not in ("self", "cls", "this", "%this")
-                    and not recv.startswith("%") and _DB_RECEIVER_RE.search(recv)
-                )
-                self_call = bool(code_line and re.search(rf"\bself\.{re.escape(raw_name)}\s*\(", code_line))
-                ctx_ok = bool(
-                    has_db_context and not self_call and (
-                        not recv or recv.startswith("%") or _DB_RECEIVER_RE.search(recv)
-                        or _SQL_FRAGMENT_RE.search(code_line)
-                    )
-                )
-                if not (is_db_recv or ctx_ok):
+                if not is_ambiguous_sql_sink_valid(raw_name, recv, code_line, has_db_context):
                     return None
         if not vtype:
             return None
@@ -979,18 +971,13 @@ def extract_unguarded_sinks(
             continue
         rel = rel_path(fp, root_dir)
         lang = _unit_lang(loader, unit_id, fp)
-        try:
-            mids = list(loader.convert_unit_id_to_method_ids(unit_id) or ())
-        except Exception:
-            mids = []
+        mids = list(loader_get(loader, "convert_unit_id_to_method_ids", unit_id, default=()))
+        has_db_ctx = unit_has_db_context(loader, unit_id, fp, unit_db)
         for mid in mids:
-            mname = str(loader.convert_method_id_to_method_name(int(mid)) or "")
+            mname = str(loader_get(loader, "convert_method_id_to_method_name", int(mid), default=""))
             if mname.startswith("%"):
                 continue
-            try:
-                sids = list(loader.convert_method_id_to_stmt_ids(int(mid)) or ())
-            except Exception:
-                sids = []
+            sids = list(loader_get(loader, "convert_method_id_to_stmt_ids", int(mid), default=()))
             for sid in sids:
                 stmt = loader.get_stmt_gir(int(sid))
                 if stmt is None:
@@ -998,7 +985,7 @@ def extract_unguarded_sinks(
                 ln = safe_line(stmt)
                 code = _get_line(fp, ln)
                 classified = _classify_sink_stmt(
-                    stmt, code, lang=lang, has_db_context=unit_db.get(fp, False), sink_tables=sink_tables
+                    stmt, code, lang=lang, has_db_context=has_db_ctx, sink_tables=sink_tables
                 )
                 if classified is None:
                     continue

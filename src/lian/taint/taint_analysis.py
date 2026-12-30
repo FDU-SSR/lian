@@ -12,10 +12,9 @@ from lian.util.readable_gir import get_gir_str
 from lian.taint.rule_manager import RuleManager, Rule
 from lian.taint.guard_analysis import (
     _AMBIGUOUS_SQL_METHODS,
-    _DB_CONTEXT_RE,
-    _DB_RECEIVER_RE,
-    _SHELL_INTERP_EXEC_RE,
-    _SQL_FRAGMENT_RE,
+    is_ambiguous_sql_sink_valid,
+    match_safe_flag,
+    unit_has_db_context,
 )
 from lian.core.sfg_dumper import SFGDumper
 from lian.config.constants import (
@@ -873,67 +872,25 @@ class TaintRuleApplier:
         if not flags:
             return False
         line = self._get_source_line(node.def_stmt_id)
-        if not line:
-            return False
-        for flag in flags:
-            if flag == "shell=False":
-                # Safe only when shell=True is absent and command is not an explicit shell/interpreter wrapper (-c/-e)
-                if re.search(r"""\bshell\s*=\s*True\b""", line):
-                    continue
-                if _SHELL_INTERP_EXEC_RE.search(line):
-                    continue
-                if re.search(r"""\bshell\s*=\s*False\b""", line):
-                    return True
-                if re.search(r"""\(\s*\[['"][^'"]+['"][^\]]*\]\s*\)""", line):
-                    return True
-            elif flag == "O_NOFOLLOW":
-                # O_NOFOLLOW mitigates symlink following (CWE-59), not arbitrary '../' traversal
-                # when the path itself is tainted; guard_analysis marks it as a guard on sink scans.
-                continue
-            elif re.search(rf"""\b{re.escape(str(flag))}\b""", line):
-                return True
-        return False
-
-    def _unit_has_db_context(self, stmt_id):
-        unit_path, _unit_name = self._get_unit_path_and_name(stmt_id)
-        if not unit_path:
-            return False
-        cache = getattr(self, "_unit_db_context_cache", None)
-        if cache is None:
-            cache = {}
-            self._unit_db_context_cache = cache
-        if unit_path not in cache:
-            try:
-                with open(unit_path, "r", encoding="utf-8", errors="replace") as fh:
-                    cache[unit_path] = bool(_DB_CONTEXT_RE.search(fh.read()))
-            except OSError:
-                cache[unit_path] = False
-        return cache[unit_path]
+        return bool(match_safe_flag(line, flags, allow_nofollow=False))
 
     def _is_sink_rule_suppressed(self, node, rule):
-        if self._receiver_excluded(node, rule):
-            return True
-        if self._has_safe_flag(node, rule):
+        if self._receiver_excluded(node, rule) or self._has_safe_flag(node, rule):
             return True
         rule_name = str(getattr(rule, "name", "") or "")
         if getattr(rule, "vuln_type", "") == "sql_injection" and rule_name.startswith("%anyname."):
             short = rule_name.split(".", 1)[1]
             if short in _AMBIGUOUS_SQL_METHODS:
-                stmt = node.stmt
-                recv = str(getattr(stmt, "receiver", "") or "").strip()
+                recv = str(getattr(node.stmt, "receiver", "") or "").strip()
                 line = (self._get_source_line(node.def_stmt_id) or "") if hasattr(self.loader, "get_stmt_gir") else ""
-                self_call = bool(line and re.search(rf"\bself\.{re.escape(short)}\s*\(", line))
-                is_db_recv = bool(
-                    recv and recv not in ("self", "cls", "this", "%this")
-                    and not recv.startswith("%") and _DB_RECEIVER_RE.search(recv)
-                )
-                ctx_ok = bool(
-                    self._unit_has_db_context(node.def_stmt_id) and not self_call and (
-                        not recv or recv.startswith("%") or _DB_RECEIVER_RE.search(recv)
-                        or _SQL_FRAGMENT_RE.search(line)
-                    )
-                )
-                if not is_db_recv and not ctx_ok:
+                unit_path, _ = self._get_unit_path_and_name(node.def_stmt_id)
+                uid = self.loader.convert_stmt_id_to_unit_id(node.def_stmt_id) if unit_path else None
+                cache = getattr(self, "_unit_db_context_cache", None)
+                if cache is None:
+                    cache = {}
+                    self._unit_db_context_cache = cache
+                has_db = unit_has_db_context(self.loader, uid, unit_path or "", cache)
+                if not is_ambiguous_sql_sink_valid(short, recv, line, has_db):
                     return True
         const_args = list(getattr(rule, "safe_if_const_args", None) or ())
         if const_args and all(self._is_arg_pure_constant(node, a) for a in const_args):

@@ -9,7 +9,9 @@ from typing import Any
 
 from lian.config.constants import LIAN_SYMBOL_KIND
 from lian.taint.guard_analysis import (
+    _split_method_attrs,
     is_test_file_path,
+    loader_get,
     matches_target_file,
     rel_path,
     repo_parent_dir,
@@ -67,47 +69,19 @@ def _is_sec_trait(name: str) -> bool:
 
 
 def _split_attrs(raw_attrs: Any) -> set[str]:
-    if not raw_attrs:
-        return set()
-    if isinstance(raw_attrs, (list, tuple, set, frozenset)):
-        items = [str(x).strip() for x in raw_attrs]
-    else:
-        text = str(raw_attrs).strip().strip("[]()")
-        items = []
-        buf: list[str] = []
-        depth = 0
-        for ch in text:
-            if ch in "([":
-                depth += 1
-            elif ch in ")]" and depth > 0:
-                depth -= 1
-            if ch == ";" or (ch == "," and depth == 0):
-                items.append("".join(buf).strip().strip("'\""))
-                buf = []
-            else:
-                buf.append(ch)
-        items.append("".join(buf).strip().strip("'\""))
-    return {it for it in items if it and it.lower() not in _BOILERPLATE_ATTRS}
+    return {it for it in _split_method_attrs(raw_attrs) if it.lower() not in _BOILERPLATE_ATTRS}
 
 
 def _collect_class_calls(loader: Any, method_ids: list[int]) -> set[str]:
     calls: set[str] = set()
     for mid in method_ids:
-        try:
-            internal = loader.get_method_internal_callees(mid) or ()
-        except Exception:
-            internal = ()
-        for item in internal:
+        for item in loader_get(loader, "get_method_internal_callees", mid, default=()):
             sid = getattr(item, "stmt_id", None)
             stmt = loader.get_stmt_gir(int(sid)) if sid is not None else None
             short = str(getattr(stmt, "name", "") or "").strip().rsplit(".", 1)[-1] if stmt is not None else ""
             if short and short not in _GENERIC_CALL_NOISE and not short.startswith("%") and not (short.startswith("__") and short.endswith("__")):
                 calls.add(short)
-        try:
-            sites = loader.get_call_sites_by_caller_in_p3(mid) or ()
-        except Exception:
-            sites = ()
-        for _caller_id, _stmt_id, callee_id in sites:
+        for _caller_id, _stmt_id, callee_id in loader_get(loader, "get_call_sites_by_caller_in_p3", mid, default=()):
             short = str(loader.convert_method_id_to_method_name(callee_id) or "").strip().rsplit(".", 1)[-1]
             if short and short not in _GENERIC_CALL_NOISE and not short.startswith("%") and not (short.startswith("__") and short.endswith("__")):
                 calls.add(short)
@@ -116,11 +90,7 @@ def _collect_class_calls(loader: Any, method_ids: list[int]) -> set[str]:
 
 def _collect_class_security_fields(loader: Any, class_id: int, method_list: list[tuple[str, int]]) -> set[str]:
     sec_fields: set[str] = set()
-    try:
-        field_ids = loader.convert_class_id_to_field_ids(class_id) or ()
-    except Exception:
-        field_ids = ()
-    for fid in field_ids:
+    for fid in loader_get(loader, "convert_class_id_to_field_ids", class_id, default=()):
         stmt = loader.get_stmt_gir(int(fid))
         fname = str(getattr(stmt, "name", "") or "").strip() if stmt is not None else ""
         if fname and _SECURITY_PARITY_RE.search(fname):
@@ -128,11 +98,7 @@ def _collect_class_security_fields(loader: Any, class_id: int, method_list: list
     for mname, mid in method_list:
         if mname != "%class_sinit":
             continue
-        try:
-            sids = loader.convert_method_id_to_stmt_ids(mid) or ()
-        except Exception:
-            sids = ()
-        for sid in sids:
+        for sid in loader_get(loader, "convert_method_id_to_stmt_ids", mid, default=()):
             stmt = loader.get_stmt_gir(int(sid))
             if stmt is None:
                 continue
@@ -172,16 +138,8 @@ def _extract_persistence_security_parity(
             continue
         create_calls: set[str] = set()
         harden_calls: set[str] = set()
-        try:
-            mids = list(loader.convert_unit_id_to_method_ids(unit_id) or ())
-        except Exception:
-            mids = []
-        for mid in mids:
-            try:
-                sids = list(loader.convert_method_id_to_stmt_ids(int(mid)) or ())
-            except Exception:
-                sids = []
-            for sid in sids:
+        for mid in loader_get(loader, "convert_unit_id_to_method_ids", unit_id, default=()):
+            for sid in loader_get(loader, "convert_method_id_to_stmt_ids", int(mid), default=()):
                 stmt = loader.get_stmt_gir(int(sid))
                 if stmt is None or str(getattr(stmt, "operation", "") or "") not in ("call_stmt", "object_call_stmt"):
                     continue
@@ -258,10 +216,7 @@ def _extract_function_route_parity(
         fp = resolve_file_path(loader, unit_id)
         if not fp or is_test_file_path(fp, root_dir):
             continue
-        try:
-            sh = loader.get_unit_scope_hierarchy(unit_id)
-        except Exception:
-            sh = None
+        sh = loader_get(loader, "get_unit_scope_hierarchy", unit_id, default=())
         if not sh:
             continue
         unit_classes = {int(r.stmt_id) for r in sh if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND}
@@ -280,10 +235,7 @@ def _extract_function_route_parity(
             attrs = _split_attrs(getattr(row, "attrs", ""))
             has_route_dec = any(_ROUTE_DECORATOR_RE.search(a.split("(", 1)[0].split(":", 1)[0].strip()) for a in attrs)
             has_req_param = False
-            try:
-                sids = list(loader.convert_method_id_to_stmt_ids(mid) or ())
-            except Exception:
-                sids = []
+            sids = list(loader_get(loader, "convert_method_id_to_stmt_ids", mid, default=()))
             for sid in sids[:12]:
                 st = loader.get_stmt_gir(int(sid))
                 if st is None or str(getattr(st, "operation", "") or "") != "parameter_decl":
@@ -386,10 +338,7 @@ def extract_gir_sibling_parity(
         fp = resolve_file_path(loader, unit_id)
         if is_test_file_path(fp, root_dir):
             continue
-        try:
-            sh = loader.get_unit_scope_hierarchy(unit_id)
-        except Exception:
-            sh = None
+        sh = loader_get(loader, "get_unit_scope_hierarchy", unit_id, default=())
         if not sh:
             continue
         by_scope: dict[int, list[tuple[str, int]]] = {}
@@ -420,10 +369,7 @@ def extract_gir_sibling_parity(
     direct_parent_ids: dict[int, set[int]] = {}
     direct_child_ids: dict[int, set[int]] = {}
     if hasattr(loader, "get_type_graph"):
-        try:
-            graph = getattr(loader.get_type_graph(), "graph", None)
-        except Exception:
-            graph = None
+        graph = getattr(loader_get(loader, "get_type_graph"), "graph", None)
         if graph is not None and graph.number_of_edges() > 0:
             for child_id, parent_id, data in graph.edges(data=True):
                 cid = int(child_id)

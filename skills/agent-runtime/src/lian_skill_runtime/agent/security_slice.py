@@ -10,6 +10,7 @@ from lian.taint.guard_analysis import (
     enrich_flow_with_guards,
     extract_unguarded_sinks,
     format_guards_rel,
+    loader_get,
     matches_target_file,
     rel_path,
     resolve_file_path,
@@ -28,6 +29,38 @@ _NON_RECURSIVE_METHOD_NAMES = frozenset({
 _RECURSIVE_LINK_ATTR_RE = re.compile(
     r"\b(?:self|cls)\.(?:left|right|child|children|parent|next|prev|node|nodes|elem|item|sub\w*|inner)\b",
 )
+
+
+def _is_self_recursive_obj_call(
+    stmt: Any,
+    mname: str,
+    code: str,
+    param_names: set[str],
+    non_rec_vars: set[str],
+    cross_class_dup: bool,
+) -> bool:
+    short = str(getattr(stmt, "name", "") or "").strip().rsplit(".", 1)[-1]
+    if short != mname:
+        return False
+    if code and re.search(
+        rf"\b(?:self|cls)\.(?:left|right|child|children|parent|next|prev|node|nodes|elem|item|sub\w*|inner)\b.*\.{re.escape(short)}\s*\(",
+        code,
+    ):
+        return True
+    if cross_class_dup:
+        return False
+    m_self_attr = re.search(rf"\b(?:self|cls)\.(\w+)\.{re.escape(short)}\s*\(", code) if code else None
+    if m_self_attr and not _RECURSIVE_LINK_ATTR_RE.match(f"self.{m_self_attr.group(1)}"):
+        return False
+    recv = str(getattr(stmt, "receiver", "") or "").strip()
+    recv_id = recv if (recv and not recv.startswith("%")) else ""
+    if not recv_id and code:
+        m_recv = re.search(rf"\b([A-Za-z_]\w*)\.{re.escape(short)}\s*\(", code)
+        recv_id = m_recv.group(1) if m_recv else ""
+    return not (
+        (recv and recv in non_rec_vars)
+        or (recv_id and (recv_id in param_names or recv_id in non_rec_vars))
+    )
 
 
 def extract_recursion_cycles(
@@ -60,21 +93,14 @@ def extract_recursion_cycles(
 
     for uid in loader.get_all_unit_ids():
         fp = resolve_file_path(loader, uid)
-        try:
-            sh = loader.get_unit_scope_hierarchy(uid)
-        except Exception:
-            sh = None
+        sh = loader_get(loader, "get_unit_scope_hierarchy", uid, default=())
         if sh:
             cids = {int(r.stmt_id) for r in sh if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND}
             for r in sh:
                 if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.METHOD_KIND:
                     sc = int(getattr(r, "scope_id", -1))
                     cls_of[int(r.stmt_id)] = sc if sc in cids else None
-        try:
-            mids = list(loader.convert_unit_id_to_method_ids(uid) or ())
-        except Exception:
-            mids = []
-        for mid in mids:
+        for mid in loader_get(loader, "convert_unit_id_to_method_ids", uid, default=()):
             mid = int(mid)
             mname = str(loader.convert_method_id_to_method_name(mid) or "").strip()
             if not mname or mname.startswith("%") or (mname.startswith("__") and mname.endswith("__")):
@@ -83,11 +109,7 @@ def extract_recursion_cycles(
             by_unit_name.setdefault((int(uid), mname), []).append(mid)
             classes_defining_name.setdefault(mname, set()).add(cls_of.get(mid))
 
-    try:
-        paths = loader.get_call_paths_p3() or ()
-    except Exception:
-        paths = ()
-    for path in paths:
+    for path in loader_get(loader, "get_call_paths_p3", default=()):
         for cs in path:
             u, v = int(cs.caller_id), int(cs.callee_id)
             if u not in meta or v not in meta:
@@ -103,30 +125,22 @@ def extract_recursion_cycles(
         src_cls = cls_of.get(mid)
         param_names: set[str] = set()
         non_rec_vars: set[str] = set()
-        try:
-            for msid in (loader.convert_method_id_to_stmt_ids(mid) or ()):
-                mst = loader.get_stmt_gir(int(msid))
-                if mst is None:
-                    continue
-                mop = str(getattr(mst, "operation", "") or "")
-                if mop == "parameter_decl":
-                    pn = str(getattr(mst, "name", "") or "").strip()
-                    if pn and pn not in ("self", "cls", "this", "%this") and not pn.startswith("%"):
-                        param_names.add(pn)
-                elif mop == "field_read":
-                    frecv = str(getattr(mst, "receiver_object", None) or getattr(mst, "receiver", None) or "").strip()
-                    fname = str(getattr(mst, "field", "") or "").strip()
-                    ftgt = str(getattr(mst, "target", "") or "").strip()
-                    if frecv in ("self", "cls", "this", "%this") and fname and ftgt:
-                        if not _RECURSIVE_LINK_ATTR_RE.match(f"self.{fname}"):
-                            non_rec_vars.add(ftgt)
-        except Exception:
-            pass
-        try:
-            internal = loader.get_method_internal_callees(mid) or ()
-        except Exception:
-            internal = ()
-        for item in internal:
+        for msid in loader_get(loader, "convert_method_id_to_stmt_ids", mid, default=()):
+            mst = loader.get_stmt_gir(int(msid))
+            if mst is None:
+                continue
+            mop = str(getattr(mst, "operation", "") or "")
+            if mop == "parameter_decl":
+                pn = str(getattr(mst, "name", "") or "").strip()
+                if pn and pn not in ("self", "cls", "this", "%this") and not pn.startswith("%"):
+                    param_names.add(pn)
+            elif mop == "field_read":
+                frecv = str(getattr(mst, "receiver_object", None) or getattr(mst, "receiver", None) or "").strip()
+                fname = str(getattr(mst, "field", "") or "").strip()
+                ftgt = str(getattr(mst, "target", "") or "").strip()
+                if frecv in ("self", "cls", "this", "%this") and fname and ftgt and not _RECURSIVE_LINK_ATTR_RE.match(f"self.{fname}"):
+                    non_rec_vars.add(ftgt)
+        for item in loader_get(loader, "get_method_internal_callees", mid, default=()):
             sid = getattr(item, "stmt_id", None)
             stmt = loader.get_stmt_gir(int(sid)) if sid is not None else None
             if stmt is None:
@@ -144,27 +158,10 @@ def extract_recursion_cycles(
                     for dst in by_unit_name.get((uid, short), ()):
                         if cls_of.get(dst) == src_cls:
                             adj.setdefault(mid, set()).add(dst)
-                elif short == mname:
-                    is_recursive_chain = bool(
-                        code and re.search(
-                            rf"\b(?:self|cls)\.(?:left|right|child|children|parent|next|prev|node|nodes|elem|item|sub\w*|inner)\b.*\.{re.escape(short)}\s*\(",
-                            code,
-                        )
-                    )
-                    m_self_attr = re.search(rf"\b(?:self|cls)\.(\w+)\.{re.escape(short)}\s*\(", code) if code else None
-                    non_rec_attr = bool(m_self_attr and not _RECURSIVE_LINK_ATTR_RE.match(f"self.{m_self_attr.group(1)}"))
-                    recv_id = recv if (recv and not recv.startswith("%")) else ""
-                    if not recv_id and code:
-                        m_recv = re.search(rf"\b([A-Za-z_]\w*)\.{re.escape(short)}\s*\(", code)
-                        if m_recv:
-                            recv_id = m_recv.group(1)
-                    is_delegate = bool(
-                        (recv and recv in non_rec_vars)
-                        or (recv_id and (recv_id in param_names or recv_id in non_rec_vars))
-                    )
-                    cross_class_dup = len(classes_defining_name.get(short, set())) > 1
-                    if is_recursive_chain or (not cross_class_dup and not non_rec_attr and not is_delegate):
-                        adj.setdefault(mid, set()).add(mid)
+                elif _is_self_recursive_obj_call(
+                    stmt, mname, code, param_names, non_rec_vars, len(classes_defining_name.get(short, set())) > 1
+                ):
+                    adj.setdefault(mid, set()).add(mid)
             elif op == "call_stmt":
                 for dst in by_unit_name.get((uid, short), ()):
                     if cls_of.get(dst) is None or cls_of.get(dst) == src_cls:
@@ -245,10 +242,7 @@ def build_security_slice(
     analyzed_files = sorted(set(analyzed_files))
 
     entry_points: list[dict[str, Any]] = []
-    try:
-        raw_entries = sorted(loader.get_entry_points() or ())
-    except Exception:
-        raw_entries = []
+    raw_entries = sorted(loader_get(loader, "get_entry_points", default=()))
     filtered_entries: list[tuple[int, int, str]] = []
     for mid in raw_entries:
         imid = int(mid)
@@ -269,10 +263,7 @@ def build_security_slice(
         })
 
     module_deps: list[dict[str, Any]] = []
-    try:
-        imp_deps = loader.get_import_deps()
-    except Exception:
-        imp_deps = None
+    imp_deps = loader_get(loader, "get_import_deps")
     if imp_deps is not None:
         dep_map: dict[str, set[str]] = {}
         for u, v in imp_deps.edges():
@@ -284,10 +275,7 @@ def build_security_slice(
 
     cross_file_calls: list[dict[str, Any]] = []
     seen_cross: set[tuple[int, int, int]] = set()
-    try:
-        paths = loader.get_call_paths_p3() or ()
-    except Exception:
-        paths = ()
+    paths = loader_get(loader, "get_call_paths_p3", default=())
     for path in paths:
         for cs in path:
             key = (int(cs.caller_id), int(cs.call_stmt_id), int(cs.callee_id))
