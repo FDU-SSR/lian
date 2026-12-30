@@ -139,7 +139,7 @@ def _is_test_basename(name: str) -> bool:
     )
 
 
-def _expand_scope_files(root_dir, seed_files, lang_exts, *, hops=1, max_files=60, include_siblings=0):
+def _expand_scope_files(root_dir, seed_files, lang_exts, *, hops=1, max_files=60, include_siblings=0, inbound_out=None):
     """Expand seed files along local imports while preserving ancestor __init__.py files.
 
     Optional include_siblings adds up to N same-directory peer files to `selected` (NOT `seeds`)
@@ -271,6 +271,8 @@ def _expand_scope_files(root_dir, seed_files, lang_exts, *, hops=1, max_files=60
                             continue
                         if set(_extract_import_targets(real, root_real, lang_exts)) & seeds:
                             selected.add(real)
+                            if inbound_out is not None:
+                                inbound_out.add(real)
                             _add_ancestor_inits(real)
                             added_inbound += 1
 
@@ -486,6 +488,7 @@ class WorkspaceBuilder:
             workspace_real = os.path.realpath(self.options.workspace)
             scope_files = (getattr(self.options, "scope_files", None) or []) if apply_scope else []
             if scope_files:
+                inbound_added = set()
                 selected, _seeds = _expand_scope_files(
                     src_real,
                     scope_files,
@@ -493,7 +496,15 @@ class WorkspaceBuilder:
                     hops=getattr(self.options, "scope_hops", 1),
                     max_files=getattr(self.options, "max_scope_files", 60),
                     include_siblings=getattr(self.options, "include_sibling_files", 0),
+                    inbound_out=inbound_added,
                 )
+                prev_inbound = list(getattr(self.options, "_inbound_scope_files", ()) or ())
+                merged_inbound = sorted({
+                    *prev_inbound,
+                    *(os.path.relpath(p, src_real).replace(os.sep, "/") for p in inbound_added),
+                })
+                if merged_inbound:
+                    self.options._inbound_scope_files = merged_inbound
                 for src_file in sorted(selected):
                     if src_file == workspace_real or src_file.startswith(workspace_real + os.sep):
                         continue

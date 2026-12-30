@@ -147,6 +147,7 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
         )
         data = res.get("data") or res
         open_sinks = [s for s in data.get("unguarded_sinks", []) if "OpenFile" in str(s.get("call"))]
+        self.assertTrue(open_sinks, f"Expected OpenFile sink in slice, got {data.get('unguarded_sinks')}")
         for s in open_sinks:
             self.assertFalse(s.get("unguarded"), f"O_NOFOLLOW OpenFile should be guarded: {s}")
 
@@ -422,6 +423,111 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
             )
             guards = extract_cfg_guards_for_stmt(loader, 11, vuln_type="path_traversal")
             self.assertTrue(any(g["kind"] == "cfg_branch_guard" and g["is_security_guard"] for g in guards), guards)
+
+    def test_round2_p0_guard_sql_shell_parity_recursion_and_options(self):
+        from lian.taint.guard_analysis import (
+            _guard_applies_to_vuln,
+            _has_inline_safe_flag,
+            _is_const_sql_call,
+            _is_guard_call_stmt,
+            extract_cfg_guards_for_stmt,
+        )
+        from lian.taint.taint_analysis import TaintRuleApplier
+        from lian_skill_runtime.agent.workspace import normalize_options
+
+        # 1. Generic YAML unset names (int/number/base/rel) must NOT be dominating CFG guards
+        self.assertFalse(_is_guard_call_stmt(SimpleNamespace(operation="call_stmt", name="int", receiver=""), "n = int(page)"))
+        self.assertFalse(_is_guard_call_stmt(SimpleNamespace(operation="call_stmt", name="base", receiver="obj"), "obj.base()"))
+        self.assertFalse(_is_guard_call_stmt(SimpleNamespace(operation="call_stmt", name="rel", receiver="filepath"), "filepath.rel(a, b)"))
+
+        # 2. Inline is_authenticated branch must only apply to access_control, NOT SQLi/RCE
+        import networkx as nx
+        cfg = nx.DiGraph()
+        cfg.add_edge(1, 2, weight=1)
+        cfg.add_edge(1, 3, weight=2)
+        stmts = {
+            1: SimpleNamespace(operation="if_stmt", condition="request.user.is_authenticated", start_row=1),
+            2: SimpleNamespace(operation="object_call_stmt", receiver="cursor", name="execute", positional_args=["q"], named_args=None, start_row=2),
+            3: SimpleNamespace(operation="return_stmt", name="", start_row=3),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "auth_sqli.py"
+            fp.write_text("def f(request, cursor, q):\n    if request.user.is_authenticated:\n        cursor.execute(q)\n", encoding="utf-8")
+            loader = SimpleNamespace(
+                convert_stmt_id_to_method_id=lambda _sid: 1,
+                convert_stmt_id_to_unit_id=lambda _sid: 1,
+                convert_module_id_to_module_info=lambda _uid: SimpleNamespace(original_path=str(fp), unit_path=str(fp)),
+                get_method_cfg=lambda _mid: cfg,
+                get_stmt_gir=lambda sid: stmts.get(sid),
+            )
+            sqli_guards = extract_cfg_guards_for_stmt(loader, 2, vuln_type="sql_injection")
+            ac_guards = extract_cfg_guards_for_stmt(loader, 2, vuln_type="access_control")
+            self.assertFalse(any(_guard_applies_to_vuln(g, "sql_injection") for g in sqli_guards), sqli_guards)
+            self.assertTrue(any(_guard_applies_to_vuln(g, "access_control") for g in ac_guards), ac_guards)
+            self.assertFalse(_guard_applies_to_vuln({"is_security_guard": True, "guard_scope": "access_control"}, "sql_injection"))
+
+        # 3. No-space SQL concat, PHP $id, Ruby #{id} must be treated as dynamic
+        self.assertTrue(TaintRuleApplier._looks_dynamic_arg_expr('"SELECT * FROM u WHERE a="+user+" AND b=\'1\'"'))
+        self.assertTrue(TaintRuleApplier._looks_dynamic_arg_expr('"$pdo->query: SELECT * FROM users WHERE id = $id"'))
+        self.assertTrue(TaintRuleApplier._looks_dynamic_arg_expr('"SELECT * FROM users WHERE id = #{id}"'))
+        self.assertFalse(TaintRuleApplier._looks_dynamic_arg_expr('"SELECT * FROM users WHERE id = ?"'))
+        self.assertFalse(_is_const_sql_call('$pdo->query("SELECT * FROM users WHERE id = $id")'))
+        self.assertFalse(_is_const_sql_call('conn.execute("SELECT * FROM users WHERE id = #{id}")'))
+        self.assertTrue(_is_const_sql_call('cursor.execute("SELECT * FROM users WHERE id = ?", (uid,))'))
+
+        # 4. Multiline shell=True & interpreter -c/-e must NOT pass shell=False shortcut
+        self.assertEqual(_has_inline_safe_flag('subprocess.run(["ls", user],', ["shell=False"]), "")
+        self.assertEqual(_has_inline_safe_flag('subprocess.run(["python3", "-c", user], shell=False)', ["shell=False"]), "")
+        self.assertEqual(_has_inline_safe_flag('subprocess.run(["sh", "-ec", user], shell=False)', ["shell=False"]), "")
+        self.assertEqual(_has_inline_safe_flag('subprocess.run(["ls", user], shell=False)', ["shell=False"]), "shell=False")
+
+        # 5. Sibling parity matches Flask/FastAPI parameterized route decorator (`app.route:methods=...`)
+        res_route = self._run_slice(
+            {
+                "routes.py": (
+                    "def login_required(fn):\n    return fn\n\n"
+                    "@app.route('/a', methods=['POST'])\n"
+                    "@login_required\n"
+                    "def route_a(item_id):\n    return item_id\n\n"
+                    "@app.route('/b', methods=['POST'])\n"
+                    "@login_required\n"
+                    "def route_b(item_id):\n    return item_id\n\n"
+                    "@app.route('/c', methods=['POST'])\n"
+                    "@login_required\n"
+                    "def route_c(item_id):\n    return item_id\n\n"
+                    "@app.route('/d', methods=['POST'])\n"
+                    "def route_d(item_id):\n    return item_id\n"
+                )
+            },
+            "python",
+            ["routes.py"],
+        )
+        data_r = res_route.get("data") or res_route
+        missing_d = [
+            s for s in data_r.get("sibling_parity", [])
+            if "route_d" in str(s.get("target_class")) and "login_required" in str(s.get("missing_common_attrs"))
+        ]
+        self.assertTrue(missing_d, f"Expected route_d missing login_required: {data_r.get('sibling_parity')}")
+
+        # 6. `self.parser.parse_args()` must NOT trigger false self-recursion
+        res_rec = self._run_slice(
+            {
+                "cli.py": (
+                    "class Wrapper:\n"
+                    "    def __init__(self, parser):\n"
+                    "        self.parser = parser\n"
+                    "    def parse_args(self, argv):\n"
+                    "        return self.parser.parse_args(argv)\n"
+                )
+            },
+            "python",
+            ["cli.py"],
+        )
+        data_rec = res_rec.get("data") or res_rec
+        self.assertEqual(data_rec.get("recursion_cycles"), [], data_rec.get("recursion_cycles"))
+
+        # 7. normalize_options preserves max_global_seconds
+        self.assertEqual(normalize_options({"max_global_seconds": 30})["max_global_seconds"], 30)
 
 
 if __name__ == "__main__":

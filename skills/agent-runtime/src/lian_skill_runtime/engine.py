@@ -258,7 +258,7 @@ def run_analysis(path: str, language: str, results: str, options: dict, scan: di
         use_incremental = bool(
             options.get("incremental") and (Path(results) / "frontend").is_dir()
         )
-        command = [sys.executable, str(engine_main_path(root)), "run", "-l", language, "--nomock"]
+        command = [sys.executable, str(engine_main_path(root)), "run", "-l", language]
         if log_stream is None:
             command.append("-q")
         command.extend(["--incremental", "-w", results] if use_incremental else ["-f", "-w", results])

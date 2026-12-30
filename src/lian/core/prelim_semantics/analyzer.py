@@ -948,9 +948,17 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
     def _merge_p2_worker_results(self, results):
         members_loader = self.loader._class_id_to_members_loader
         tmpl_loader = self.loader._method_summary_template_loader
+        if hasattr(tmpl_loader, "_ensure_restored"):
+            tmpl_loader._ensure_restored()
         tmpl_records = tmpl_loader.method_summary_records
         du_loader = self.loader._method_def_use_summary_loader
+        if hasattr(du_loader, "_ensure_restored"):
+            du_loader._ensure_restored()
         du_records = du_loader.method_summary_records
+        for ldr in (tmpl_loader, du_loader):
+            cache = getattr(ldr, "_normalized_summary_cache", None)
+            if isinstance(cache, dict):
+                cache.clear()
 
         written_class_ids_so_far = set()
         merged_conflicts = {}

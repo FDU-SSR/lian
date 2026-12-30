@@ -209,7 +209,7 @@ _ROUTE_DECORATOR_RE = re.compile(
     r"(?:^|\.)(?:route|get|post|put|patch|delete|api_view|endpoint|handler|view)$",
     re.IGNORECASE,
 )
-_ROUTE_PARAM_NAMES = frozenset({"request", "req", "ctx", "c", "w", "res", "http_request"})
+_ROUTE_PARAM_NAMES = frozenset({"request", "req", "ctx", "res", "http_request"})
 _PUBLIC_ROUTE_NAMES = frozenset({
     "login", "signin", "sign_in", "logout", "signout", "register", "signup", "sign_up",
     "health", "healthz", "ping", "ready", "readyz", "status", "metrics", "static", "favicon",
@@ -251,7 +251,7 @@ def _extract_function_route_parity(
             if not fname or fname.startswith("%") or fname.startswith("_"):
                 continue
             attrs = _split_attrs(getattr(row, "attrs", ""))
-            has_route_dec = any(_ROUTE_DECORATOR_RE.search(a.split("(")[0].strip()) for a in attrs)
+            has_route_dec = any(_ROUTE_DECORATOR_RE.search(a.split("(", 1)[0].split(":", 1)[0].strip()) for a in attrs)
             has_req_param = False
             try:
                 sids = list(loader.convert_method_id_to_stmt_ids(mid) or ())

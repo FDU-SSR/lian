@@ -241,29 +241,30 @@ class Lian:
         return self
 
     def run(self):
-        self.parse_cmds().init_submodules()
-
-        text_output = (
-            not self.options.quiet
-            and getattr(self.options, "output_format", "text") == "text"
-        )
-        if text_output:
-            if getattr(self.options, "_auto_detected_lang", False):
-                print(f"Auto-detected languages: {', '.join(self.options.lang)}")
-            print("Start analysis...")
+        self.parse_cmds()
 
         try:
+            self.init_submodules()
+            text_output = (
+                not self.options.quiet
+                and getattr(self.options, "output_format", "text") == "text"
+            )
+            if text_output:
+                if getattr(self.options, "_auto_detected_lang", False):
+                    print(f"Auto-detected languages: {', '.join(self.options.lang)}")
+                print("Start analysis...")
             self.dispatch_command()
         finally:
             UnitLevelIncrementalChecker.close_instance()
-            if self._saved_budget_config is not None:
+            saved = getattr(self, "_saved_budget_config", None)
+            if saved is not None:
                 (
                     config.COMPLETE_SFG_DUMP_FLAG,
                     config.ENABLE_CONTEXT_BUDGET,
                     config.MAX_ENTRY_SECONDS,
                     config.MAX_GLOBAL_ANALYSIS_SECONDS,
                     config.MAX_TOTAL_CONTEXT,
-                ) = self._saved_budget_config
+                ) = saved
                 self._saved_budget_config = None
 
         if text_output:

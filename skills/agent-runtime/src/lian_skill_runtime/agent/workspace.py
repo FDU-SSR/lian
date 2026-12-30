@@ -135,6 +135,10 @@ def normalize_options(options: dict | None) -> dict:
         max_total_context = max(0, int(options.get("max_total_context", 0) or 0))
     except (TypeError, ValueError):
         max_total_context = 0
+    try:
+        max_global_seconds = max(0, int(options.get("max_global_seconds", 0) or 0))
+    except (TypeError, ValueError):
+        max_global_seconds = 0
     return {
         "additional_settings": str(options.get("additional_settings") or ""),
         "default_settings": str(options.get("default_settings") or ""),
@@ -150,6 +154,7 @@ def normalize_options(options: dict | None) -> dict:
         "max_auto_entries": max_auto_entries,
         "max_entry_seconds": max_entry_seconds,
         "max_total_context": max_total_context,
+        "max_global_seconds": max_global_seconds,
         "taint_entry_params": bool(options.get("taint_entry_params", False)),
         "incremental": bool(options.get("incremental", False)),
     }
@@ -175,8 +180,9 @@ def _scoped_files_for(path: str, exts: list[str], options: dict | None) -> list[
     return [Path(p) for p in sorted(selected)]
 
 
-def _compute_snapshot(path: str, exts: list[str], options: dict | None, scan: dict | None) -> str:
-    scoped = _scoped_files_for(path, exts, options)
+def _compute_snapshot(path: str, exts: list[str], options: dict | None, scan: dict | None, scoped: list[Path] | None = None) -> str:
+    if scoped is None:
+        scoped = _scoped_files_for(path, exts, options)
     if scoped is None:
         sc = scan or {}
         return project_snapshot(
@@ -196,8 +202,9 @@ def _compute_snapshot(path: str, exts: list[str], options: dict | None, scan: di
     return digest.hexdigest()
 
 
-def _compute_file_stats(path: str, exts: list[str], options: dict | None, scan: dict | None) -> dict | None:
-    scoped = _scoped_files_for(path, exts, options)
+def _compute_file_stats(path: str, exts: list[str], options: dict | None, scan: dict | None, scoped: list[Path] | None = None) -> dict | None:
+    if scoped is None:
+        scoped = _scoped_files_for(path, exts, options)
     if scoped is None:
         sc = scan or {}
         return collect_file_stats(
@@ -206,12 +213,9 @@ def _compute_file_stats(path: str, exts: list[str], options: dict | None, scan: 
             respect_gitignore=sc.get("respect_gitignore", True),
         )
     root = Path(path).resolve()
-    now_ns = time.time_ns()
     stats: dict[str, list[int]] = {}
     for fp in scoped:
         st = fp.stat()
-        if now_ns - st.st_mtime_ns <= 1_000_000_000:
-            return None
         stats[fp.relative_to(root).as_posix()] = [st.st_mtime_ns, st.st_size]
     return stats
 
@@ -457,9 +461,9 @@ class Workspace:
             exts = extensions_for(language) or [".py"]
             scan = meta.get("scan") or {}
             opts = meta.get("options") or {}
-            snapshot = _compute_snapshot(path, exts, opts, scan)
-            file_stats = _compute_file_stats(path, exts, opts, scan)
             scoped = _scoped_files_for(path, exts, opts)
+            snapshot = _compute_snapshot(path, exts, opts, scan, scoped=scoped)
+            file_stats = _compute_file_stats(path, exts, opts, scan, scoped=scoped)
         if snapshot != meta["snapshot"]:
             prefix = "Python sources" if language == "python" else "Sources"
             raise LianError(f"The {prefix} changed during analysis. Run Lian again.", code=EXIT_STATE,

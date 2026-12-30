@@ -225,6 +225,14 @@ def _guard_applies_to_vuln(guard: dict[str, Any], vuln_type: str = "") -> bool:
     return True
 
 
+def _guard_call_scope(stmt: Any, code_line: str = "") -> str:
+    """Return 'access_control' for auth/permission-only guard calls, else ''."""
+    text = f"{getattr(stmt, 'receiver', '') or ''}.{getattr(stmt, 'name', '') or ''} {code_line or ''}"
+    if _AUTH_GUARD_RE.search(text):
+        return "access_control"
+    return ""
+
+
 def _is_guard_call_stmt(stmt: Any, code_line: str = "") -> bool:
     if str(getattr(stmt, "operation", "") or "") not in ("call_stmt", "object_call_stmt"):
         return False
@@ -237,13 +245,10 @@ def _is_guard_call_stmt(stmt: Any, code_line: str = "") -> bool:
         return False
     if short_norm in _AMBIGUOUS_SANITIZER_SHORT_NAMES:
         return full == "bleach.clean" or (short_norm == "clean" and bool(code_line) and "bleach.clean(" in code_line.lower())
-    yaml_sanitizers = _get_yaml_sanitizer_short_names()
     return (
         short in _GUARD_CALL_EXACT
         or short_norm in _GUARD_CALL_EXACT
         or short_norm.startswith(_GUARD_CALL_PREFIXES)
-        or short in yaml_sanitizers
-        or short_norm in yaml_sanitizers
     )
 
 
@@ -554,13 +559,23 @@ def extract_cfg_guards_for_stmt(
             guard_text = code or cond
             has_sec = bool(_SECURITY_GUARD_RE.search(guard_text))
             is_auth = bool(_AUTH_GUARD_RE.search(guard_text))
+            has_non_auth_sec = bool(
+                re.search(
+                    r"\b(?:startswith|commonpath|is_relative_to|relative_to|normpath|allowlist|whitelist|match|fullmatch|isinstance|escape|sanitize|quote|validate|verify|check_path|safe_join)\b",
+                    guard_text,
+                    re.IGNORECASE,
+                )
+            )
             relevant = is_auth or not target_idents or bool(_extract_idents(guard_text) & target_idents)
-            guards.append({
+            guard_entry: dict[str, Any] = {
                 "file_path": fp, "line": ln, "stmt_id": int(d),
                 "kind": "cfg_branch_guard", "branch": branch,
                 "is_security_guard": bool(has_sec and relevant),
                 "condition": cond, "code": code,
-            })
+            }
+            if is_auth and not has_non_auth_sec:
+                guard_entry["guard_scope"] = "access_control"
+            guards.append(guard_entry)
         elif _is_guard_call_stmt(d_stmt, _cached_source_line(fp, ln, line_cache)) or _callee_contains_security_guard(
             loader, int(d), guard_cache=callee_guard_cache, line_cache=line_cache
         ):
@@ -568,12 +583,17 @@ def extract_cfg_guards_for_stmt(
             if key in seen_keys:
                 continue
             seen_keys.add(key)
-            guards.append({
+            call_code = _cached_source_line(fp, ln, line_cache)
+            call_entry: dict[str, Any] = {
                 "file_path": fp, "line": ln, "stmt_id": int(d),
                 "kind": "dominating_check_call", "branch": "all",
                 "is_security_guard": True,
-                "condition": get_gir_str(d_stmt), "code": _cached_source_line(fp, ln, line_cache),
-            })
+                "condition": get_gir_str(d_stmt), "code": call_code,
+            }
+            call_scope = _guard_call_scope(d_stmt, call_code)
+            if call_scope:
+                call_entry["guard_scope"] = call_scope
+            guards.append(call_entry)
     return guards
 
 
@@ -757,7 +777,15 @@ def _is_const_sql_call(code_line: str) -> bool:
     quote_ch, sql_body = m_arg.group(1), m_arg.group(2)
     if quote_ch == "`" and "${" in sql_body:
         return False
+    if quote_ch == '"' and (re.search(r"""(?<!\\)\$[A-Za-z_]""", sql_body) or "#{" in sql_body):
+        return False
     return bool(_SQL_FRAGMENT_RE.search(sql_body) or re.match(r"^\s*(?:CREATE|DROP|ALTER|PRAGMA|BEGIN|COMMIT|ROLLBACK|WITH)\b", sql_body, re.IGNORECASE))
+
+
+_SHELL_INTERP_EXEC_RE = re.compile(
+    r"""(?:^|[/\\'"\s])(?:sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|powershell|pwsh|python3?|perl|ruby|node)['"]?\s*,\s*['"](?:-[a-z]*[ce][a-z]*|/c)['"]""",
+    re.IGNORECASE,
+)
 
 
 def _has_inline_safe_flag(code_line: str, safe_flags: list[str]) -> str:
@@ -767,11 +795,13 @@ def _has_inline_safe_flag(code_line: str, safe_flags: list[str]) -> str:
         if flag == "shell=False":
             if re.search(r"""\bshell\s*=\s*True\b""", code_line):
                 continue
-            if re.search(r"""\b(?:sh|bash|zsh|dash|/bin/sh|/bin/bash)['"]?\s*,\s*['"]-c['"]""", code_line):
+            if _SHELL_INTERP_EXEC_RE.search(code_line):
                 continue
-            if re.search(r"""\bshell\s*=\s*False\b""", code_line) or re.search(r"""\(\s*\[['"][^'"]+['"]""", code_line):
+            if re.search(r"""\bshell\s*=\s*False\b""", code_line):
                 return flag
-        elif re.search(rf"""\b{re.escape(flag)}\b""", code_line):
+            if re.search(r"""\(\s*\[['"][^'"]+['"][^\]]*\]\s*\)""", code_line):
+                return flag
+        elif re.search(rf"""\b{re.escape(str(flag))}\b""", code_line):
             return flag
     return ""
 

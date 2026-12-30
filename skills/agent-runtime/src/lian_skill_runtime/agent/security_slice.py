@@ -133,14 +133,7 @@ def extract_recursion_cycles(
                     m_self_attr = re.search(rf"\b(?:self|cls)\.(\w+)\.{re.escape(short)}\s*\(", code) if code else None
                     non_rec_attr = bool(m_self_attr and not _RECURSIVE_LINK_ATTR_RE.match(f"self.{m_self_attr.group(1)}"))
                     cross_class_dup = len(classes_defining_name.get(short, set())) > 1
-                    other_recv_call = bool(
-                        src_cls is not None
-                        and code
-                        and not is_recursive_chain
-                        and re.search(rf"\b(?!self\b|cls\b)([A-Za-z_]\w*)\.{re.escape(short)}\s*\(", code)
-                        and cross_class_dup
-                    )
-                    if is_recursive_chain or (not cross_class_dup and not non_rec_attr and not other_recv_call):
+                    if is_recursive_chain or (not cross_class_dup and not non_rec_attr):
                         adj.setdefault(mid, set()).add(mid)
             elif op == "call_stmt":
                 for dst in by_unit_name.get((uid, short), ()):
@@ -183,7 +176,7 @@ def extract_recursion_cycles(
                     if len(cycles) >= max_cycles:
                         return cycles
                 elif nxt not in path and len(path) < max_depth:
-                    if nxt > start:
+                    if nxt not in target_mids or nxt > start:
                         stack.append((nxt, [*path, nxt]))
     return cycles
 
@@ -325,11 +318,12 @@ def build_security_slice(
         loader,
         target_files=target_files,
         root_dir=root_dir,
-        max_sinks=max(max_sinks, 100),
+        max_sinks=max_sinks + 1,
         default_settings=default_settings,
         additional_settings=additional_settings,
     )
-    total_unguarded_sinks = sum(1 for s in all_sinks if s["unguarded"])
+    sinks_truncated = len(all_sinks) > max_sinks
+    total_unguarded_sinks = sum(1 for s in all_sinks[:max_sinks] if s["unguarded"])
     sinks = all_sinks[:max_sinks]
     all_cycles = extract_recursion_cycles(loader, target_files=target_files, root_dir=root_dir, max_cycles=max(max_cycles, 50))
     total_cycles = len(all_cycles)
@@ -365,7 +359,7 @@ def build_security_slice(
                 "entry_points": total_entry_points > len(entry_points),
                 "cross_file_calls": len(cross_file_calls) >= max_call_chains,
                 "taint_flows": total_taint_flows > len(formatted_flows),
-                "sinks": len(all_sinks) > len(sinks),
+                "sinks": sinks_truncated,
                 "cycles": total_cycles > len(cycles),
                 "sibling_diffs": total_sibling_diffs > len(sibs),
             },

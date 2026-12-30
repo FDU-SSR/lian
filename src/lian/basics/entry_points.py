@@ -211,7 +211,8 @@ class EntryPointGenerator:
                     )
 
         if auto_scope and scope_files:
-            for sf in scope_files:
+            inbound_scope = self._normalize_list_option(getattr(self.options, "_inbound_scope_files", None))
+            for sf in (*scope_files, *inbound_scope):
                 norm_sf = sf.replace("\\", "/")
                 if not norm_sf.startswith("/"):
                     norm_sf = norm_sf.lstrip("./")

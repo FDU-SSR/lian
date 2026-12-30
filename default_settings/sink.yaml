@@ -629,6 +629,99 @@
       name: axios.post
       target: ["%arg0"]
       vuln_type: ssrf
+    - operation: call_stmt
+      name: execFile
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: execFileSync
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: child_process.execFile
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: child_process.execFileSync
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: db.run
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: db.get
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: db.all
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: db.each
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: db.exec
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: res.redirect
+      target: ["%arg0"]
+      vuln_type: open_redirect
+    - operation: object_call_stmt
+      name: res.download
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: res.cookie
+      target: ["%arg0"]
+      vuln_type: insecure_cookie
+    - operation: object_call_stmt
+      name: fs.createReadStream
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.createWriteStream
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.unlink
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.unlinkSync
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.readdir
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.readdirSync
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: vm.runInNewContext
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: object_call_stmt
+      name: vm.runInThisContext
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: object_call_stmt
+      name: crypto.createHash
+      target: ["%arg0"]
+      vuln_type: weak_crypto
 
 - lang: java
   rules:

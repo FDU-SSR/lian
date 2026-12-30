@@ -1647,6 +1647,7 @@ class TestSkillEndToEnd(unittest.TestCase):
             dec_dir.mkdir()
             (dec_dir / "api.py").write_text(
                 "@permission_classes([AllowAny])\n"
+                "# inline comment between decorator and function\n"
                 "def open_view(request):\n"
                 "    return request\n",
                 encoding="utf-8",
@@ -1705,7 +1706,6 @@ class TestSkillEndToEnd(unittest.TestCase):
                 workspace=ws,
                 scope_files=["pkg/storage_helper.py"],
                 auto_entry_on_scope=True,
-                entry_methods=["pkg/views.py:export_view"],
                 taint_entry_params=True,
                 force=True,
                 timeout=30,
@@ -1716,8 +1716,10 @@ class TestSkillEndToEnd(unittest.TestCase):
             self.assertTrue(rb.get("found"), rb)
             self.assertEqual(rb["target"]["name"], "run_export")
             self.assertTrue(any(s["call"] == "os.system" for s in rb.get("sinks_and_guards") or []), rb)
-            ep_names = {e["name"] for e in rb.get("reachable_entrypoints") or []}
-            self.assertIn("export_view", ep_names, rb)
+            eps = rb.get("reachable_entrypoints") or []
+            ep_by_name = {e["name"]: e for e in eps}
+            self.assertIn("export_view", ep_by_name, rb)
+            self.assertIn("login_required", ep_by_name["export_view"].get("decorators") or [], ep_by_name["export_view"])
 
 
 if __name__ == "__main__":

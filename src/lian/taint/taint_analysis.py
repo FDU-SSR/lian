@@ -746,12 +746,16 @@ class TaintRuleApplier:
         txt = arg_text.strip()
         # Reject template strings / interpolation / concatenation / formatting
         if any(tok in txt for tok in ("${", "f\"", "f'", ".format(", ".Format", "Sprintf", "Concat", " + ", "+=", "%s", "%(", "%v")):
-            # Allow plain SQL '?' or '%s' only when it's a pure quoted literal with no trailing '%' formatting
             if re.search(r"""['"][^'"]*%[sv][^'"]*['"]\s*%""", txt) or ("f\"" in txt) or ("f'" in txt) or ("${" in txt) or (".format(" in txt) or ("Sprintf" in txt) or (" + " in txt):
                 return True
-        # Plain single- or double-quoted or backtick literal without interpolation
+        # Plain single- or double-quoted or backtick literal without inner quotes, concat, or interpolation
         if len(txt) >= 2 and txt[0] in ("'", '"', "`") and txt[-1] == txt[0]:
-            if txt[0] == "`" and "${" in txt:
+            inner = txt[1:-1]
+            if re.search(rf"""(?<!\\){re.escape(txt[0])}""", inner):
+                return True
+            if txt[0] == "`" and "${" in inner:
+                return True
+            if txt[0] == '"' and (re.search(r"""(?<!\\)\$[A-Za-z_]""", inner) or "#{" in inner):
                 return True
             return False
         return True
@@ -866,12 +870,18 @@ class TaintRuleApplier:
             return False
         for flag in flags:
             if flag == "shell=False":
-                # Safe only when shell=True is absent and command is not an explicit shell wrapper (-c)
+                # Safe only when shell=True is absent and command is not an explicit shell/interpreter wrapper (-c/-e)
                 if re.search(r"""\bshell\s*=\s*True\b""", line):
                     continue
-                if re.search(r"""\b(?:sh|bash|zsh|dash|/bin/sh|/bin/bash)['"]?\s*,\s*['"]-c['"]""", line):
+                if re.search(
+                    r"""(?:^|[/\\'"\s])(?:sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|powershell|pwsh|python3?|perl|ruby|node)['"]?\s*,\s*['"](?:-[a-z]*[ce][a-z]*|/c)['"]""",
+                    line,
+                    re.IGNORECASE,
+                ):
                     continue
-                if re.search(r"""\bshell\s*=\s*False\b""", line) or re.search(r"""\(\s*\[['"][^'"]+['"]""", line):
+                if re.search(r"""\bshell\s*=\s*False\b""", line):
+                    return True
+                if re.search(r"""\(\s*\[['"][^'"]+['"][^\]]*\]\s*\)""", line):
                     return True
             elif flag == "O_NOFOLLOW":
                 # O_NOFOLLOW mitigates symlink following (CWE-59), not arbitrary '../' traversal
@@ -893,7 +903,7 @@ class TaintRuleApplier:
                 if line and (
                     re.search(r"""\bshell\s*[:=]\s*[Tt]rue\b""", line)
                     or re.search(
-                        r"""['"](?:(?:/(?:usr/)?bin/)?(?:sh|bash|dash|zsh|ksh)|cmd(?:\.exe)?|powershell|pwsh)['"]""",
+                        r"""['"](?:(?:/(?:usr/)?bin/)?(?:sh|bash|dash|zsh|ksh|python3?|perl|ruby|node)|cmd(?:\.exe)?|powershell|pwsh)['"]""",
                         line,
                     )
                 ):

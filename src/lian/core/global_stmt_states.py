@@ -104,7 +104,11 @@ class GlobalStmtStates(StmtStates):
                     for sid in stmt_ids:
                         stmt = get_stmt(sid)
                         op = getattr(stmt, "operation", None) if stmt is not None else None
-                        if op in ("field_write", "array_write", "record_write", "mem_write"):
+                        if op in (
+                            "field_write", "array_write", "record_write", "mem_write",
+                            "array_insert", "array_append", "array_extend", "record_extend",
+                            "slice_write", "del_stmt", "unset_stmt",
+                        ):
                             safe = False
                             break
             if safe:
@@ -196,7 +200,7 @@ class GlobalStmtStates(StmtStates):
                 bool(st.tangping_flag),
             )
             if depth >= 4:
-                deep_sig = (*base, "truncated", st.state_id)
+                deep_sig = (*base, "truncated", cur_i)
                 if _memo is not None:
                     _memo[(cur_i, depth)] = deep_sig
                 return deep_sig, False

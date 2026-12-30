@@ -97,6 +97,8 @@ class QueryService:
 
     # -- location helpers ---------------------------------------------------------
     def short(self, file):
+        if not file:
+            return ""
         root = self.ws.root
         return os.path.relpath(file, root) if root else file
 
@@ -497,8 +499,7 @@ class QueryService:
             class_methods_by_name: dict[str, list[int]] = {}
             for uid in loader.get_all_unit_ids():
                 fp = resolve_file_path(loader, uid)
-                if file and not self.file_matches(fp, file):
-                    continue
+                in_target_file = (not file) or self.file_matches(fp, file)
                 try:
                     sh = list(loader.get_unit_scope_hierarchy(uid) or ())
                 except Exception:
@@ -516,9 +517,10 @@ class QueryService:
                         cname = cls_names.get(sc_id, "")
                         if cname:
                             cls_of_mid[mid_i] = cname
-                            mname = str(getattr(r, "name", "") or "")
-                            if mname and not mname.startswith("%") and not (mname.startswith("__") and mname.endswith("__")):
-                                class_methods_by_name.setdefault(cname, []).append(mid_i)
+                            if in_target_file:
+                                mname = str(getattr(r, "name", "") or "")
+                                if mname and not mname.startswith("%") and not (mname.startswith("__") and mname.endswith("__")):
+                                    class_methods_by_name.setdefault(cname, []).append(mid_i)
                         attrs_by_mid[mid_i] = _split_method_attrs(getattr(r, "attrs", ""))
 
             if cls_hint and cand_ids:
@@ -594,6 +596,61 @@ class QueryService:
                     "decorators": attrs_by_mid.get(ep_id, []),
                     "call_chain": chain,
                 })
+            if not reachable_eps:
+                # GIR reverse-caller fallback (up to 2 hops) when P3 call_paths has no route to target
+                rev_edges: dict[str, list[tuple[int, int]]] = {}
+                for uid, sh in sh_by_uid.items():
+                    for r in sh:
+                        if getattr(r, "scope_kind", None) != LIAN_SYMBOL_KIND.METHOD_KIND:
+                            continue
+                        cmid = int(r.stmt_id)
+                        try:
+                            sids = list(loader.convert_method_id_to_stmt_ids(cmid) or ())
+                        except Exception:
+                            sids = []
+                        for sid in sids:
+                            st = loader.get_stmt_gir(int(sid))
+                            if st is None:
+                                continue
+                            if str(getattr(st, "operation", "") or "") in ("call_stmt", "object_call_stmt"):
+                                cname = str(getattr(st, "name", "") or "").rsplit(".", 1)[-1]
+                                if cname:
+                                    rev_edges.setdefault(cname, []).append((cmid, int(sid)))
+                frontier = [(target_name, [])]
+                seen_ep: set[int] = set()
+                seen_names: set[str] = {target_name}
+                for _hop in range(2):
+                    next_frontier: list[tuple[str, list[dict]]] = []
+                    for cur_callee, trail in frontier:
+                        for cmid, csid in rev_edges.get(cur_callee, ()):
+                            if cmid in cand_set or cmid in seen_ep:
+                                continue
+                            seen_ep.add(cmid)
+                            ep_info = self.method_info(loader, cmid)
+                            step = {
+                                "caller": ep_info["name"],
+                                "callee": cur_callee,
+                                "file": rel_path(ep_info["file"], root),
+                                "line": self.call_line(loader, csid)[1],
+                            }
+                            chain = [step, *trail]
+                            reachable_eps.append({
+                                "name": ep_info["name"],
+                                "file": rel_path(ep_info["file"], root),
+                                "line": ep_info["line"],
+                                "decorators": attrs_by_mid.get(cmid, []),
+                                "call_chain": chain,
+                            })
+                            if len(reachable_eps) >= 8:
+                                break
+                            if ep_info["name"] not in seen_names:
+                                seen_names.add(ep_info["name"])
+                                next_frontier.append((ep_info["name"], chain))
+                        if len(reachable_eps) >= 8:
+                            break
+                    if len(reachable_eps) >= 8 or not next_frontier:
+                        break
+                    frontier = next_frontier
             if not reachable_eps:
                 try:
                     raw_callers = sorted(loader.get_callers(target_name, phase="p3", match_by="name") or ())
