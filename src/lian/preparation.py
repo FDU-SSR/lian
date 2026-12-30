@@ -10,6 +10,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from lian.util import util
 from lian.config import constants, config, lang_config
+from lian.taint.guard_analysis import TEST_DIR_NAMES, is_test_basename
 import lian.util.data_model as dm
 
 SymbolKind = constants.LIAN_SYMBOL_KIND
@@ -128,17 +129,6 @@ def _extract_import_targets(file_path, root_real, lang_exts):
     return targets
 
 
-def _is_test_basename(name: str) -> bool:
-    low = name.lower()
-    return (
-        low in ("conftest.py", "test.py", "tests.py")
-        or low.startswith("test_")
-        or low.endswith(("_test.py", "_tests.py"))
-        or ".test." in low
-        or ".spec." in low
-    )
-
-
 def _expand_scope_files(root_dir, seed_files, lang_exts, *, hops=1, max_files=60, include_siblings=0, inbound_out=None):
     """Expand seed files along local imports while preserving ancestor __init__.py files.
 
@@ -244,7 +234,7 @@ def _expand_scope_files(root_dir, seed_files, lang_exts, *, hops=1, max_files=60
                 + "|".join(re.escape(st) for st in sorted(seed_stems))
                 + r")\b"
             )
-            skip_dirs = set(lang_config.AUTO_DETECT_SKIP_DIRS) | {"test", "tests", "__pycache__"}
+            skip_dirs = set(lang_config.AUTO_DETECT_SKIP_DIRS) | TEST_DIR_NAMES | {"__pycache__"}
             scanned = 0
             added_inbound = 0
             for sroot in search_roots:
@@ -255,7 +245,7 @@ def _expand_scope_files(root_dir, seed_files, lang_exts, *, hops=1, max_files=60
                     for fname in sorted(filenames):
                         if added_inbound >= inbound_cap or len(selected) >= max_files or scanned >= 400:
                             break
-                        if os.path.splitext(fname)[1].lower() not in lang_exts or _is_test_basename(fname):
+                        if os.path.splitext(fname)[1].lower() not in lang_exts or is_test_basename(fname):
                             continue
                         fpath = os.path.join(dirpath, fname)
                         real = os.path.realpath(fpath)
@@ -282,7 +272,7 @@ def _expand_scope_files(root_dir, seed_files, lang_exts, *, hops=1, max_files=60
             if len(selected) >= max_files:
                 break
             base_dir_name = os.path.basename(sdir).lower()
-            if base_dir_name in ("test", "tests", "__pycache__"):
+            if base_dir_name in TEST_DIR_NAMES or base_dir_name == "__pycache__":
                 continue
             try:
                 entries = sorted(os.listdir(sdir))
@@ -294,7 +284,7 @@ def _expand_scope_files(root_dir, seed_files, lang_exts, *, hops=1, max_files=60
             for name in entries:
                 if added_in_dir >= include_siblings or len(selected) >= max_files:
                     break
-                if _is_test_basename(name):
+                if is_test_basename(name):
                     continue
                 ext = os.path.splitext(name)[1].lower()
                 if ext not in lang_exts:

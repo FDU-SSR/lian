@@ -211,33 +211,25 @@ def _restore_original_paths(results: Path, originals: dict[str, str]) -> None:
             resolved = str(Path(value).resolve())
             return path_map.get(resolved, value)
 
+        def _remap_key(obj: dict, key: str) -> bool:
+            old_val = obj.get(key)
+            new_val = _map_path(old_val)
+            if new_val != old_val:
+                obj[key] = new_val
+                return True
+            return False
+
         flows = json.loads(taint_json.read_text(encoding="utf-8"))
         changed = False
         for flow in flows if isinstance(flows, list) else ():
             if not isinstance(flow, dict):
                 continue
             for key in ("source_file_path", "sink_file_path"):
-                old_val = flow.get(key)
-                new_val = _map_path(old_val)
-                if new_val != old_val:
-                    flow[key] = new_val
-                    changed = True
-            for step in flow.get("data_flow") or ():
-                if not isinstance(step, dict):
-                    continue
-                old_val = step.get("file_path")
-                new_val = _map_path(old_val)
-                if new_val != old_val:
-                    step["file_path"] = new_val
-                    changed = True
-            for guard in flow.get("guards_on_path") or ():
-                if not isinstance(guard, dict):
-                    continue
-                old_val = guard.get("file_path")
-                new_val = _map_path(old_val)
-                if new_val != old_val:
-                    guard["file_path"] = new_val
-                    changed = True
+                changed |= _remap_key(flow, key)
+            for list_key in ("data_flow", "guards_on_path"):
+                for entry in flow.get(list_key) or ():
+                    if isinstance(entry, dict):
+                        changed |= _remap_key(entry, "file_path")
         if changed:
             taint_json.write_text(json.dumps(flows, ensure_ascii=False, indent=2), encoding="utf-8")
 

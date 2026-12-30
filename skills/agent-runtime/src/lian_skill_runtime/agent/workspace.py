@@ -108,57 +108,33 @@ def run_key(path: str, language: str, scope_key: str = "") -> str:
     return f"{name}-{language}-{digest}"
 
 
+def _int_opt(options: dict, key: str, default: int, lo: int = 0) -> int:
+    raw = options.get(key)
+    try:
+        val = default if raw is None else int(raw)
+    except (TypeError, ValueError):
+        val = default
+    return max(lo, val)
+
+
 def normalize_options(options: dict | None) -> dict:
     options = options or {}
-    cores = options.get("cores", 1)
-    try:
-        cores = max(1, int(cores))
-    except (TypeError, ValueError):
-        cores = 1
-    try:
-        scope_hops = max(0, int(options.get("scope_hops", 1)))
-    except (TypeError, ValueError):
-        scope_hops = 1
-    try:
-        max_scope_files = max(1, int(options.get("max_scope_files", 60)))
-    except (TypeError, ValueError):
-        max_scope_files = 60
-    try:
-        include_sibling_files = max(0, int(options.get("include_sibling_files", 0) or 0))
-    except (TypeError, ValueError):
-        include_sibling_files = 0
-    try:
-        max_auto_entries = max(0, int(40 if options.get("max_auto_entries") is None else options.get("max_auto_entries")))
-    except (TypeError, ValueError):
-        max_auto_entries = 40
-    try:
-        max_entry_seconds = max(0, int(options.get("max_entry_seconds", 0) or 0))
-    except (TypeError, ValueError):
-        max_entry_seconds = 0
-    try:
-        max_total_context = max(0, int(options.get("max_total_context", 0) or 0))
-    except (TypeError, ValueError):
-        max_total_context = 0
-    try:
-        max_global_seconds = max(0, int(options.get("max_global_seconds", 0) or 0))
-    except (TypeError, ValueError):
-        max_global_seconds = 0
     return {
         "additional_settings": str(options.get("additional_settings") or ""),
         "default_settings": str(options.get("default_settings") or ""),
         "enable_p2": bool(options.get("enable_p2", False)),
         "enable_context_budget": bool(options.get("enable_context_budget", False)),
-        "cores": cores,
+        "cores": _int_opt(options, "cores", 1, lo=1),
         "scope_files": _norm_str_list(options.get("scope_files"), as_path=True),
-        "scope_hops": scope_hops,
-        "max_scope_files": max_scope_files,
-        "include_sibling_files": include_sibling_files,
+        "scope_hops": _int_opt(options, "scope_hops", 1),
+        "max_scope_files": _int_opt(options, "max_scope_files", 60, lo=1),
+        "include_sibling_files": _int_opt(options, "include_sibling_files", 0),
         "entry_methods": _norm_str_list(options.get("entry_methods"), as_path=False),
         "auto_entry_on_scope": bool(options.get("auto_entry_on_scope", False)),
-        "max_auto_entries": max_auto_entries,
-        "max_entry_seconds": max_entry_seconds,
-        "max_total_context": max_total_context,
-        "max_global_seconds": max_global_seconds,
+        "max_auto_entries": _int_opt(options, "max_auto_entries", 40),
+        "max_entry_seconds": _int_opt(options, "max_entry_seconds", 0),
+        "max_total_context": _int_opt(options, "max_total_context", 0),
+        "max_global_seconds": _int_opt(options, "max_global_seconds", 0),
         "taint_entry_params": bool(options.get("taint_entry_params", False)),
         "incremental": bool(options.get("incremental", False)),
         "enable_extern_mocks": bool(options.get("enable_extern_mocks", False)),

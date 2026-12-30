@@ -38,6 +38,7 @@ from lian.common_structs.state_space import (
     configure_state_id_stride,
     get_global_state_id,
 )
+from lian.taint.guard_analysis import loader_get, resolve_file_path
 from lian.util.parallel import can_fork_parallel, run_fork_dynamic
 
 
@@ -156,25 +157,10 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         return True
 
     def _describe_method_context(self, method_id):
-        method_name = "<unknown>"
-        unit_path = "<unknown>"
-
-        try:
-            name = self.loader.convert_method_id_to_method_name(method_id)
-            if name:
-                method_name = name
-        except Exception:
-            pass
-
-        try:
-            unit_id = self.loader.convert_method_id_to_unit_id(method_id)
-            unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-            if unit_info and getattr(unit_info, "original_path", None):
-                unit_path = unit_info.original_path
-        except Exception:
-            pass
-
-        return method_name, unit_path
+        name = loader_get(self.loader, "convert_method_id_to_method_name", method_id)
+        unit_id = loader_get(self.loader, "convert_method_id_to_unit_id", method_id)
+        unit_path = resolve_file_path(self.loader, unit_id) if unit_id is not None else ""
+        return (name or "<unknown>"), (unit_path or "<unknown>")
 
     def get_stmt_id_to_callee_info(self, callees):
         results = {}
@@ -848,10 +834,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         self._global_start_time = time.monotonic()
         self._global_budget_reported = False
         for mid in (self.loader.get_all_method_ids() or ()):
-            try:
-                du = self.loader.get_method_def_use_summary(mid)
-            except Exception:
-                continue
+            du = loader_get(self.loader, "get_method_def_use_summary", mid)
             if du is not None and du.defined_external_symbol_ids:
                 self._mutable_external_symbol_ids.update(du.defined_external_symbol_ids)
 

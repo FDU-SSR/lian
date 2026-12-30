@@ -18,6 +18,7 @@ from lian.taint.rule_manager import RuleManager
 from lian.util.readable_gir import get_gir_str
 
 _VIRTUAL_ENTRY = -999999
+TEST_DIR_NAMES = frozenset({"test", "tests", "testing", "testsuite", "test_suite"})
 _TEST_BASENAMES = frozenset({"conftest.py", "test.py", "tests.py"})
 _EXT_TO_LANG: dict[str, str] = {
     ".py": "python",
@@ -162,7 +163,14 @@ def is_ambiguous_sql_sink_valid(method_name: str, recv: str, code_line: str, has
     )
 
 
-def unit_has_db_context(loader: Any, unit_id: int | None, file_path: str, cache: dict[str, bool]) -> bool:
+def unit_has_db_context(
+    loader: Any,
+    unit_id: int | None,
+    file_path: str,
+    cache: dict[str, bool],
+    *,
+    line_cache: dict[str, list[str]] | None = None,
+) -> bool:
     """GIR-first DB import check with cached source-text fallback for inline SQL strings."""
     if not file_path:
         return False
@@ -180,11 +188,19 @@ def unit_has_db_context(loader: Any, unit_id: int | None, file_path: str, cache:
                         found = True
                         break
     if not found and os.path.isfile(file_path):
-        try:
-            with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
-                found = bool(_DB_CONTEXT_RE.search(fh.read()))
-        except OSError:
-            found = False
+        if line_cache is not None and file_path in line_cache:
+            found = any(_DB_CONTEXT_RE.search(ln) for ln in line_cache[file_path])
+        else:
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
+                    txt = fh.read()
+                if line_cache is not None:
+                    line_cache[file_path] = txt.splitlines()
+                found = bool(_DB_CONTEXT_RE.search(txt))
+            except OSError:
+                if line_cache is not None:
+                    line_cache[file_path] = []
+                found = False
     cache[file_path] = found
     return found
 
@@ -234,22 +250,26 @@ def matches_target_file(path: str, targets_norm: set[str], root_dir: str) -> boo
     return any(rel == t or norm_abs == t or norm_abs.endswith("/" + t) for t in targets_norm)
 
 
+def is_test_basename(name: str) -> bool:
+    low = os.path.basename(str(name or "").replace("\\", "/")).lower()
+    return (
+        low in _TEST_BASENAMES
+        or low.startswith("test_")
+        or low.endswith(("_test.py", "_tests.py"))
+        or ".test." in low
+        or ".spec." in low
+    )
+
+
 def is_test_file_path(path: str, root_dir: str = "") -> bool:
     rel = rel_path(path, root_dir) if root_dir else str(path or "")
     norm = rel.replace("\\", "/").lower()
     if not norm:
         return False
-    base = os.path.basename(norm)
-    if (
-        base in _TEST_BASENAMES
-        or base.startswith("test_")
-        or base.endswith(("_test.py", "_tests.py"))
-        or ".test." in base
-        or ".spec." in base
-    ):
+    if is_test_basename(norm):
         return True
     parts = [p for p in norm.split("/") if p]
-    return any(p in ("test", "tests") for p in parts[:-1])
+    return any(p in TEST_DIR_NAMES for p in parts[:-1])
 
 
 def repo_parent_dir(dpath: str, root_dir: str) -> str:
@@ -327,7 +347,7 @@ def _is_guard_call_stmt(stmt: Any, code_line: str = "") -> bool:
     )
 
 
-def _cached_source_line(fp: str, ln: int | None, line_cache: dict[str, list[str]] | None) -> str:
+def cached_source_line(fp: str, ln: int | None, line_cache: dict[str, list[str]] | None) -> str:
     if line_cache is None:
         return source_line(fp, ln)
     if not fp or ln is None or ln < 1:
@@ -457,7 +477,7 @@ def _callee_contains_security_guard(
                 if st is None:
                     continue
                 op = str(getattr(st, "operation", "") or "")
-                code = _cached_source_line(fp, safe_line(st), line_cache) if fp else ""
+                code = cached_source_line(fp, safe_line(st), line_cache) if fp else ""
                 if op in ("call_stmt", "object_call_stmt"):
                     if _is_guard_call_stmt(st, code):
                         if _guard_call_scope(st, code) == "access_control":
@@ -514,7 +534,7 @@ def extract_cfg_guards_for_stmt(
         return []
     sid = int(stmt_id)
     raw_mid = loader_get(loader, "convert_stmt_id_to_method_id", sid)
-    if raw_mid is None or not hasattr(loader, "get_method_cfg"):
+    if raw_mid is None:
         return []
     mid = int(raw_mid)
 
@@ -565,7 +585,7 @@ def extract_cfg_guards_for_stmt(
     target_stmt = loader.get_stmt_gir(sid)
     target_fp = resolve_file_path(loader, loader.convert_stmt_id_to_unit_id(sid)) if target_stmt is not None else ""
     target_ln = safe_line(target_stmt) if target_stmt is not None else None
-    target_code = _cached_source_line(target_fp, target_ln, line_cache)
+    target_code = cached_source_line(target_fp, target_ln, line_cache)
     target_idents = _extract_idents(target_code)
 
     dom_chain: list[int] = []
@@ -603,7 +623,7 @@ def extract_cfg_guards_for_stmt(
             if key in seen_keys:
                 continue
             seen_keys.add(key)
-            code = _cached_source_line(fp, ln, line_cache)
+            code = cached_source_line(fp, ln, line_cache)
             cond = get_gir_str(d_stmt)
             guard_text = code or cond
             has_sec = bool(_SECURITY_GUARD_RE.search(guard_text))
@@ -620,7 +640,7 @@ def extract_cfg_guards_for_stmt(
                 guard_entry["guard_scope"] = "access_control"
             guards.append(guard_entry)
         else:
-            call_code = _cached_source_line(fp, ln, line_cache)
+            call_code = cached_source_line(fp, ln, line_cache)
             direct_guard = _is_guard_call_stmt(d_stmt, call_code)
             callee_scope = ""
             if not direct_guard:
@@ -740,9 +760,8 @@ def _load_sink_tables_cached(
     dict[str, dict[str, str]],
     dict[str, dict[str, str]],
     dict[tuple[str, str], dict[str, list[str]]],
-    frozenset[str],
 ]:
-    """Load sink rules and sanitizer short names once from Lian's multi-language YAML rules."""
+    """Load sink rules once from Lian's multi-language YAML rules."""
     rm = RuleManager(
         default_settings=default_settings or config.DEFAULT_SETTINGS,
         additional_settings=additional_settings or None,
@@ -825,10 +844,16 @@ def _is_const_sql_call(code_line: str) -> bool:
     return bool(_SQL_FRAGMENT_RE.search(sql_body) or re.match(r"^\s*(?:CREATE|DROP|ALTER|PRAGMA|BEGIN|COMMIT|ROLLBACK|WITH)\b", sql_body, re.IGNORECASE))
 
 
+_SHELL_TRUE_RE = re.compile(r"""\bshell\s*[:=]\s*[Tt]rue\b""")
 _SHELL_INTERP_EXEC_RE = re.compile(
     r"""(?:^|[/\\'"\s])(?:sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|powershell|pwsh|python3?|perl|ruby|node)['"]?\s*,[^)\]]*['"](?:-[a-z]*[ce][a-z]*|/c)['"]""",
     re.IGNORECASE,
 )
+
+
+def has_shell_exec_risk(code_line: str) -> bool:
+    """Return True if a call line enables shell=True or invokes an interpreter with -c/-e//c."""
+    return bool(code_line and (_SHELL_TRUE_RE.search(code_line) or _SHELL_INTERP_EXEC_RE.search(code_line)))
 
 
 def match_safe_flag(code_line: str, safe_flags: list[str], *, allow_nofollow: bool = True) -> str:
@@ -836,7 +861,7 @@ def match_safe_flag(code_line: str, safe_flags: list[str], *, allow_nofollow: bo
         return ""
     for flag in safe_flags:
         if flag == "shell=False":
-            if re.search(r"""\bshell\s*=\s*True\b""", code_line) or _SHELL_INTERP_EXEC_RE.search(code_line):
+            if has_shell_exec_risk(code_line):
                 continue
             if re.search(r"""\bshell\s*=\s*False\b|\(\s*\[['"][^'"]+['"][^\]]*\]\s*\)""", code_line):
                 return flag
@@ -847,10 +872,6 @@ def match_safe_flag(code_line: str, safe_flags: list[str], *, allow_nofollow: bo
     return ""
 
 
-def _has_inline_safe_flag(code_line: str, safe_flags: list[str]) -> str:
-    return match_safe_flag(code_line, safe_flags, allow_nofollow=True)
-
-
 def _classify_sink_stmt(
     stmt: Any,
     code_line: str,
@@ -858,7 +879,7 @@ def _classify_sink_stmt(
     lang: str = "python",
     has_db_context: bool = False,
     sink_tables: tuple[Any, ...] | None = None,
-) -> tuple[str, str] | None:
+) -> tuple[str, str, dict[str, list[str]]] | None:
     tables = sink_tables if sink_tables is not None else _load_sink_tables()
     call_map, obj_full_map, obj_method_map, rule_meta = tables[0], tables[1], tables[2], tables[3]
     lang_key = lang.lower()
@@ -919,7 +940,7 @@ def _classify_sink_stmt(
             rf"\b{re.escape(label.rsplit('.', 1)[-1])}\(\s*['\"][^'\"]*['\"]\s*\)", code_line
         ):
             return None
-        return vtype, label
+        return vtype, label, meta
     if op in ("assign_stmt", "return_stmt") and code_line and has_db_context:
         if _SQL_FRAGMENT_RE.search(code_line) and _DYN_STR_RE.search(code_line):
             stripped = code_line.lstrip()
@@ -928,7 +949,7 @@ def _classify_sink_stmt(
                 and not _LOG_LINE_RE.search(code_line)
                 and not _NON_SQL_LINE_RE.search(code_line)
             ):
-                return "sql_injection", "dynamic_sql_fragment"
+                return "sql_injection", "dynamic_sql_fragment", {}
     return None
 
 
@@ -951,20 +972,6 @@ def extract_unguarded_sinks(
     callee_guard_cache: dict[int, bool] = {}
     unit_db: dict[str, bool] = {}
 
-    def _get_line(fp: str, ln: int | None) -> str:
-        if not fp or ln is None or ln < 1:
-            return ""
-        if fp not in line_cache:
-            try:
-                with open(fp, "r", encoding="utf-8", errors="replace") as fh:
-                    txt = fh.read()
-                line_cache[fp] = txt.splitlines()
-                unit_db[fp] = bool(_DB_CONTEXT_RE.search(txt))
-            except OSError:
-                line_cache[fp], unit_db[fp] = [], False
-        arr = line_cache[fp]
-        return arr[ln - 1].strip() if ln <= len(arr) else ""
-
     for unit_id in loader.get_all_unit_ids():
         fp = resolve_file_path(loader, unit_id)
         if not fp or not matches_target_file(fp, targets_norm, root_dir):
@@ -972,7 +979,7 @@ def extract_unguarded_sinks(
         rel = rel_path(fp, root_dir)
         lang = _unit_lang(loader, unit_id, fp)
         mids = list(loader_get(loader, "convert_unit_id_to_method_ids", unit_id, default=()))
-        has_db_ctx = unit_has_db_context(loader, unit_id, fp, unit_db)
+        has_db_ctx = unit_has_db_context(loader, unit_id, fp, unit_db, line_cache=line_cache)
         for mid in mids:
             mname = str(loader_get(loader, "convert_method_id_to_method_name", int(mid), default=""))
             if mname.startswith("%"):
@@ -983,13 +990,13 @@ def extract_unguarded_sinks(
                 if stmt is None:
                     continue
                 ln = safe_line(stmt)
-                code = _get_line(fp, ln)
+                code = cached_source_line(fp, ln, line_cache)
                 classified = _classify_sink_stmt(
                     stmt, code, lang=lang, has_db_context=has_db_ctx, sink_tables=sink_tables
                 )
                 if classified is None:
                     continue
-                vtype, label = classified
+                vtype, label, meta = classified
                 pos = (rel, ln, label)
                 if pos in seen_pos:
                     continue
@@ -1006,9 +1013,7 @@ def extract_unguarded_sinks(
                     ),
                     root_dir,
                 )
-                rule_meta_map = sink_tables[3]
-                meta = rule_meta_map.get((lang.lower(), label)) or rule_meta_map.get((lang.lower(), f"%anyname.{label.rsplit('.', 1)[-1]}")) or {}
-                inline_flag = _has_inline_safe_flag(code, meta.get("safe_flags") or [])
+                inline_flag = match_safe_flag(code, meta.get("safe_flags") or [], allow_nofollow=True)
                 if inline_flag:
                     guards_out.append({
                         "file": rel,

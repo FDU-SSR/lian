@@ -155,89 +155,61 @@ def _as_int(value: Any, name: str) -> int:
 def _dispatch_query(ws: Workspace, service: QueryService, what: str, params: dict[str, Any]) -> dict[str, Any]:
     kind = str(what).replace("_", "-")
     command = f"query {kind}"
+
+    def _with_meta(result: dict[str, Any]) -> dict[str, Any]:
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+
     if kind == "methods":
-        result = service.list_methods(params.get("file", ""), params.get("name_contains", ""),
-                                      _as_int(params.get("offset", 0), "offset"),
-                                      _as_int(params.get("limit", 100), "limit"))
-        meta = service.active_run()
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), **result})
+        return _with_meta(service.list_methods(params.get("file", ""), params.get("name_contains", ""),
+                                               _as_int(params.get("offset", 0), "offset"),
+                                               _as_int(params.get("limit", 100), "limit")))
     if kind == "find-method":
-        result = service.find_method(str(_require(params, "name")))
-        meta = service.active_run()
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), **result})
+        return _with_meta(service.find_method(str(_require(params, "name"))))
     if kind == "method-source":
-        result = service.get_method_source(str(_require(params, "function")), params.get("file", ""))
-        meta = service.active_run()
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), **result})
+        return _with_meta(service.get_method_source(str(_require(params, "function")), params.get("file", "")))
     if kind == "callers":
-        result = service.find_callers(str(_require(params, "method_name")))
-        meta = service.active_run()
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), **result})
+        return _with_meta(service.find_callers(str(_require(params, "method_name"))))
     if kind == "callees":
-        result = service.find_callees(str(_require(params, "method_name")), params.get("file", ""))
-        meta = service.active_run()
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), **result})
+        return _with_meta(service.find_callees(str(_require(params, "method_name")), params.get("file", "")))
     if kind == "call-path":
-        result = service.call_path(str(_require(params, "from_function")),
-                                   str(_require(params, "to_function")),
-                                   params.get("from_file", ""), params.get("to_file", ""))
-        meta = service.active_run()
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), **result})
+        return _with_meta(service.call_path(str(_require(params, "from_function")),
+                                            str(_require(params, "to_function")),
+                                            params.get("from_file", ""), params.get("to_file", "")))
     if kind == "trace-value":
-        result = service.trace_value(
+        return _cli.envelope(command, service.trace_value(
             str(_require(params, "path")), str(_require(params, "source_file")),
             _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")),
             str(_require(params, "use_file")), _as_int(_require(params, "use_line"), "use_line"),
-            str(_require(params, "use_symbol")), language=params.get("language"))
-        return _cli.envelope(command, result)
+            str(_require(params, "use_symbol")), language=params.get("language")))
     if kind == "flows-from":
-        result = service.flows_from(
+        return _cli.envelope(command, service.flows_from(
             str(_require(params, "path")), str(_require(params, "source_file")),
             _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")),
-            language=params.get("language"))
-        return _cli.envelope(command, result)
+            language=params.get("language")))
     if kind == "flows-to":
-        result = service.flows_to(
+        return _cli.envelope(command, service.flows_to(
             str(_require(params, "path")), str(_require(params, "use_file")),
             _as_int(_require(params, "use_line"), "use_line"), str(_require(params, "use_symbol")),
-            language=params.get("language"))
-        return _cli.envelope(command, result)
+            language=params.get("language")))
     if kind == "taint-flows":
-        result = service.list_taint_flows(params.get("file", ""))
-        meta = service.active_run()
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), **result})
+        return _with_meta(service.list_taint_flows(params.get("file", "")))
     if kind == "sibling-parity":
-        result = service.sibling_parity(
+        return _with_meta(service.sibling_parity(
             params.get("target_files"),
             min_siblings=_as_int(params.get("min_siblings", 2), "min_siblings"),
-        )
-        meta = service.active_run()
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), **result})
+        ))
     if kind == "reach-boundary":
-        result = service.reach_boundary(str(_require(params, "symbol")), params.get("file", ""))
-        meta = service.active_run()
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), **result})
+        return _with_meta(service.reach_boundary(str(_require(params, "symbol")), params.get("file", "")))
     if kind == "security-slice":
-        result = service.security_slice(
+        return _with_meta(service.security_slice(
             params.get("target_files"),
             max_call_chains=_as_int(params.get("max_call_chains", 30), "max_call_chains"),
             max_taint_flows=_as_int(params.get("max_taint_flows", 100), "max_taint_flows"),
             max_sibling_diffs=_as_int(params.get("max_sibling_diffs", 40), "max_sibling_diffs"),
-        )
-        meta = service.active_run()
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), **result})
+        ))
     if kind == "annotate":
-        meta = service.active_run()
         annotate_kind = params.get("kind", "flows")
         if annotate_kind == "flows":
             text = service.annotate_flows(_as_int(params.get("flow", 0), "flow"), params.get("file", ""),
@@ -250,9 +222,7 @@ def _dispatch_query(ws: Workspace, service: QueryService, what: str, params: dic
             text = service.annotate_all(params.get("file", ""))
         else:
             raise LianError(f"unknown annotate kind: {annotate_kind}", code=EXIT_USAGE)
-        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                       "language": meta.get("language"), "kind": annotate_kind,
-                                       "text": text})
+        return _with_meta({"kind": annotate_kind, "text": text})
     raise LianError(f"unknown query command: {kind}", code=EXIT_USAGE)
 
 

@@ -256,7 +256,7 @@ class MetadataStore:
     def __del__(self):
         try:
             self.close()
-        except Exception:
+        except (sqlite3.Error, AttributeError, TypeError):
             pass
 
     def close(self):
@@ -273,7 +273,7 @@ class MetadataStore:
             for conn in conns:
                 try:
                     conn.close()
-                except Exception:
+                except sqlite3.Error:
                     pass
 
     def exists(self) -> bool:

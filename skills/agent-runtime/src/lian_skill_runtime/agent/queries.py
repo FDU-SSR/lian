@@ -475,6 +475,105 @@ class QueryService:
             )
         return {"total": len(diffs), "diffs": diffs}
 
+    def _gir_reverse_callers(
+        self,
+        loader,
+        root: str,
+        target_name: str,
+        target_cls: str,
+        cand_set: set[int],
+        sh_by_uid: dict[int, list],
+        cls_of_mid: dict[int, str],
+        attrs_by_mid: dict[int, list[str]],
+        *,
+        limit: int = 8,
+    ) -> list[dict]:
+        """2-hop GIR reverse-caller fallback when P3 call paths do not reach target."""
+        from lian.config.constants import LIAN_SYMBOL_KIND
+        from lian.taint.guard_analysis import loader_get, rel_path
+
+        rev_edges: dict[str, list[tuple[int, int, str, str]]] = {}
+        for _uid, sh in sh_by_uid.items():
+            for r in sh:
+                if getattr(r, "scope_kind", None) != LIAN_SYMBOL_KIND.METHOD_KIND:
+                    continue
+                cmid = int(r.stmt_id)
+                sids = list(loader_get(loader, "convert_method_id_to_stmt_ids", cmid, default=()))
+                var_types: dict[str, str] = {}
+                for sid in sids:
+                    st = loader.get_stmt_gir(int(sid))
+                    if st is None:
+                        continue
+                    sop = str(getattr(st, "operation", "") or "")
+                    if sop in ("new_object", "new_instance"):
+                        tgt = str(getattr(st, "target", "") or "").strip()
+                        dt = str(getattr(st, "data_type", "") or "").strip()
+                        if tgt and dt:
+                            var_types[tgt] = dt.rsplit(".", 1)[-1]
+                    elif sop == "call_stmt":
+                        tgt = str(getattr(st, "target", "") or "").strip()
+                        cname_new = str(getattr(st, "name", "") or "").strip().rsplit(".", 1)[-1]
+                        if tgt and cname_new and cname_new[:1].isupper():
+                            var_types[tgt] = cname_new
+                    elif sop == "assign_stmt":
+                        tgt = str(getattr(st, "target", "") or "").strip()
+                        src = str(getattr(st, "operand", "") or "").strip()
+                        if tgt and src in var_types:
+                            var_types[tgt] = var_types[src]
+                for sid in sids:
+                    st = loader.get_stmt_gir(int(sid))
+                    if st is None:
+                        continue
+                    sop = str(getattr(st, "operation", "") or "")
+                    if sop in ("call_stmt", "object_call_stmt"):
+                        cname = str(getattr(st, "name", "") or "").rsplit(".", 1)[-1]
+                        if cname:
+                            recv = str(getattr(st, "receiver", "") or "").strip()
+                            recv_type = var_types.get(recv, "") if recv else ""
+                            rev_edges.setdefault(cname, []).append((cmid, int(sid), recv, recv_type))
+        out: list[dict] = []
+        frontier = [(target_name, target_cls, [])]
+        seen_ep: set[int] = set()
+        seen_names: set[tuple[str, str]] = {(target_cls, target_name)}
+        for _hop in range(2):
+            next_frontier: list[tuple[str, str, list[dict]]] = []
+            for cur_callee, cur_cls, trail in frontier:
+                for cmid, csid, recv, recv_type in rev_edges.get(cur_callee, ()):
+                    if cmid in cand_set or cmid in seen_ep:
+                        continue
+                    if cur_cls:
+                        if recv in ("self", "cls", "this", "%this") and cls_of_mid.get(cmid, "") != cur_cls:
+                            continue
+                        if recv_type and recv_type != cur_cls:
+                            continue
+                    seen_ep.add(cmid)
+                    ep_info = self.method_info(loader, cmid)
+                    ep_cls = cls_of_mid.get(cmid, "")
+                    step = {
+                        "caller": ep_info["name"],
+                        "callee": cur_callee,
+                        "file": rel_path(ep_info["file"], root),
+                        "line": self.call_line(loader, csid)[1],
+                    }
+                    chain = [step, *trail]
+                    out.append({
+                        "name": ep_info["name"],
+                        "file": rel_path(ep_info["file"], root),
+                        "line": ep_info["line"],
+                        "decorators": attrs_by_mid.get(cmid, []),
+                        "call_chain": chain,
+                    })
+                    if len(out) >= limit:
+                        return out
+                    name_key = (ep_cls, ep_info["name"])
+                    if name_key not in seen_names:
+                        seen_names.add(name_key)
+                        next_frontier.append((ep_info["name"], ep_cls, chain))
+            if not next_frontier:
+                break
+            frontier = next_frontier
+        return out
+
     def reach_boundary(self, symbol: str, file: str = "") -> dict:
         """One-shot boundary summary for a function/method: signature, entrypoints, sinks, and guards."""
         from lian.config.constants import LIAN_SYMBOL_KIND
@@ -607,89 +706,10 @@ class QueryService:
                     "call_chain": chain,
                 })
             if not reachable_eps:
-                # GIR reverse-caller fallback (up to 2 hops) when P3 call_paths has no route to target
-                rev_edges: dict[str, list[tuple[int, int, str, str]]] = {}
-                target_cls = cls_of_mid.get(primary_id, "")
-                for uid, sh in sh_by_uid.items():
-                    for r in sh:
-                        if getattr(r, "scope_kind", None) != LIAN_SYMBOL_KIND.METHOD_KIND:
-                            continue
-                        cmid = int(r.stmt_id)
-                        sids = list(loader_get(loader, "convert_method_id_to_stmt_ids", cmid, default=()))
-                        var_types: dict[str, str] = {}
-                        for sid in sids:
-                            st = loader.get_stmt_gir(int(sid))
-                            if st is None:
-                                continue
-                            sop = str(getattr(st, "operation", "") or "")
-                            if sop in ("new_object", "new_instance"):
-                                tgt = str(getattr(st, "target", "") or "").strip()
-                                dt = str(getattr(st, "data_type", "") or "").strip()
-                                if tgt and dt:
-                                    var_types[tgt] = dt.rsplit(".", 1)[-1]
-                            elif sop == "call_stmt":
-                                tgt = str(getattr(st, "target", "") or "").strip()
-                                cname_new = str(getattr(st, "name", "") or "").strip().rsplit(".", 1)[-1]
-                                if tgt and cname_new and cname_new[:1].isupper():
-                                    var_types[tgt] = cname_new
-                            elif sop == "assign_stmt":
-                                tgt = str(getattr(st, "target", "") or "").strip()
-                                src = str(getattr(st, "operand", "") or "").strip()
-                                if tgt and src in var_types:
-                                    var_types[tgt] = var_types[src]
-                        for sid in sids:
-                            st = loader.get_stmt_gir(int(sid))
-                            if st is None:
-                                continue
-                            sop = str(getattr(st, "operation", "") or "")
-                            if sop in ("call_stmt", "object_call_stmt"):
-                                cname = str(getattr(st, "name", "") or "").rsplit(".", 1)[-1]
-                                if cname:
-                                    recv = str(getattr(st, "receiver", "") or "").strip()
-                                    recv_type = var_types.get(recv, "") if recv else ""
-                                    rev_edges.setdefault(cname, []).append((cmid, int(sid), recv, recv_type))
-                frontier = [(target_name, target_cls, [])]
-                seen_ep: set[int] = set()
-                seen_names: set[tuple[str, str]] = {(target_cls, target_name)}
-                for _hop in range(2):
-                    next_frontier: list[tuple[str, str, list[dict]]] = []
-                    for cur_callee, cur_cls, trail in frontier:
-                        for cmid, csid, recv, recv_type in rev_edges.get(cur_callee, ()):
-                            if cmid in cand_set or cmid in seen_ep:
-                                continue
-                            if cur_cls:
-                                if recv in ("self", "cls", "this", "%this") and cls_of_mid.get(cmid, "") != cur_cls:
-                                    continue
-                                if recv_type and recv_type != cur_cls:
-                                    continue
-                            seen_ep.add(cmid)
-                            ep_info = self.method_info(loader, cmid)
-                            ep_cls = cls_of_mid.get(cmid, "")
-                            step = {
-                                "caller": ep_info["name"],
-                                "callee": cur_callee,
-                                "file": rel_path(ep_info["file"], root),
-                                "line": self.call_line(loader, csid)[1],
-                            }
-                            chain = [step, *trail]
-                            reachable_eps.append({
-                                "name": ep_info["name"],
-                                "file": rel_path(ep_info["file"], root),
-                                "line": ep_info["line"],
-                                "decorators": attrs_by_mid.get(cmid, []),
-                                "call_chain": chain,
-                            })
-                            if len(reachable_eps) >= 8:
-                                break
-                            name_key = (ep_cls, ep_info["name"])
-                            if name_key not in seen_names:
-                                seen_names.add(name_key)
-                                next_frontier.append((ep_info["name"], ep_cls, chain))
-                        if len(reachable_eps) >= 8:
-                            break
-                    if len(reachable_eps) >= 8 or not next_frontier:
-                        break
-                    frontier = next_frontier
+                reachable_eps = self._gir_reverse_callers(
+                    loader, root, target_name, cls_of_mid.get(primary_id, ""),
+                    cand_set, sh_by_uid, cls_of_mid, attrs_by_mid,
+                )
             if not reachable_eps:
                 raw_callers = sorted(loader_get(loader, "get_callers", target_name, phase="p3", match_by="name", default=()))
                 for cname in raw_callers[:8]:

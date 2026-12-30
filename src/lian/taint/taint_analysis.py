@@ -12,8 +12,13 @@ from lian.util.readable_gir import get_gir_str
 from lian.taint.rule_manager import RuleManager, Rule
 from lian.taint.guard_analysis import (
     _AMBIGUOUS_SQL_METHODS,
+    cached_source_line,
+    has_shell_exec_risk,
     is_ambiguous_sql_sink_valid,
+    loader_get,
     match_safe_flag,
+    resolve_file_path,
+    safe_line,
     unit_has_db_context,
 )
 from lian.core.sfg_dumper import SFGDumper
@@ -80,21 +85,12 @@ class PathFinder:
         resolved_call_stmt_ids = getattr(self.ta, "_cached_resolved_call_stmt_ids", None)
         if resolved_call_stmt_ids is None:
             resolved_call_stmt_ids = set()
-            loader = getattr(self.ta, "loader", None)
-            get_paths = getattr(loader, "get_call_paths_p3", None)
-            if callable(get_paths):
-                try:
-                    for path in (get_paths() or ()):
-                        for cs in path:
-                            sid = getattr(cs, "call_stmt_id", None)
-                            if sid is not None:
-                                resolved_call_stmt_ids.add(int(sid))
-                except Exception:
-                    pass
-            try:
-                self.ta._cached_resolved_call_stmt_ids = resolved_call_stmt_ids
-            except Exception:
-                pass
+            for path in loader_get(getattr(self.ta, "loader", None), "get_call_paths_p3", default=()):
+                for cs in path:
+                    sid = getattr(cs, "call_stmt_id", None)
+                    if sid is not None:
+                        resolved_call_stmt_ids.add(int(sid))
+            self.ta._cached_resolved_call_stmt_ids = resolved_call_stmt_ids
         if sfg is not None:
             def_sid_sets = {}
             for _u, v, d in sfg.edges(data="weight"):
@@ -470,10 +466,7 @@ class PathFinder:
             in_worklist.discard(u)
             self._processed_nodes.add(u)
             # 给每个“实际处理过”的节点打标（用于导出 SFG 时染色）
-            try:
-                self.taint_manager.mark_processed_node(u)
-            except Exception:
-                pass
+            self.taint_manager.mark_processed_node(u)
             u_tag = self._get_node_tag(u)
 
             if u_tag == 0:
@@ -695,22 +688,7 @@ class TaintRuleApplier:
         if not unit_path:
             return ""
         stmt = self.loader.get_stmt_gir(stmt_id)
-        row = getattr(stmt, "start_row", None) if stmt is not None else None
-        if row is None or not isinstance(row, (int, float)) or not math.isfinite(row) or row < 0:
-            return ""
-        lines = self._src_lines_cache.get(unit_path)
-        if lines is None:
-            try:
-                if os.path.isfile(unit_path):
-                    with open(unit_path, "r", encoding="utf-8", errors="replace") as fh:
-                        lines = fh.read().splitlines()
-                else:
-                    lines = []
-            except OSError:
-                lines = []
-            self._src_lines_cache[unit_path] = lines
-        target_ln = int(row) + 1
-        return lines[target_ln - 1].strip() if 1 <= target_ln <= len(lines) else ""
+        return cached_source_line(unit_path, safe_line(stmt), self._src_lines_cache)
 
     @staticmethod
     def _parse_arg_pos(norm_target):
@@ -750,10 +728,6 @@ class TaintRuleApplier:
         if not arg_text:
             return True
         txt = arg_text.strip()
-        # Reject template strings / interpolation / concatenation / formatting
-        if any(tok in txt for tok in ("${", "f\"", "f'", ".format(", ".Format", "Sprintf", "Concat", " + ", "+=", "%s", "%(", "%v")):
-            if re.search(r"""['"][^'"]*%[sv][^'"]*['"]\s*%""", txt) or ("f\"" in txt) or ("f'" in txt) or ("${" in txt) or (".format(" in txt) or ("Sprintf" in txt) or (" + " in txt):
-                return True
         # Plain single- or double-quoted or backtick literal without inner quotes, concat, or interpolation
         if len(txt) >= 2 and txt[0] in ("'", '"', "`") and txt[-1] == txt[0]:
             inner = txt[1:-1]
@@ -897,7 +871,7 @@ class TaintRuleApplier:
             if getattr(rule, "vuln_type", "") == "command_injection":
                 line = self._get_source_line(node.def_stmt_id)
                 if line and (
-                    re.search(r"""\bshell\s*[:=]\s*[Tt]rue\b""", line)
+                    has_shell_exec_risk(line)
                     or re.search(
                         r"""['"](?:(?:/[^\s'"]*/)?(?:sh|bash|dash|zsh|ksh|python3?|perl|ruby|node)|cmd(?:\.exe)?|powershell|pwsh)['"]""",
                         line,
@@ -1640,34 +1614,19 @@ class TaintAnalysis:
         if default_val in ("true", "false"):
             return False
         # Guard against missing GIR data_type on Python annotated/defaulted boolean/numeric flags.
-        try:
-            uid = self.loader.convert_stmt_id_to_unit_id(node.def_stmt_id)
-            mod = self.loader.convert_module_id_to_module_info(uid)
-            src_path = getattr(mod, "original_path", "") or getattr(mod, "unit_path", "")
-            row = getattr(stmt, "start_row", None)
-            if src_path and row is not None:
-                line_cache = getattr(self, "_src_lines_cache", None)
-                if line_cache is None:
-                    line_cache = {}
-                    self._src_lines_cache = line_cache
-                lines = line_cache.get(src_path)
-                if lines is None:
-                    if os.path.isfile(src_path):
-                        with open(src_path, "r", encoding="utf-8", errors="replace") as fh:
-                            lines = fh.read().splitlines()
-                    else:
-                        lines = []
-                    line_cache[src_path] = lines
-                target_ln = int(row) + 1
-                if 1 <= target_ln <= len(lines):
-                    stripped = lines[target_ln - 1].strip()
-                    if re.search(
-                        rf"(?<![\w]){re.escape(pname)}\s*(?::\s*(?:bool|int|float)\b|=\s*(?:True|False)\b)",
-                        stripped,
-                    ):
-                        return False
-        except (OSError, ValueError, TypeError):
-            pass
+        uid = self.loader.convert_stmt_id_to_unit_id(node.def_stmt_id)
+        src_path = resolve_file_path(self.loader, uid)
+        if src_path:
+            line_cache = getattr(self, "_src_lines_cache", None)
+            if line_cache is None:
+                line_cache = {}
+                self._src_lines_cache = line_cache
+            stripped = cached_source_line(src_path, safe_line(stmt), line_cache)
+            if stripped and re.search(
+                rf"(?<![\w]){re.escape(pname)}\s*(?::\s*(?:bool|int|float)\b|=\s*(?:True|False)\b)",
+                stripped,
+            ):
+                return False
         return True
 
     def find_sources(self):
@@ -1857,12 +1816,11 @@ class TaintAnalysis:
         尝试将 SFGNode 映射到其所属 method_id。
         优先使用 node.def_stmt_id -> method_id；无法映射时返回 -1。
         """
-        try:
-            if getattr(node, "def_stmt_id", -1) is None or node.def_stmt_id < 0:
-                return -1
-            return self.loader.convert_stmt_id_to_method_id(node.def_stmt_id)
-        except Exception:
+        sid = getattr(node, "def_stmt_id", -1)
+        if sid is None or sid < 0:
             return -1
+        res = self.loader.convert_stmt_id_to_method_id(sid)
+        return -1 if res is None else res
 
     def split_sfg_by_method(self, graph):
         """
@@ -2028,12 +1986,8 @@ class TaintAnalysis:
                 "data_flow": path_parent_sink_file_node_list,
                 "vuln_type": each_flow.vuln_type,
             }
-            try:
-                from lian.taint.guard_analysis import enrich_flow_with_guards
-                item = enrich_flow_with_guards(self.loader, item)
-            except Exception:
-                item["guards_on_path"] = []
-                item["unguarded"] = True
+            from lian.taint.guard_analysis import enrich_flow_with_guards
+            item = enrich_flow_with_guards(self.loader, item)
             flow_json.append(item)
             summary_entries.append((item, source_method_name))
 

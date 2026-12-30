@@ -621,12 +621,12 @@ class TestEntryPointsAndPreparation(unittest.TestCase):
             self.assertTrue(out[4][2], "expected cross_file_calls via self.runner after parallel P3")
 
     def test_is_test_basename_excludes_test_and_tests_variants(self):
-        from lian.preparation import _is_test_basename
+        from lian.taint.guard_analysis import is_test_basename
 
         for name in ("test.py", "tests.py", "conftest.py", "test_app.py", "app_test.py", "app_tests.py"):
-            self.assertTrue(_is_test_basename(name), name)
+            self.assertTrue(is_test_basename(name), name)
         for name in ("app.py", "testing_utils.py", "attest.py"):
-            self.assertFalse(_is_test_basename(name), name)
+            self.assertFalse(is_test_basename(name), name)
 
     def test_explicit_entry_methods_includes_nested_closures(self):
         from lian_skill_runtime import api as lian_api

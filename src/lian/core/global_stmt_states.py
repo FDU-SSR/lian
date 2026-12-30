@@ -112,10 +112,7 @@ class GlobalStmtStates(StmtStates):
                             safe = False
                             break
             if safe:
-                try:
-                    callees = get_callees(callee_id)
-                except Exception:
-                    callees = None
+                callees = get_callees(callee_id)
                 if callees is None:
                     safe = False
                 elif callees:

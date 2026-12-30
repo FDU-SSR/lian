@@ -149,8 +149,7 @@ def _extract_persistence_security_parity(
                 elif short in _PERSIST_HARDEN_CALLS:
                     harden_calls.add(short)
         if create_calls or harden_calls:
-            dpath = os.path.dirname(fp.replace("\\", "/"))
-            unit_info.append((fp, rel_path(fp, root_dir), dpath, repo_parent_dir(dpath, root_dir), create_calls, harden_calls))
+            unit_info.append((fp, rel_path(fp, root_dir), dpath, pdir, create_calls, harden_calls))
 
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()

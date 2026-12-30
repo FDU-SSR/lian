@@ -7,6 +7,7 @@ from typing import Any
 
 from lian.config.constants import LIAN_SYMBOL_KIND
 from lian.taint.guard_analysis import (
+    cached_source_line,
     enrich_flow_with_guards,
     extract_unguarded_sinks,
     format_guards_rel,
@@ -79,18 +80,6 @@ def extract_recursion_cycles(
     classes_defining_name: dict[str, set[int | None]] = {}
     line_cache: dict[str, list[str]] = {}
 
-    def _get_line(fp: str, ln: int | None) -> str:
-        if not fp or ln is None or ln < 1:
-            return ""
-        if fp not in line_cache:
-            try:
-                with open(fp, "r", encoding="utf-8", errors="replace") as fh:
-                    line_cache[fp] = fh.read().splitlines()
-            except OSError:
-                line_cache[fp] = []
-        arr = line_cache[fp]
-        return arr[ln - 1].strip() if ln <= len(arr) else ""
-
     for uid in loader.get_all_unit_ids():
         fp = resolve_file_path(loader, uid)
         sh = loader_get(loader, "get_unit_scope_hierarchy", uid, default=())
@@ -115,7 +104,7 @@ def extract_recursion_cycles(
             if u not in meta or v not in meta:
                 continue
             c_stmt = loader.get_stmt_gir(int(getattr(cs, "call_stmt_id", -1)))
-            if c_stmt is not None and re.search(r"\bsuper\s*\(", _get_line(meta[u][1], safe_line(c_stmt))):
+            if c_stmt is not None and re.search(r"\bsuper\s*\(", cached_source_line(meta[u][1], safe_line(c_stmt), line_cache)):
                 continue
             adj.setdefault(u, set()).add(v)
 
@@ -148,7 +137,7 @@ def extract_recursion_cycles(
             short = str(getattr(stmt, "name", "") or "").strip().rsplit(".", 1)[-1]
             if not short or short in _NON_RECURSIVE_METHOD_NAMES or (short.startswith("__") and short.endswith("__")):
                 continue
-            code = _get_line(fp, safe_line(stmt))
+            code = cached_source_line(fp, safe_line(stmt), line_cache)
             if code and re.search(r"\bsuper\s*\(", code):
                 continue
             op = str(getattr(stmt, "operation", "") or "")
@@ -185,7 +174,7 @@ def extract_recursion_cycles(
         mname, fp, ln, _uid = meta[nodes[0]]
         cycles.append({
             "file": rel_path(fp, root_dir), "method": mname, "line": ln, "kind": kind,
-            "cycle": [meta[n][0] for n in nodes] + [mname], "code": _get_line(fp, ln),
+            "cycle": [meta[n][0] for n in nodes] + [mname], "code": cached_source_line(fp, ln, line_cache),
         })
 
     for mid in sorted(target_mids):

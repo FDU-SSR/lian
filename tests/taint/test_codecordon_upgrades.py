@@ -428,10 +428,10 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
     def test_round2_p0_guard_sql_shell_parity_recursion_and_options(self):
         from lian.taint.guard_analysis import (
             _guard_applies_to_vuln,
-            _has_inline_safe_flag,
             _is_const_sql_call,
             _is_guard_call_stmt,
             extract_cfg_guards_for_stmt,
+            match_safe_flag,
         )
         from lian.taint.taint_analysis import TaintRuleApplier
         from lian_skill_runtime.agent.workspace import normalize_options
@@ -477,10 +477,10 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
         self.assertTrue(_is_const_sql_call('cursor.execute("SELECT * FROM users WHERE id = ?", (uid,))'))
 
         # 4. Multiline shell=True & interpreter -c/-e must NOT pass shell=False shortcut
-        self.assertEqual(_has_inline_safe_flag('subprocess.run(["ls", user],', ["shell=False"]), "")
-        self.assertEqual(_has_inline_safe_flag('subprocess.run(["python3", "-c", user], shell=False)', ["shell=False"]), "")
-        self.assertEqual(_has_inline_safe_flag('subprocess.run(["sh", "-ec", user], shell=False)', ["shell=False"]), "")
-        self.assertEqual(_has_inline_safe_flag('subprocess.run(["ls", user], shell=False)', ["shell=False"]), "shell=False")
+        self.assertEqual(match_safe_flag('subprocess.run(["ls", user],', ["shell=False"]), "")
+        self.assertEqual(match_safe_flag('subprocess.run(["python3", "-c", user], shell=False)', ["shell=False"]), "")
+        self.assertEqual(match_safe_flag('subprocess.run(["sh", "-ec", user], shell=False)', ["shell=False"]), "")
+        self.assertEqual(match_safe_flag('subprocess.run(["ls", user], shell=False)', ["shell=False"]), "shell=False")
 
         # 5. Sibling parity matches Flask/FastAPI parameterized route decorator (`app.route:methods=...`)
         res_route = self._run_slice(
@@ -537,7 +537,7 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
     def test_round3_nomock_delegate_recursion_write_session_execute_and_decorators(self):
         import threading
         import sqlite3
-        from lian.taint.guard_analysis import _is_const_sql_call, _has_inline_safe_flag, _split_method_attrs
+        from lian.taint.guard_analysis import _is_const_sql_call, match_safe_flag, _split_method_attrs
         from lian.util.loader.metadata_store import MetadataStore
         from lian.basics.entry_points import EntryPointGenerator
         from lian_skill_runtime import api as lian_api
@@ -574,7 +574,7 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
 
         # 3. `SELECT ... WHERE x = '%s' % user` and `python3 -I -c` must NOT be suppressed
         self.assertFalse(_is_const_sql_call("""cursor.execute("SELECT * FROM t WHERE x = '%s'" % user)"""))
-        self.assertEqual(_has_inline_safe_flag('subprocess.run(["python3", "-I", "-c", user], shell=False)', ["shell=False"]), "")
+        self.assertEqual(match_safe_flag('subprocess.run(["python3", "-I", "-c", user], shell=False)', ["shell=False"]), "")
 
         # 4. Non-DB `.execute(user)` in a non-DB module must NOT produce sql_injection taint flow
         res_nondb = self._run_slice(
