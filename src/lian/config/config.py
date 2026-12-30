@@ -28,6 +28,8 @@ MAX_TOTAL_CONTEXT                                           = 12000
 
 # 单入口分析墙钟超时上限（秒），<= 0 关闭
 MAX_ENTRY_SECONDS                                            = 300
+# 全局 Phase III 分析墙钟超时上限（秒），<= 0 关闭
+MAX_GLOBAL_ANALYSIS_SECONDS                                  = 0
 
 FIRST_ROUND                                                  = 0
 SECOND_ROUND                                                 = 1

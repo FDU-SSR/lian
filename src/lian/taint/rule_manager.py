@@ -51,6 +51,9 @@ class Rule:
     line_num: str = ""
     key: str = ""
     vuln_type: str = ""
+    safe_if_const_args: list = dataclasses.field(default_factory=list)
+    safe_flags: list = dataclasses.field(default_factory=list)
+    exclude_receivers: list = dataclasses.field(default_factory=list)
     # mock_path: str          = ""
     # mock_id: int            = -1
 
@@ -80,6 +83,9 @@ class Rule:
             "line_num": self.line_num,
             "key": self.key,
             "vuln_type": self.vuln_type,
+            "safe_if_const_args": self.safe_if_const_args,
+            "safe_flags": self.safe_flags,
+            "exclude_receivers": self.exclude_receivers,
         }
 
 @dataclasses.dataclass
@@ -143,6 +149,9 @@ class RuleManager:
                         kwargs["key"] = rule.get("key", None)
                     if include_vuln_type:
                         kwargs["vuln_type"] = rule.get("vuln_type", None)
+                        kwargs["safe_if_const_args"] = list(rule.get("safe_if_const_args") or [])
+                        kwargs["safe_flags"] = list(rule.get("safe_flags") or [])
+                        kwargs["exclude_receivers"] = list(rule.get("exclude_receivers") or [])
                     target_list.append(Rule(**kwargs))
 
     _YAML_KEYWORDS = frozenset({"null", "~", "true", "false", "yes", "no", "on", "off"})

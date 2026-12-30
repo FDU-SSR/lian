@@ -98,10 +98,6 @@ def venv_python(venv_dir, key: str | None = None) -> Path:
     return Path(venv_dir) / platform_info(key).get("venv_python", "bin/python")
 
 
-def venv_cli(venv_dir, key: str | None = None) -> Path:
-    return Path(venv_dir) / platform_info(key).get("cli_relative", "bin/lian")
-
-
 def platform_label(key: str | None = None) -> str:
     key = key or platform_key()
     if key == "linux_x86_64":

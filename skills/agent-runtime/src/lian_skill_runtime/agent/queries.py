@@ -6,6 +6,7 @@ import json
 import math
 import os
 import sys
+import threading
 from collections import defaultdict
 from pathlib import Path
 
@@ -13,9 +14,14 @@ from lian_skill_runtime.agent.errors import EXIT_QUERY, EXIT_STATE, LianError
 from lian_skill_runtime.agent.value_trace import flows_from_graphs, flows_to_graphs, trace_graphs
 from lian_skill_runtime.agent.workspace import Workspace, run_key
 
+_QUIET_LOCK = threading.RLock()
 
+
+@contextlib.contextmanager
 def _quiet():
-    return contextlib.redirect_stdout(sys.stderr)
+    with _QUIET_LOCK:
+        with contextlib.redirect_stdout(sys.stderr):
+            yield
 
 
 def to_line(row):
@@ -323,6 +329,19 @@ class QueryService:
             run = self._run
         elif language:
             run = runs.get(run_key(path, language))
+            if run is None:
+                matches = [
+                    (key, r) for key, r in runs.items()
+                    if os.path.abspath(r.get("path", "")) == path and r.get("language") == language
+                ]
+                if matches:
+                    current_key = data.get("current")
+                    matches_dict = dict(matches)
+                    if current_key in matches_dict:
+                        run = matches_dict[current_key]
+                    else:
+                        matches.sort(key=lambda item: item[1].get("finished", ""), reverse=True)
+                        run = matches[0][1]
         else:
             matches = [
                 (key, r) for key, r in runs.items()
@@ -398,8 +417,22 @@ class QueryService:
         with _quiet():
             for n in self.pick_flows(loader, flows, 0, file):
                 flow = flows[n - 1]
+                if "guards_on_path" not in flow:
+                    from lian.taint.guard_analysis import enrich_flow_with_guards
+                    flow = enrich_flow_with_guards(loader, flow)
                 source_file = self.real_path(loader, flow["source_stmt_id"])
                 sink_file = self.real_path(loader, flow["sink_stmt_id"])
+                guards = [
+                    {
+                        "file": self.short(str(g.get("file_path") or "")),
+                        "line": g.get("line"),
+                        "kind": g.get("kind"),
+                        "branch": g.get("branch"),
+                        "is_security_guard": bool(g.get("is_security_guard", False)),
+                        "code": g.get("code") or g.get("condition") or "",
+                    }
+                    for g in (flow.get("guards_on_path") or ())
+                ]
                 result.append({
                     "flow": n,
                     "source": f"{self.short(source_file)}:{flow['source_line']}",
@@ -409,8 +442,257 @@ class QueryService:
                     "vuln_type": flow.get("vuln_type") or "",
                     "steps": [f"{self.short(self.real_path(loader, s['stmt_id']))}:{s['start_line']}"
                               for s in (flow.get("data_flow") or []) if s["stmt_id"] != flow["sink_stmt_id"]],
+                    "guards_on_path": guards,
+                    "unguarded": bool(flow.get("unguarded", not any(g["is_security_guard"] for g in guards))),
                 })
         return {"total_flows": len(flows), "shown": len(result), "folder": self.ws.root, "flows": result}
+
+    def sibling_parity(self, target_files: list[str] | None = None, *, min_siblings: int = 2) -> dict:
+        run = self.active_run()
+        loader = self.loader()
+        raw_root = Path(run.get("path") or self.ws.root).resolve()
+        root = str(raw_root.parent if raw_root.is_file() else raw_root)
+        with _quiet():
+            from lian_skill_runtime.agent.sibling_parity import extract_gir_sibling_parity
+            diffs = extract_gir_sibling_parity(
+                loader,
+                target_files=target_files,
+                root_dir=root,
+                min_siblings=max(1, int(min_siblings)),
+            )
+        return {"total": len(diffs), "diffs": diffs}
+
+    def reach_boundary(self, symbol: str, file: str = "") -> dict:
+        """One-shot boundary summary for a function/method: signature, entrypoints, sinks, and guards."""
+        from lian.config.constants import LIAN_SYMBOL_KIND
+        from lian.taint.guard_analysis import (
+            _split_method_attrs,
+            enrich_flow_with_guards,
+            extract_unguarded_sinks,
+            format_guards_rel,
+            rel_path,
+            resolve_file_path,
+            safe_line,
+        )
+
+        run = self.active_run()
+        loader = self.loader()
+        opts = run.get("options") or {}
+        raw_root = Path(run.get("path") or self.ws.root).resolve()
+        root = str(raw_root.parent if raw_root.is_file() else raw_root)
+        raw_sym = str(symbol or "").strip()
+        parts = [p for p in raw_sym.split(".") if p]
+        sym = parts[-1] if parts else raw_sym
+        cls_hint = parts[-2] if len(parts) >= 2 else ""
+
+        with _quiet():
+            cand_ids = [
+                int(mid) for mid in (loader.convert_method_name_to_method_ids(sym) or ())
+                if self.file_matches(self.method_info(loader, mid)["file"], file)
+            ]
+            # Build quick scope lookup for decorators and class-name fallback
+            sh_by_uid: dict[int, list] = {}
+            cls_of_mid: dict[int, str] = {}
+            attrs_by_mid: dict[int, list[str]] = {}
+            class_methods_by_name: dict[str, list[int]] = {}
+            for uid in loader.get_all_unit_ids():
+                fp = resolve_file_path(loader, uid)
+                if file and not self.file_matches(fp, file):
+                    continue
+                try:
+                    sh = list(loader.get_unit_scope_hierarchy(uid) or ())
+                except Exception:
+                    sh = []
+                sh_by_uid[uid] = sh
+                cls_names = {
+                    int(r.stmt_id): str(getattr(r, "name", "") or "")
+                    for r in sh
+                    if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND
+                }
+                for r in sh:
+                    if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.METHOD_KIND:
+                        mid_i = int(r.stmt_id)
+                        sc_id = int(getattr(r, "scope_id", -1))
+                        cname = cls_names.get(sc_id, "")
+                        if cname:
+                            cls_of_mid[mid_i] = cname
+                            mname = str(getattr(r, "name", "") or "")
+                            if mname and not mname.startswith("%") and not (mname.startswith("__") and mname.endswith("__")):
+                                class_methods_by_name.setdefault(cname, []).append(mid_i)
+                        attrs_by_mid[mid_i] = _split_method_attrs(getattr(r, "attrs", ""))
+
+            if cls_hint and cand_ids:
+                narrowed = [m for m in cand_ids if cls_of_mid.get(m) == cls_hint]
+                if narrowed:
+                    cand_ids = narrowed
+            if not cand_ids and sym in class_methods_by_name:
+                cand_ids = class_methods_by_name[sym][:5]
+            if not cand_ids:
+                return {
+                    "symbol": symbol,
+                    "file": file,
+                    "found": False,
+                    "note": "symbol not found in analyzed scope",
+                }
+
+            primary_id = cand_ids[0]
+            p_info = self.method_info(loader, primary_id)
+            target_rel = rel_path(p_info["file"], root)
+            target_name = str(p_info["name"] or sym)
+            params: list[str] = []
+            try:
+                for sid in (loader.convert_method_id_to_stmt_ids(primary_id) or ()):
+                    st = loader.get_stmt_gir(int(sid))
+                    if st is not None and str(getattr(st, "operation", "") or "") == "parameter_decl":
+                        pn = str(getattr(st, "name", "") or "").strip()
+                        if pn and not pn.startswith("%"):
+                            params.append(pn)
+            except Exception:
+                pass
+            target_summary = {
+                "name": target_name,
+                "class": cls_of_mid.get(primary_id, ""),
+                "file": target_rel,
+                "line": p_info["line"],
+                "decorators": attrs_by_mid.get(primary_id, []),
+                "parameters": params[:16],
+                "signature": code_at(p_info["file"], p_info["line"]) if p_info["line"] else "",
+            }
+
+            # Reachable public entrypoints & shortest call chains from P3 call paths
+            cand_set = set(cand_ids)
+            entry_best: dict[int, list[dict]] = {}
+            try:
+                paths = loader.get_call_paths_p3() or ()
+            except Exception:
+                paths = ()
+            for path in paths:
+                if not path:
+                    continue
+                for idx, cs in enumerate(path):
+                    if int(cs.callee_id) in cand_set:
+                        ep_id = int(path[0].caller_id)
+                        chain_slice = path[:idx + 1]
+                        if ep_id not in entry_best or len(chain_slice) < len(entry_best[ep_id]):
+                            entry_best[ep_id] = [
+                                {
+                                    "caller": str(loader.convert_method_id_to_method_name(int(s.caller_id)) or ""),
+                                    "callee": str(loader.convert_method_id_to_method_name(int(s.callee_id)) or ""),
+                                    "file": rel_path(self.call_line(loader, int(s.call_stmt_id))[0], root),
+                                    "line": self.call_line(loader, int(s.call_stmt_id))[1],
+                                }
+                                for s in chain_slice
+                            ]
+                        break
+            reachable_eps: list[dict] = []
+            for ep_id, chain in sorted(entry_best.items(), key=lambda kv: (len(kv[1]), kv[0]))[:8]:
+                ep_info = self.method_info(loader, ep_id)
+                reachable_eps.append({
+                    "name": ep_info["name"],
+                    "file": rel_path(ep_info["file"], root),
+                    "line": ep_info["line"],
+                    "decorators": attrs_by_mid.get(ep_id, []),
+                    "call_chain": chain,
+                })
+            if not reachable_eps:
+                try:
+                    raw_callers = sorted(loader.get_callers(target_name, phase="p3", match_by="name") or ())
+                except Exception:
+                    raw_callers = []
+                for cname in raw_callers[:8]:
+                    reachable_eps.append({"name": cname, "call_chain": []})
+
+            # Sinks & guards on target file (preferring target method first)
+            all_sinks = extract_unguarded_sinks(
+                loader,
+                target_files=[target_rel] if target_rel else None,
+                root_dir=root,
+                max_sinks=30,
+                default_settings=str(opts.get("default_settings") or ""),
+                additional_settings=str(opts.get("additional_settings") or ""),
+            )
+            method_sinks = [h for h in all_sinks if h.get("method") == target_name]
+            sinks_out = (method_sinks or all_sinks)[:8]
+
+            # Taint flows touching target file
+            flows = self.read_flows(run)
+            flows_out: list[dict] = []
+            for raw_flow in flows:
+                if not isinstance(raw_flow, dict):
+                    continue
+                flow = raw_flow if "guards_on_path" in raw_flow else enrich_flow_with_guards(loader, raw_flow)
+                sfp = self.real_path(loader, flow["source_stmt_id"]) if flow.get("source_stmt_id") else str(flow.get("source_file_path") or "")
+                tfp = self.real_path(loader, flow["sink_stmt_id"]) if flow.get("sink_stmt_id") else str(flow.get("sink_file_path") or "")
+                if target_rel and not (
+                    self.file_matches(sfp, target_rel) or self.file_matches(tfp, target_rel)
+                ):
+                    continue
+                guards = format_guards_rel(loader, flow.get("guards_on_path") or (), root)
+                flows_out.append({
+                    "vuln_type": flow.get("vuln_type") or "",
+                    "source": f"{rel_path(sfp, root)}:{flow.get('source_line')}",
+                    "sink": f"{rel_path(tfp, root)}:{flow.get('sink_line')}",
+                    "unguarded": bool(flow.get("unguarded", not any(g["is_security_guard"] for g in guards))),
+                    "guards_on_path": guards,
+                })
+                if len(flows_out) >= 6:
+                    break
+
+            # Direct P3 callees
+            callees_out: list[dict] = []
+            try:
+                sites = loader.get_call_sites_by_caller_in_p3(primary_id) or ()
+            except Exception:
+                sites = ()
+            for _cid, stmt_id, callee_id in sites:
+                cf, cln = self.call_line(loader, int(stmt_id))
+                callees_out.append({
+                    "callee": str(loader.convert_method_id_to_method_name(int(callee_id)) or ""),
+                    "file": rel_path(cf, root),
+                    "line": cln,
+                })
+                if len(callees_out) >= 10:
+                    break
+
+        return {
+            "symbol": symbol,
+            "file": target_rel,
+            "found": True,
+            "matched_methods": len(cand_ids),
+            "target": target_summary,
+            "reachable_entrypoints": reachable_eps,
+            "sinks_and_guards": sinks_out,
+            "taint_flows": flows_out,
+            "callees": callees_out,
+        }
+
+    def security_slice(
+        self,
+        target_files: list[str] | None = None,
+        *,
+        max_call_chains: int = 30,
+        max_taint_flows: int = 100,
+        max_sibling_diffs: int = 40,
+    ) -> dict:
+        run = self.active_run()
+        loader = self.loader()
+        flows = self.read_flows(run)
+        raw_root = Path(run.get("path") or self.ws.root).resolve()
+        root = str(raw_root.parent if raw_root.is_file() else raw_root)
+        opts = run.get("options") or {}
+        with _quiet():
+            from lian_skill_runtime.agent.security_slice import build_security_slice
+            return build_security_slice(
+                loader,
+                root_dir=root,
+                target_files=target_files,
+                taint_flows=flows,
+                max_call_chains=max_call_chains,
+                max_taint_flows=max_taint_flows,
+                max_sibling_diffs=max_sibling_diffs,
+                default_settings=str(opts.get("default_settings") or ""),
+                additional_settings=str(opts.get("additional_settings") or ""),
+            )
 
     def annotate_flows(self, flow: int = 0, file: str = "", context: int = 1) -> str:
         run = self.active_run()

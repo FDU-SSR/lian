@@ -13,7 +13,7 @@ _JSON_ESCAPE_RE = re.compile(r'[^\x20-\x21\x23-\x5b\x5d-\x7e]')
 import networkx as nx
 import numpy
 
-from lian.config.constants import IMPORT_GRAPH_EDGE_KIND
+from lian.config.constants import IMPORT_GRAPH_EDGE_KIND, SFG_NODE_KIND
 from lian.util import util
 from lian.util.data_model import DataModel, Row
 from lian.common_structs import (
@@ -881,9 +881,16 @@ class SymbolGraphLoader(MethodLevelAnalysisResultLoader):
 
 
 class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
+    supports_active_unflatten = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._stmt_json_cache = util.LRUCache(4096)
+        self._entry_sfg_summary = {}
+
+    def begin_worker_shard(self, worker_idx, num_workers):
+        super().begin_worker_shard(worker_idx, num_workers)
+        self._entry_sfg_summary = {}
 
     def export(self):
         super().export()
@@ -1139,16 +1146,57 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
                 return edge
             return self._deserialize_edge_fast(raw_edge)
 
+        if isinstance(item_df, list):
+            nodes = {}
+            edges = []
+            for row in item_df:
+                if not row:
+                    continue
+                if isinstance(row, tuple):
+                    _, n_idx, n_data, s_idx, d_idx, e_raw = row
+                else:
+                    n_idx = row["node_idx"]
+                    n_data = row["node_data"]
+                    s_idx = row["src_idx"]
+                    d_idx = row["dst_idx"]
+                    e_raw = row["edge"]
+                if n_idx is not None and int(n_idx) >= 0:
+                    nodes[int(n_idx)] = self._deserialize_node_fast(n_data, stmt_cache, ap_cache)
+                else:
+                    src = nodes.get(int(s_idx))
+                    dst = nodes.get(int(d_idx))
+                    if src is not None and dst is not None:
+                        edges.append((src, dst, {"weight": _load_edge(e_raw)}))
+            if edges:
+                graph.add_edges_from(edges)
+            return graph
+
         schema_map = getattr(item_df, "_schema", None)
-        if schema_map is not None and "node_idx" in schema_map:
+        is_compact_named = schema_map is not None and "node_idx" in schema_map
+        is_compact_positional = (
+            schema_map is not None
+            and not is_compact_named
+            and len(schema_map) == 6
+            and all(i in schema_map for i in range(6))
+        )
+        if is_compact_named or is_compact_positional:
             nodes = {}
             df = getattr(item_df, "_data", None)
-            if df is not None and hasattr(df, "columns") and "node_idx" in df.columns:
-                n_idx_col = df["node_idx"].to_numpy()
-                n_data_col = df["node_data"].to_numpy()
-                src_col = df["src_idx"].to_numpy()
-                dst_col = df["dst_idx"].to_numpy()
-                edge_col = df["edge"].to_numpy()
+            if df is not None and hasattr(df, "columns") and (
+                "node_idx" in df.columns or (is_compact_positional and 1 in df.columns and 5 in df.columns)
+            ):
+                if "node_idx" in df.columns:
+                    n_idx_col = df["node_idx"].to_numpy()
+                    n_data_col = df["node_data"].to_numpy()
+                    src_col = df["src_idx"].to_numpy()
+                    dst_col = df["dst_idx"].to_numpy()
+                    edge_col = df["edge"].to_numpy()
+                else:
+                    n_idx_col = df[1].to_numpy()
+                    n_data_col = df[2].to_numpy()
+                    src_col = df[3].to_numpy()
+                    dst_col = df[4].to_numpy()
+                    edge_col = df[5].to_numpy()
                 edges = []
                 for n_idx, n_data, s_idx, d_idx, e_raw in zip(
                     n_idx_col, n_data_col, src_col, dst_col, edge_col
@@ -1168,14 +1216,20 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
             for row in item_df:
                 if not row:
                     continue
-                n_idx = row.node_idx
-                if n_idx is not None and int(n_idx) >= 0:
-                    nodes[int(n_idx)] = self._deserialize_node_fast(row.node_data, stmt_cache, ap_cache)
+                if is_compact_named:
+                    n_idx, n_data, s_idx, d_idx, e_raw = (
+                        row.node_idx, row.node_data, row.src_idx, row.dst_idx, row.edge
+                    )
                 else:
-                    src = nodes.get(int(row.src_idx))
-                    dst = nodes.get(int(row.dst_idx))
+                    raw = getattr(row, "_row", row)
+                    n_idx, n_data, s_idx, d_idx, e_raw = raw[1], raw[2], raw[3], raw[4], raw[5]
+                if n_idx is not None and int(n_idx) >= 0:
+                    nodes[int(n_idx)] = self._deserialize_node_fast(n_data, stmt_cache, ap_cache)
+                else:
+                    src = nodes.get(int(s_idx))
+                    dst = nodes.get(int(d_idx))
                     if src is not None and dst is not None:
-                        edges.append((src, dst, {"weight": _load_edge(row.edge)}))
+                        edges.append((src, dst, {"weight": _load_edge(e_raw)}))
             if edges:
                 graph.add_edges_from(edges)
             return graph
@@ -1198,6 +1252,12 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
         edge_rows = []
         node_to_idx = {}
         edge_cache = {}
+        serialize_node = self._serialize_node
+        serialize_edge = self._serialize_edge
+        summary_ops = set()
+        summary_tokens = set()
+        stmt_kind = SFG_NODE_KIND.STMT
+        state_kind = SFG_NODE_KIND.STATE
 
         def _node_idx(node):
             nid = id(node)
@@ -1205,26 +1265,45 @@ class StateFlowGraphLoader(MethodLevelAnalysisResultLoader):
             if idx is None:
                 idx = len(node_rows)
                 node_to_idx[nid] = idx
-                node_rows.append({
-                    "method_id": method_id,
-                    "node_idx": idx,
-                    "node_data": self._serialize_node(node),
-                    "src_idx": -1,
-                    "dst_idx": -1,
-                    "edge": "",
-                })
+                ntype = node.node_type
+                if ntype == stmt_kind:
+                    op = node.name
+                    if isinstance(op, str):
+                        summary_ops.add(op)
+                        stmt = node.stmt
+                        if stmt is not None:
+                            if op in ("call_stmt", "object_call_stmt"):
+                                sname = stmt.get("name") if isinstance(stmt, dict) else getattr(stmt, "name", None)
+                                if isinstance(sname, str) and sname:
+                                    summary_tokens.add(sname)
+                                    if "." in sname:
+                                        summary_tokens.add(sname.rsplit(".", 1)[-1])
+                            elif op == "new_object":
+                                raw_dt = stmt.get("data_type") if isinstance(stmt, dict) else getattr(stmt, "data_type", None)
+                                dt = util.read_stmt_field(raw_dt)
+                                if isinstance(dt, str) and dt:
+                                    summary_tokens.add(dt)
+                                    if "." in dt:
+                                        summary_tokens.add(dt.rsplit(".", 1)[-1])
+                            elif op == "record_write":
+                                rk = stmt.get("key") if isinstance(stmt, dict) else getattr(stmt, "key", None)
+                                if isinstance(rk, str) and rk:
+                                    summary_tokens.add(rk)
+                elif ntype == state_kind:
+                    ap_list = node.access_path
+                    if isinstance(ap_list, list):
+                        for ap in ap_list:
+                            k = ap.get("key") if isinstance(ap, dict) else getattr(ap, "key", None)
+                            if isinstance(k, str) and k:
+                                summary_tokens.add(k)
+                node_rows.append((method_id, idx, serialize_node(node), -1, -1, ""))
             return idx
 
         for src_node, dst_node, edge in state_flow_graph.edges(data='weight', default=None):
             edge_s = edge_cache.get(edge)
             if edge_s is None:
-                edge_s = edge_cache[edge] = self._serialize_edge(edge)
-            edge_rows.append({
-                "method_id": method_id,
-                "node_idx": -1,
-                "node_data": "",
-                "src_idx": _node_idx(src_node),
-                "dst_idx": _node_idx(dst_node),
-                "edge": edge_s,
-            })
-        return node_rows + edge_rows
+                edge_s = edge_cache[edge] = serialize_edge(edge)
+            edge_rows.append((method_id, -1, "", _node_idx(src_node), _node_idx(dst_node), edge_s))
+        self._entry_sfg_summary[method_id] = (frozenset(summary_ops), frozenset(summary_tokens))
+        node_rows.extend(edge_rows)
+        return node_rows

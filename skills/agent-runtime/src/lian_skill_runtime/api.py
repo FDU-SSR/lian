@@ -23,6 +23,7 @@ Example::
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,7 @@ from lian_skill_runtime.agent.queries import QueryService
 from lian_skill_runtime.agent.workspace import Workspace, normalize_options
 from lian_skill_runtime.engine import is_parser_available
 
-__all__ = ["analyze", "status", "query", "capabilities", "__version__"]
+__all__ = ["analyze", "status", "query", "QuerySession", "extract_security_slice", "capabilities", "__version__"]
 
 
 def _error(command: str, error: LianError) -> dict:
@@ -55,9 +56,19 @@ def analyze(path: str, language: str | None = None, *, workspace: str | os.PathL
             include: list[str] | None = None, respect_gitignore: bool = True,
             additional_settings: str = "", default_settings: str = "",
             enable_p2: bool = False, enable_context_budget: bool = False,
-            cores: int = 1) -> dict[str, Any]:
+            cores: int = 1, scope_files: list[str] | None = None,
+            scope_hops: int = 1, max_scope_files: int = 60,
+            include_sibling_files: int = 0,
+            entry_methods: list[str] | None = None,
+            auto_entry_on_scope: bool = False,
+            max_auto_entries: int = 40,
+            max_entry_seconds: int = 0,
+            max_total_context: int = 0,
+            taint_entry_params: bool = False,
+            incremental: bool = False) -> dict[str, Any]:
     """Analyze a file or project. Mirrors ``lian analyze <path> --json``."""
     command = "analyze"
+    ws: Workspace | None = None
     try:
         ws = Workspace(workspace)
         include = list(include or [])
@@ -82,6 +93,16 @@ def analyze(path: str, language: str | None = None, *, workspace: str | os.PathL
         options = normalize_options({
             **settings, "enable_p2": enable_p2,
             "enable_context_budget": enable_context_budget, "cores": cores,
+            "scope_files": scope_files or [], "scope_hops": scope_hops,
+            "max_scope_files": max_scope_files,
+            "include_sibling_files": include_sibling_files,
+            "entry_methods": entry_methods or [],
+            "auto_entry_on_scope": auto_entry_on_scope,
+            "max_auto_entries": max_auto_entries,
+            "max_entry_seconds": max_entry_seconds,
+            "max_total_context": max_total_context,
+            "taint_entry_params": taint_entry_params,
+            "incremental": incremental,
         })
         if async_mode:
             with ws.lock(exclusive=True):
@@ -94,13 +115,15 @@ def analyze(path: str, language: str | None = None, *, workspace: str | os.PathL
     except LianError as error:
         return _error(command, error)
     finally:
-        ws.clear_loader_cache()
+        if ws is not None:
+            ws.clear_loader_cache()
 
 
 def status(project: str, language: str | None = None, *, workspace: str | os.PathLike | None = None,
            wait: bool = False, timeout: int = 600) -> dict[str, Any]:
     """Check whether a project's saved analysis is reusable. Mirrors ``lian status --json``."""
     command = "status"
+    ws: Workspace | None = None
     try:
         ws = Workspace(workspace)
         result = ws.status(project, language, wait=bool(wait), timeout=timeout)
@@ -108,7 +131,8 @@ def status(project: str, language: str | None = None, *, workspace: str | os.Pat
     except LianError as error:
         return _error(command, error)
     finally:
-        ws.clear_loader_cache()
+        if ws is not None:
+            ws.clear_loader_cache()
 
 
 def _require(kwargs: dict, name: str):
@@ -122,6 +146,162 @@ def _as_int(value: Any, name: str) -> int:
         return int(value)
     except (TypeError, ValueError) as exc:
         raise LianError(f"invalid integer for '{name}': {value!r}", code=EXIT_USAGE) from exc
+
+
+def _dispatch_query(ws: Workspace, service: QueryService, what: str, params: dict[str, Any]) -> dict[str, Any]:
+    kind = str(what).replace("_", "-")
+    command = f"query {kind}"
+    if kind == "methods":
+        result = service.list_methods(params.get("file", ""), params.get("name_contains", ""),
+                                      _as_int(params.get("offset", 0), "offset"),
+                                      _as_int(params.get("limit", 100), "limit"))
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+    if kind == "find-method":
+        result = service.find_method(str(_require(params, "name")))
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+    if kind == "method-source":
+        result = service.get_method_source(str(_require(params, "function")), params.get("file", ""))
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+    if kind == "callers":
+        result = service.find_callers(str(_require(params, "method_name")))
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+    if kind == "callees":
+        result = service.find_callees(str(_require(params, "method_name")), params.get("file", ""))
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+    if kind == "call-path":
+        result = service.call_path(str(_require(params, "from_function")),
+                                   str(_require(params, "to_function")),
+                                   params.get("from_file", ""), params.get("to_file", ""))
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+    if kind == "trace-value":
+        result = service.trace_value(
+            str(_require(params, "path")), str(_require(params, "source_file")),
+            _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")),
+            str(_require(params, "use_file")), _as_int(_require(params, "use_line"), "use_line"),
+            str(_require(params, "use_symbol")), language=params.get("language"))
+        return _cli.envelope(command, result)
+    if kind == "flows-from":
+        result = service.flows_from(
+            str(_require(params, "path")), str(_require(params, "source_file")),
+            _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")),
+            language=params.get("language"))
+        return _cli.envelope(command, result)
+    if kind == "flows-to":
+        result = service.flows_to(
+            str(_require(params, "path")), str(_require(params, "use_file")),
+            _as_int(_require(params, "use_line"), "use_line"), str(_require(params, "use_symbol")),
+            language=params.get("language"))
+        return _cli.envelope(command, result)
+    if kind == "taint-flows":
+        result = service.list_taint_flows(params.get("file", ""))
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+    if kind == "sibling-parity":
+        result = service.sibling_parity(
+            params.get("target_files"),
+            min_siblings=_as_int(params.get("min_siblings", 2), "min_siblings"),
+        )
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+    if kind == "reach-boundary":
+        result = service.reach_boundary(str(_require(params, "symbol")), params.get("file", ""))
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+    if kind == "security-slice":
+        result = service.security_slice(
+            params.get("target_files"),
+            max_call_chains=_as_int(params.get("max_call_chains", 30), "max_call_chains"),
+            max_taint_flows=_as_int(params.get("max_taint_flows", 100), "max_taint_flows"),
+            max_sibling_diffs=_as_int(params.get("max_sibling_diffs", 40), "max_sibling_diffs"),
+        )
+        meta = service.active_run()
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), **result})
+    if kind == "annotate":
+        meta = service.active_run()
+        annotate_kind = params.get("kind", "flows")
+        if annotate_kind == "flows":
+            text = service.annotate_flows(_as_int(params.get("flow", 0), "flow"), params.get("file", ""),
+                                          _as_int(params.get("context", 1), "context"))
+        elif annotate_kind == "calls":
+            method_name = _require(params, "method_name")
+            text = service.annotate_calls(str(method_name), params.get("file", ""),
+                                          _as_int(params.get("context", 1), "context"))
+        elif annotate_kind == "all":
+            text = service.annotate_all(params.get("file", ""))
+        else:
+            raise LianError(f"unknown annotate kind: {annotate_kind}", code=EXIT_USAGE)
+        return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
+                                       "language": meta.get("language"), "kind": annotate_kind,
+                                       "text": text})
+    raise LianError(f"unknown query command: {kind}", code=EXIT_USAGE)
+
+
+class QuerySession:
+    """Persistent read-only query session keeping one Lian Loader warm across calls."""
+
+    def __init__(self, workspace: str | os.PathLike, *, run_id: str | None = None,
+                 project: str | None = None, language: str | None = None):
+        self.ws = Workspace(workspace)
+        self.run_id = run_id
+        self.project = project
+        self.language = language
+        self._service: QueryService | None = None
+        self._runs_mtime_ns: int | None = None
+        self._lock = threading.RLock()
+
+    def _current_runs_mtime_ns(self) -> int | None:
+        try:
+            return self.ws.runs_file.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def query(self, what: str, **params) -> dict[str, Any]:
+        kind = str(what).replace("_", "-")
+        command = f"query {kind}"
+        try:
+            with self._lock:
+                with self.ws.lock(exclusive=False):
+                    cur_mtime = self._current_runs_mtime_ns()
+                    if self._service is not None and cur_mtime != self._runs_mtime_ns:
+                        self._service = None
+                        self.ws.clear_loader_cache()
+                    if self._service is None:
+                        run = self.ws.select_run(self.run_id, self.project, self.language) if (self.run_id or self.project) else None
+                        self._service = QueryService(self.ws, run)
+                        self._runs_mtime_ns = cur_mtime
+                    if self.language and "language" not in params:
+                        params = {**params, "language": self.language}
+                    return _dispatch_query(self.ws, self._service, what, params)
+        except LianError as error:
+            return _error(command, error)
+
+    def close(self) -> None:
+        with self._lock:
+            self._service = None
+            self._runs_mtime_ns = None
+            self.ws.clear_loader_cache()
+
+    def __enter__(self) -> "QuerySession":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
 
 def query(what: str, *, workspace: str | os.PathLike | None = None,
@@ -140,83 +320,75 @@ def query(what: str, *, workspace: str | os.PathLike | None = None,
         with ws.lock(exclusive=False):
             run = ws.select_run(run_id, project, language) if (run_id or project) else None
             service = QueryService(ws, run)
-            if kind == "methods":
-                result = service.list_methods(params.get("file", ""), params.get("name_contains", ""),
-                                              _as_int(params.get("offset", 0), "offset"),
-                                              _as_int(params.get("limit", 100), "limit"))
-                meta = service.active_run()
-                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                               "language": meta.get("language"), **result})
-            if kind == "find-method":
-                result = service.find_method(str(_require(params, "name")))
-                meta = service.active_run()
-                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                               "language": meta.get("language"), **result})
-            if kind == "method-source":
-                result = service.get_method_source(str(_require(params, "function")), params.get("file", ""))
-                meta = service.active_run()
-                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                               "language": meta.get("language"), **result})
-            if kind == "callers":
-                result = service.find_callers(str(_require(params, "method_name")))
-                meta = service.active_run()
-                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                               "language": meta.get("language"), **result})
-            if kind == "callees":
-                result = service.find_callees(str(_require(params, "method_name")), params.get("file", ""))
-                meta = service.active_run()
-                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                               "language": meta.get("language"), **result})
-            if kind == "call-path":
-                result = service.call_path(str(_require(params, "from_function")),
-                                           str(_require(params, "to_function")),
-                                           params.get("from_file", ""), params.get("to_file", ""))
-                meta = service.active_run()
-                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                               "language": meta.get("language"), **result})
-            if kind == "trace-value":
-                result = service.trace_value(
-                    str(_require(params, "path")), str(_require(params, "source_file")),
-                    _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")),
-                    str(_require(params, "use_file")), _as_int(_require(params, "use_line"), "use_line"),
-                    str(_require(params, "use_symbol")), language=language)
-                return _cli.envelope(command, result)
-            if kind == "flows-from":
-                result = service.flows_from(
-                    str(_require(params, "path")), str(_require(params, "source_file")),
-                    _as_int(_require(params, "source_line"), "source_line"), str(_require(params, "source_symbol")),
-                    language=language)
-                return _cli.envelope(command, result)
-            if kind == "flows-to":
-                result = service.flows_to(
-                    str(_require(params, "path")), str(_require(params, "use_file")),
-                    _as_int(_require(params, "use_line"), "use_line"), str(_require(params, "use_symbol")),
-                    language=language)
-                return _cli.envelope(command, result)
-            if kind == "taint-flows":
-                result = service.list_taint_flows(params.get("file", ""))
-                meta = service.active_run()
-                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                               "language": meta.get("language"), **result})
-            if kind == "annotate":
-                meta = service.active_run()
-                annotate_kind = params.get("kind", "flows")
-                if annotate_kind == "flows":
-                    text = service.annotate_flows(_as_int(params.get("flow", 0), "flow"), params.get("file", ""),
-                                                  _as_int(params.get("context", 1), "context"))
-                elif annotate_kind == "calls":
-                    method_name = _require(params, "method_name")
-                    text = service.annotate_calls(str(method_name), params.get("file", ""),
-                                                  _as_int(params.get("context", 1), "context"))
-                elif annotate_kind == "all":
-                    text = service.annotate_all(params.get("file", ""))
-                else:
-                    raise LianError(f"unknown annotate kind: {annotate_kind}", code=EXIT_USAGE)
-                return _cli.envelope(command, {"run_id": meta.get("key"), "project": meta.get("path"),
-                                               "language": meta.get("language"), "kind": annotate_kind,
-                                               "text": text})
-            raise LianError(f"unknown query command: {kind}", code=EXIT_USAGE)
+            if language and "language" not in params:
+                params = {**params, "language": language}
+            return _dispatch_query(ws, service, what, params)
     except LianError as error:
         return _error(command, error)
     finally:
         ws.clear_loader_cache()
+
+
+def extract_security_slice(
+    path: str,
+    language: str | None = None,
+    *,
+    workspace: str | os.PathLike | None = None,
+    target_files: list[str] | None = None,
+    entry_methods: list[str] | None = None,
+    scope_hops: int = 1,
+    max_scope_files: int = 60,
+    include_sibling_files: int = 0,
+    auto_entry_on_scope: bool = True,
+    max_auto_entries: int = 40,
+    max_entry_seconds: int = 0,
+    max_total_context: int = 0,
+    taint_entry_params: bool = True,
+    enable_context_budget: bool = True,
+    incremental: bool = True,
+    cores: int = 1,
+    timeout: int = 60,
+    force: bool = False,
+    additional_settings: str = "",
+    default_settings: str = "",
+    max_call_chains: int = 30,
+    max_taint_flows: int = 100,
+    max_sibling_diffs: int = 40,
+) -> dict[str, Any]:
+    """Run scoped Lian analysis and return one unified security slice in a single call."""
+    analysis = analyze(
+        path,
+        language,
+        workspace=workspace,
+        force=force,
+        timeout=timeout,
+        additional_settings=additional_settings,
+        default_settings=default_settings,
+        enable_context_budget=enable_context_budget,
+        cores=cores,
+        scope_files=target_files,
+        scope_hops=scope_hops,
+        max_scope_files=max_scope_files,
+        include_sibling_files=include_sibling_files,
+        entry_methods=entry_methods,
+        auto_entry_on_scope=auto_entry_on_scope,
+        max_auto_entries=max_auto_entries,
+        max_entry_seconds=max_entry_seconds,
+        max_total_context=max_total_context,
+        taint_entry_params=taint_entry_params,
+        incremental=incremental,
+    )
+    if analysis.get("status") not in ("analyzed", "reused"):
+        return analysis
+    sliced = query(
+        "security-slice",
+        workspace=workspace,
+        run_id=analysis.get("run_id"),
+        target_files=target_files,
+        max_call_chains=max_call_chains,
+        max_taint_flows=max_taint_flows,
+        max_sibling_diffs=max_sibling_diffs,
+    )
+    if sliced.get("status") != "ok":
+        return sliced
+    return {**sliced, "analysis": analysis}

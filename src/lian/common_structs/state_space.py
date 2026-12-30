@@ -580,9 +580,14 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         if not indexes:
             return set()
         if not dedup_state_id and len(indexes) <= limit:
+            if all(type(x) is int for x in indexes):
+                return indexes
             if any(isinstance(x, numpy.integer) for x in indexes):
                 return {int(x) if isinstance(x, numpy.integer) else x for x in indexes}
             return indexes
+        if dedup_state_id and len(indexes) <= 1:
+            if all(type(x) is int for x in indexes):
+                return indexes
 
         space = self.space
         space_len = len(space)
@@ -590,10 +595,19 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         int_elems = []
         other_elems = []
         for raw_idx in indexes:
-            if isinstance(raw_idx, (int, numpy.integer)):
+            if type(raw_idx) is int:
+                idx = raw_idx
+                state = space[idx] if 0 <= idx < space_len else None
+                if dedup_state_id and type(state) is State and state.state_id != -1:
+                    prev = best_by_sid.get(state.state_id)
+                    if prev is None or idx > prev:
+                        best_by_sid[state.state_id] = idx
+                else:
+                    int_elems.append(idx)
+            elif isinstance(raw_idx, numpy.integer):
                 idx = int(raw_idx)
                 state = space[idx] if 0 <= idx < space_len else None
-                if dedup_state_id and isinstance(state, State) and state.state_id != -1:
+                if dedup_state_id and type(state) is State and state.state_id != -1:
                     prev = best_by_sid.get(state.state_id)
                     if prev is None or idx > prev:
                         best_by_sid[state.state_id] = idx
@@ -602,7 +616,11 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
             else:
                 other_elems.append(raw_idx)
 
-        if dedup_state_id:
+        if dedup_state_id and not other_elems:
+            int_elems.extend(best_by_sid.values())
+            if len(int_elems) <= limit:
+                return set(int_elems)
+        elif dedup_state_id:
             int_elems.extend(best_by_sid.values())
             if len(int_elems) + len(other_elems) <= limit:
                 return set(int_elems) | set(other_elems)
@@ -611,7 +629,7 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         regular_elems = []
         for idx in sorted(int_elems, reverse=True):
             state = space[idx] if 0 <= idx < space_len else None
-            if isinstance(state, State) and state.data_type in (LIAN_INTERNAL.METHOD_DECL, LIAN_INTERNAL.CLASS_DECL):
+            if type(state) is State and state.data_type in (LIAN_INTERNAL.METHOD_DECL, LIAN_INTERNAL.CLASS_DECL):
                 decl_elems.append(idx)
             else:
                 regular_elems.append(idx)

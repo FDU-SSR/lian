@@ -947,7 +947,8 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
     def _merge_p2_worker_results(self, results):
         members_loader = self.loader._class_id_to_members_loader
-        tmpl_records = self.loader._method_summary_template_loader.method_summary_records
+        tmpl_loader = self.loader._method_summary_template_loader
+        tmpl_records = tmpl_loader.method_summary_records
         du_loader = self.loader._method_def_use_summary_loader
         du_records = du_loader.method_summary_records
 
@@ -978,8 +979,14 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
             self.analyzed_method_list.update(res["new_analyzed"])
             self._p2_total_methods_set.update(res["new_analyzed"])
-            tmpl_records.update(res["summary_templates"])
-            du_records.update(res["def_use_summaries"])
+            if res["summary_templates"]:
+                tmpl_records.update(res["summary_templates"])
+                tmpl_loader._missing_ids.difference_update(res["summary_templates"].keys())
+                tmpl_loader._dirty = True
+            if res["def_use_summaries"]:
+                du_records.update(res["def_use_summaries"])
+                du_loader._missing_ids.difference_update(res["def_use_summaries"].keys())
+                du_loader._dirty = True
             for u, v, w in res["call_graph_edges"]:
                 self.call_graph.add_edge(u, v, w)
             if res["next_state_id"] > max_next_state_id:

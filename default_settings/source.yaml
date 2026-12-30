@@ -37,6 +37,22 @@
       name: request.body
     - operation: field_read
       name: request.query_params
+    - operation: field_read
+      name: request.files
+    - operation: field_read
+      name: request.headers
+    - operation: field_read
+      name: request.cookies
+    - operation: field_read
+      name: request.path
+    - operation: field_read
+      name: request.url
+    - operation: field_read
+      name: request.values
+    - operation: object_call_stmt
+      name: request.headers.get
+    - operation: object_call_stmt
+      name: request.cookies.get
 
 - lang: javascript
   rules:
@@ -115,6 +131,22 @@
       name: c.Param
     - operation: object_call_stmt
       name: c.PostForm
+    - operation: object_call_stmt
+      name: c.ShouldBindJSON
+    - operation: object_call_stmt
+      name: c.BindJSON
+    - operation: object_call_stmt
+      name: c.GetHeader
+    - operation: object_call_stmt
+      name: c.FormFile
+    - operation: object_call_stmt
+      name: c.DefaultQuery
+    - operation: object_call_stmt
+      name: c.GetRawData
+    - operation: object_call_stmt
+      name: c.PostFormMap
+    - operation: field_read
+      name: r.Body
 
 - lang: php
   rules:
@@ -130,6 +162,20 @@
       name: $_REQUEST
     - operation: array_read
       name: $_COOKIE
+    - operation: array_read
+      name: $_FILES
+    - operation: array_read
+      name: $_SERVER
+    - operation: object_call_stmt
+      name: request.input
+    - operation: object_call_stmt
+      name: request.query
+    - operation: object_call_stmt
+      name: request.all
+    - operation: object_call_stmt
+      name: request.file
+    - operation: object_call_stmt
+      name: request.header
 
 - lang: c
   rules:
@@ -164,3 +210,49 @@
       name: read
     - operation: call_stmt
       name: recv
+
+- lang: ruby
+  rules:
+    - operation: call_stmt
+      name: source
+    - operation: call_stmt
+      name: gets
+    - operation: array_read
+      name: params
+    - operation: object_call_stmt
+      name: request.params
+    - operation: field_read
+      name: request.body
+    - operation: field_read
+      name: request.headers
+    - operation: field_read
+      name: request.raw_post
+    - operation: field_read
+      name: request.query_parameters
+    - operation: array_read
+      name: ENV
+
+- lang: rust
+  rules:
+    - operation: call_stmt
+      name: source
+    - operation: object_call_stmt
+      name: env.var
+    - operation: object_call_stmt
+      name: env.args
+    - operation: object_call_stmt
+      name: req.query_string
+    - operation: object_call_stmt
+      name: req.headers
+    - operation: object_call_stmt
+      name: web.Query
+    - operation: object_call_stmt
+      name: web.Path
+    - operation: object_call_stmt
+      name: web.Json
+    - operation: object_call_stmt
+      name: web.Form
+    - operation: object_call_stmt
+      name: web.Bytes
+    - operation: object_call_stmt
+      name: req.match_info

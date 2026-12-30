@@ -1,0 +1,373 @@
+"""Unified read-only security slice assembler and call-graph recursion query."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from lian.config.constants import LIAN_SYMBOL_KIND
+from lian.taint.guard_analysis import (
+    enrich_flow_with_guards,
+    extract_unguarded_sinks,
+    format_guards_rel,
+    matches_target_file,
+    rel_path,
+    resolve_file_path,
+    safe_line,
+    source_line,
+)
+from lian_skill_runtime.agent.sibling_parity import extract_gir_sibling_parity
+
+_NON_RECURSIVE_METHOD_NAMES = frozenset({
+    "", "__init__", "__repr__", "__str__", "__eq__", "__ne__", "__hash__",
+    "get", "set", "pop", "append", "extend", "update", "read", "write", "open",
+    "close", "save", "load", "copy", "clear", "delete", "create", "encode",
+    "decode", "strip", "split", "join", "format", "items", "keys", "values",
+    "next", "send", "exists", "reset", "flush", "add", "remove",
+})
+_RECURSIVE_LINK_ATTR_RE = re.compile(
+    r"\b(?:self|cls)\.(?:left|right|child|children|parent|next|prev|node|nodes|elem|item|sub\w*|inner)\b",
+)
+
+
+def extract_recursion_cycles(
+    loader: Any,
+    target_files: list[str] | None = None,
+    *,
+    root_dir: str = "",
+    max_cycles: int = 10,
+) -> list[dict[str, Any]]:
+    """Detect self-recursion and short mutual-recursion cycles touching target_files."""
+    targets_norm = {str(p).replace("\\", "/").lstrip("./") for p in (target_files or ()) if str(p).strip()}
+    adj: dict[int, set[int]] = {}
+    meta: dict[int, tuple[str, str, int | None, int]] = {}
+    cls_of: dict[int, int | None] = {}
+    by_unit_name: dict[tuple[int, str], list[int]] = {}
+    classes_defining_name: dict[str, set[int | None]] = {}
+    line_cache: dict[str, list[str]] = {}
+
+    def _get_line(fp: str, ln: int | None) -> str:
+        if not fp or ln is None or ln < 1:
+            return ""
+        if fp not in line_cache:
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                    line_cache[fp] = fh.read().splitlines()
+            except OSError:
+                line_cache[fp] = []
+        arr = line_cache[fp]
+        return arr[ln - 1].strip() if ln <= len(arr) else ""
+
+    for uid in loader.get_all_unit_ids():
+        fp = resolve_file_path(loader, uid)
+        try:
+            sh = loader.get_unit_scope_hierarchy(uid)
+        except Exception:
+            sh = None
+        if sh:
+            cids = {int(r.stmt_id) for r in sh if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND}
+            for r in sh:
+                if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.METHOD_KIND:
+                    sc = int(getattr(r, "scope_id", -1))
+                    cls_of[int(r.stmt_id)] = sc if sc in cids else None
+        try:
+            mids = list(loader.convert_unit_id_to_method_ids(uid) or ())
+        except Exception:
+            mids = []
+        for mid in mids:
+            mid = int(mid)
+            mname = str(loader.convert_method_id_to_method_name(mid) or "").strip()
+            if not mname or mname.startswith("%") or (mname.startswith("__") and mname.endswith("__")):
+                continue
+            meta[mid] = (mname, fp, safe_line(loader.get_stmt_gir(mid)), int(uid))
+            by_unit_name.setdefault((int(uid), mname), []).append(mid)
+            classes_defining_name.setdefault(mname, set()).add(cls_of.get(mid))
+
+    try:
+        paths = loader.get_call_paths_p3() or ()
+    except Exception:
+        paths = ()
+    for path in paths:
+        for cs in path:
+            u, v = int(cs.caller_id), int(cs.callee_id)
+            if u not in meta or v not in meta:
+                continue
+            c_stmt = loader.get_stmt_gir(int(getattr(cs, "call_stmt_id", -1)))
+            if c_stmt is not None and re.search(r"\bsuper\s*\(", _get_line(meta[u][1], safe_line(c_stmt))):
+                continue
+            adj.setdefault(u, set()).add(v)
+
+    target_mids = [mid for mid, (_mn, fp, _ln, _uid) in meta.items() if matches_target_file(fp, targets_norm, root_dir)]
+    for mid in target_mids:
+        mname, fp, _ln, uid = meta[mid]
+        src_cls = cls_of.get(mid)
+        try:
+            internal = loader.get_method_internal_callees(mid) or ()
+        except Exception:
+            internal = ()
+        for item in internal:
+            sid = getattr(item, "stmt_id", None)
+            stmt = loader.get_stmt_gir(int(sid)) if sid is not None else None
+            if stmt is None:
+                continue
+            short = str(getattr(stmt, "name", "") or "").strip().rsplit(".", 1)[-1]
+            if not short or short in _NON_RECURSIVE_METHOD_NAMES or (short.startswith("__") and short.endswith("__")):
+                continue
+            code = _get_line(fp, safe_line(stmt))
+            if code and re.search(r"\bsuper\s*\(", code):
+                continue
+            op = str(getattr(stmt, "operation", "") or "")
+            if op == "object_call_stmt":
+                recv = str(getattr(stmt, "receiver", "") or "").strip()
+                if recv in ("self", "cls", "this", "%this"):
+                    for dst in by_unit_name.get((uid, short), ()):
+                        if cls_of.get(dst) == src_cls:
+                            adj.setdefault(mid, set()).add(dst)
+                elif short == mname:
+                    is_recursive_chain = bool(
+                        code and re.search(
+                            rf"\b(?:self|cls)\.(?:left|right|child|children|parent|next|prev|node|nodes|elem|item|sub\w*|inner)\b.*\.{re.escape(short)}\s*\(",
+                            code,
+                        )
+                    )
+                    m_self_attr = re.search(rf"\b(?:self|cls)\.(\w+)\.{re.escape(short)}\s*\(", code) if code else None
+                    non_rec_attr = bool(m_self_attr and not _RECURSIVE_LINK_ATTR_RE.match(f"self.{m_self_attr.group(1)}"))
+                    cross_class_dup = len(classes_defining_name.get(short, set())) > 1
+                    other_recv_call = bool(
+                        src_cls is not None
+                        and code
+                        and not is_recursive_chain
+                        and re.search(rf"\b(?!self\b|cls\b)([A-Za-z_]\w*)\.{re.escape(short)}\s*\(", code)
+                        and cross_class_dup
+                    )
+                    if is_recursive_chain or (not cross_class_dup and not non_rec_attr and not other_recv_call):
+                        adj.setdefault(mid, set()).add(mid)
+            elif op == "call_stmt":
+                for dst in by_unit_name.get((uid, short), ()):
+                    if cls_of.get(dst) is None or cls_of.get(dst) == src_cls:
+                        adj.setdefault(mid, set()).add(dst)
+
+    cycles: list[dict[str, Any]] = []
+    seen: set[tuple[int, ...]] = set()
+
+    def _emit(nodes: list[int], kind: str) -> None:
+        if len(nodes) > 1:
+            if len({meta[n][0] for n in nodes}) == 1:
+                return
+            i0 = min(range(len(nodes)), key=lambda i: nodes[i])
+            nodes = nodes[i0:] + nodes[:i0]
+        key = tuple(nodes)
+        if key in seen:
+            return
+        seen.add(key)
+        mname, fp, ln, _uid = meta[nodes[0]]
+        cycles.append({
+            "file": rel_path(fp, root_dir), "method": mname, "line": ln, "kind": kind,
+            "cycle": [meta[n][0] for n in nodes] + [mname], "code": _get_line(fp, ln),
+        })
+
+    for mid in sorted(target_mids):
+        if mid in adj.get(mid, ()):
+            _emit([mid], "self_recursion")
+            if len(cycles) >= max_cycles:
+                return cycles
+
+    max_depth = 5
+    for start in sorted(target_mids):
+        stack: list[tuple[int, list[int]]] = [(start, [start])]
+        while stack:
+            cur, path = stack.pop()
+            for nxt in sorted(adj.get(cur, ())):
+                if nxt == start and len(path) >= 2:
+                    _emit(list(path), "mutual_recursion")
+                    if len(cycles) >= max_cycles:
+                        return cycles
+                elif nxt not in path and len(path) < max_depth:
+                    if nxt > start:
+                        stack.append((nxt, [*path, nxt]))
+    return cycles
+
+
+def build_security_slice(
+    loader: Any,
+    *,
+    root_dir: str = "",
+    target_files: list[str] | None = None,
+    taint_flows: list[dict[str, Any]] | None = None,
+    max_call_chains: int = 30,
+    max_taint_flows: int = 100,
+    max_sibling_diffs: int = 40,
+    max_sinks: int = 100,
+    max_cycles: int = 25,
+    default_settings: str = "",
+    additional_settings: str = "",
+) -> dict[str, Any]:
+    """Assemble one unified security slice combining deps, cross-file calls, guarded flows, and parity."""
+    targets_norm = {str(p).replace("\\", "/").lstrip("./") for p in (target_files or ()) if str(p).strip()}
+
+    analyzed_files: list[str] = []
+    for uid in loader.get_all_unit_ids():
+        mod = loader.convert_module_id_to_module_info(uid)
+        if mod is not None and not getattr(mod, "is_extern", False):
+            fp = resolve_file_path(loader, uid)
+            if fp:
+                analyzed_files.append(rel_path(fp, root_dir))
+    analyzed_files = sorted(set(analyzed_files))
+
+    entry_points: list[dict[str, Any]] = []
+    try:
+        raw_entries = sorted(loader.get_entry_points() or ())
+    except Exception:
+        raw_entries = []
+    total_entry_points = len(raw_entries)
+    for mid in raw_entries[:60]:
+        fp = resolve_file_path(loader, loader.convert_method_id_to_unit_id(int(mid)))
+        entry_points.append({
+            "method_id": int(mid),
+            "name": str(loader.convert_method_id_to_method_name(int(mid)) or ""),
+            "file": rel_path(fp, root_dir),
+            "line": safe_line(loader.get_stmt_gir(int(mid))),
+        })
+
+    module_deps: list[dict[str, Any]] = []
+    try:
+        imp_deps = loader.get_import_deps()
+    except Exception:
+        imp_deps = None
+    if imp_deps is not None:
+        dep_map: dict[str, set[str]] = {}
+        for u, v in imp_deps.edges():
+            src_fp, dst_fp = resolve_file_path(loader, int(u)), resolve_file_path(loader, int(v))
+            if src_fp and dst_fp and src_fp != dst_fp and (not targets_norm or matches_target_file(src_fp, targets_norm, root_dir)):
+                dep_map.setdefault(rel_path(src_fp, root_dir), set()).add(rel_path(dst_fp, root_dir))
+        for src_rel in sorted(dep_map)[:20]:
+            module_deps.append({"file": src_rel, "imports": sorted(dep_map[src_rel])[:12]})
+
+    cross_file_calls: list[dict[str, Any]] = []
+    seen_calls: set[tuple[int, int, int]] = set()
+    try:
+        paths = loader.get_call_paths_p3() or ()
+    except Exception:
+        paths = ()
+    for path in paths:
+        for cs in path:
+            key = (int(cs.caller_id), int(cs.call_stmt_id), int(cs.callee_id))
+            if key in seen_calls:
+                continue
+            seen_calls.add(key)
+            c_fp = resolve_file_path(loader, loader.convert_method_id_to_unit_id(key[0]))
+            t_fp = resolve_file_path(loader, loader.convert_method_id_to_unit_id(key[2]))
+            if not c_fp or not t_fp or c_fp == t_fp:
+                continue
+            if targets_norm and not (matches_target_file(c_fp, targets_norm, root_dir) or matches_target_file(t_fp, targets_norm, root_dir)):
+                continue
+            cross_file_calls.append({
+                "caller": str(loader.convert_method_id_to_method_name(key[0]) or ""),
+                "caller_file": rel_path(c_fp, root_dir),
+                "call_line": safe_line(loader.get_stmt_gir(key[1])),
+                "callee": str(loader.convert_method_id_to_method_name(key[2]) or ""),
+                "callee_file": rel_path(t_fp, root_dir),
+                "callee_line": safe_line(loader.get_stmt_gir(key[2])),
+            })
+            if len(cross_file_calls) >= max_call_chains:
+                break
+        if len(cross_file_calls) >= max_call_chains:
+            break
+
+    total_cross_file_calls = len(cross_file_calls)
+    if len(cross_file_calls) >= max_call_chains:
+        total_cross_file_calls = max(total_cross_file_calls, len(seen_calls))
+
+    formatted_flows: list[dict[str, Any]] = []
+    for raw_flow in taint_flows or ():
+        if not isinstance(raw_flow, dict):
+            continue
+        flow = raw_flow if "guards_on_path" in raw_flow else enrich_flow_with_guards(loader, raw_flow)
+        src_fp = resolve_file_path(loader, loader.convert_stmt_id_to_unit_id(int(flow["source_stmt_id"]))) if flow.get("source_stmt_id") else str(flow.get("source_file_path") or "")
+        sink_fp = resolve_file_path(loader, loader.convert_stmt_id_to_unit_id(int(flow["sink_stmt_id"]))) if flow.get("sink_stmt_id") else str(flow.get("sink_file_path") or "")
+        step_fps = [
+            resolve_file_path(loader, loader.convert_stmt_id_to_unit_id(int(s["stmt_id"])))
+            for s in (flow.get("data_flow") or ())
+            if isinstance(s, dict) and s.get("stmt_id")
+        ]
+        if targets_norm and not (
+            matches_target_file(src_fp, targets_norm, root_dir)
+            or matches_target_file(sink_fp, targets_norm, root_dir)
+            or any(matches_target_file(sfp, targets_norm, root_dir) for sfp in step_fps if sfp)
+        ):
+            continue
+        src_ln, sink_ln = flow.get("source_line"), flow.get("sink_line")
+        src_rel, sink_rel = rel_path(src_fp, root_dir), rel_path(sink_fp, root_dir)
+        guards_out = format_guards_rel(loader, flow.get("guards_on_path") or (), root_dir)
+        formatted_flows.append({
+            "vuln_type": str(flow.get("vuln_type") or ""),
+            "source": f"{src_rel}:{src_ln}" if src_ln else src_rel,
+            "source_code": source_line(src_fp, src_ln if isinstance(src_ln, int) else None),
+            "sink": f"{sink_rel}:{sink_ln}" if sink_ln else sink_rel,
+            "sink_code": source_line(sink_fp, sink_ln if isinstance(sink_ln, int) else None),
+            "cross_file": bool(src_rel and sink_rel and src_rel != sink_rel),
+            "steps": [
+                f"{rel_path(resolve_file_path(loader, loader.convert_stmt_id_to_unit_id(int(s['stmt_id']))), root_dir)}:{s.get('start_line')}"
+                for s in (flow.get("data_flow") or ())
+                if isinstance(s, dict) and s.get("stmt_id") and int(s["stmt_id"]) != int(flow.get("sink_stmt_id") or -1)
+            ],
+            "guards_on_path": guards_out,
+            "unguarded": bool(flow.get("unguarded", not any(g["is_security_guard"] for g in guards_out))),
+        })
+    formatted_flows.sort(key=lambda f: (not f["unguarded"], not f["cross_file"], f["vuln_type"]))
+    total_taint_flows = len(formatted_flows)
+    formatted_flows = formatted_flows[:max_taint_flows]
+
+    all_sibs = extract_gir_sibling_parity(loader, target_files=target_files, root_dir=root_dir, max_diffs=max(max_sibling_diffs, 50))
+    total_sibling_diffs = len(all_sibs)
+    sibs = all_sibs[:max_sibling_diffs]
+    all_sinks = extract_unguarded_sinks(
+        loader,
+        target_files=target_files,
+        root_dir=root_dir,
+        max_sinks=max(max_sinks, 100),
+        default_settings=default_settings,
+        additional_settings=additional_settings,
+    )
+    total_unguarded_sinks = sum(1 for s in all_sinks if s["unguarded"])
+    sinks = all_sinks[:max_sinks]
+    all_cycles = extract_recursion_cycles(loader, target_files=target_files, root_dir=root_dir, max_cycles=max(max_cycles, 50))
+    total_cycles = len(all_cycles)
+    cycles = all_cycles[:max_cycles]
+
+    return {
+        "analyzed_files": analyzed_files,
+        "entry_points": entry_points,
+        "module_deps": module_deps,
+        "cross_file_calls": cross_file_calls,
+        "taint_flows": formatted_flows,
+        "unguarded_sinks": sinks,
+        "recursion_cycles": cycles,
+        "sibling_parity": sibs,
+        "summary": {
+            "analyzed_files": len(analyzed_files),
+            "entry_points": len(entry_points),
+            "total_entry_points": total_entry_points,
+            "module_deps": len(module_deps),
+            "cross_file_calls": len(cross_file_calls),
+            "total_cross_file_calls": total_cross_file_calls,
+            "taint_flows": len(formatted_flows),
+            "total_taint_flows": total_taint_flows,
+            "unguarded_flows": sum(1 for f in formatted_flows if f["unguarded"]),
+            "unguarded_sinks": sum(1 for s in sinks if s["unguarded"]),
+            "total_unguarded_sinks": total_unguarded_sinks,
+            "total_sinks": len(all_sinks),
+            "recursion_cycles": len(cycles),
+            "total_cycles": total_cycles,
+            "sibling_diffs": len(sibs),
+            "total_sibling_diffs": total_sibling_diffs,
+            "truncated": {
+                "entry_points": total_entry_points > len(entry_points),
+                "cross_file_calls": len(cross_file_calls) >= max_call_chains,
+                "taint_flows": total_taint_flows > len(formatted_flows),
+                "sinks": len(all_sinks) > len(sinks),
+                "cycles": total_cycles > len(cycles),
+                "sibling_diffs": total_sibling_diffs > len(sibs),
+            },
+        },
+    }

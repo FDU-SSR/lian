@@ -8,6 +8,13 @@ from lian.config import config
 from lian.util.loader import Loader
 from lian.config.constants import (LIAN_SYMBOL_KIND)
 
+_AUTO_SKIP_DUNDER_METHODS = frozenset({
+    "__repr__", "__str__", "__eq__", "__ne__", "__lt__", "__le__",
+    "__gt__", "__ge__", "__hash__", "__len__", "__bool__", "%unit_init",
+    "%class_sinit",
+})
+
+
 @dataclasses.dataclass
 class EntryPointRule:
     lang: str = ""
@@ -16,21 +23,27 @@ class EntryPointRule:
     unit_name: str = ""
     method_id: int = -1
     method_list: list[str] = dataclasses.field(default_factory=list)
+    exclude_methods: frozenset[str] = dataclasses.field(default_factory=frozenset)
     exclude_paths: list[str] = dataclasses.field(default_factory=list)
     attrs: list[str] = dataclasses.field(default_factory=list)
     args: str = ""
     return_type: str = ""
+    exact_path: bool = False
+    is_explicit: bool = False
 
     def __post_init__(self):
         self.check_availability()
         if self.is_method_list_available and not isinstance(self.method_list, frozenset):
             self.method_list = frozenset(self.method_list)
+        if self.is_exclude_methods_available and not isinstance(self.exclude_methods, frozenset):
+            self.exclude_methods = frozenset(self.exclude_methods)
 
     def check_availability(self):
         self.is_lang_available = util.is_available(self.lang)
         self.is_unit_name_available = util.is_available(self.unit_name)
         self.is_unit_path_available = util.is_available(self.unit_path)
         self.is_method_list_available = util.is_available(self.method_list)
+        self.is_exclude_methods_available = util.is_available(self.exclude_methods)
         self.is_exclude_paths_available = util.is_available(self.exclude_paths)
         self.is_attrs_available = util.is_available(self.attrs)
         self.is_args_available = util.is_available(self.args)
@@ -43,6 +56,9 @@ class EntryPointGenerator:
         self.loader:Loader = loader
         self.entry_point_rules = []
         self.entry_point_results = set()
+        self._auto_entry_meta = {}
+        self._explicit_entry_ids = set()
+        self._explicit_entry_methods = False
         self._indexed_rule_count = -1
         self._generic_rules_by_lang = {}
         self._unit_name_exact_by_lang = {}
@@ -135,8 +151,27 @@ class EntryPointGenerator:
             except Exception as e:
                 util.error_and_quit(f"Failed to parse entry point file ({file_path}), error: {e}")
 
+    @staticmethod
+    def _normalize_list_option(value):
+        if not value:
+            return []
+        raw_items = [value] if isinstance(value, str) else list(value)
+        result = []
+        for item in raw_items:
+            for part in str(item).split(","):
+                cleaned = part.strip()
+                if cleaned:
+                    result.append(cleaned)
+        return result
+
     def _load_settings(self):
-        dirs = [self.options.default_settings]
+        entry_methods = self._normalize_list_option(getattr(self.options, "entry_methods", None))
+        scope_files = self._normalize_list_option(getattr(self.options, "scope_files", None))
+        auto_scope = bool(getattr(self.options, "auto_entry_on_scope", False))
+        self._explicit_entry_methods = bool(entry_methods)
+        has_dynamic_entries = bool(entry_methods or (auto_scope and scope_files))
+
+        dirs = [] if has_dynamic_entries else [self.options.default_settings]
         extra = getattr(self.options, "additional_settings", "")
         if extra and os.path.isdir(extra):
             dirs.append(extra)
@@ -152,9 +187,66 @@ class EntryPointGenerator:
                     continue
                 self._parse_config_file(full_path)
 
+        for spec in entry_methods:
+            if ":" in spec:
+                raw_path, method_name = spec.rsplit(":", 1)
+                method_name = method_name.strip().split(".")[-1]
+                unit_path = raw_path.strip().replace("\\", "/")
+                if not unit_path.startswith("/"):
+                    unit_path = unit_path.lstrip("./")
+                if method_name:
+                    self.entry_point_rules.append(
+                        EntryPointRule(
+                            unit_path=unit_path,
+                            method_list=[method_name],
+                            exact_path=True,
+                            is_explicit=True,
+                        )
+                    )
+            else:
+                method_name = spec.split(".")[-1]
+                if method_name:
+                    self.entry_point_rules.append(
+                        EntryPointRule(method_list=[method_name], is_explicit=True)
+                    )
+
+        if auto_scope and scope_files:
+            for sf in scope_files:
+                norm_sf = sf.replace("\\", "/")
+                if not norm_sf.startswith("/"):
+                    norm_sf = norm_sf.lstrip("./")
+                if norm_sf:
+                    self.entry_point_rules.append(
+                        EntryPointRule(
+                            unit_path=norm_sf,
+                            exclude_methods=_AUTO_SKIP_DUNDER_METHODS,
+                            exact_path=True,
+                        )
+                    )
+
+    @staticmethod
+    def _path_matches(rule_path: str, *candidates: str) -> bool:
+        rp = rule_path.replace("\\", "/").strip()
+        if not rp:
+            return False
+        is_abs = rp.startswith("/")
+        rp_clean = rp if is_abs else rp.lstrip("./")
+        for raw in candidates:
+            cp = (raw or "").replace("\\", "/")
+            if not cp:
+                continue
+            if is_abs:
+                if cp == rp_clean:
+                    return True
+            else:
+                if cp == rp_clean or cp.endswith("/" + rp_clean):
+                    return True
+        return False
+
     def filter_rule_by_unit_info(self, unit_info):
         self._ensure_rule_index()
-        unit_path = unit_info.unit_path
+        unit_path = unit_info.unit_path.replace("\\", "/")
+        orig_path = (getattr(unit_info, "original_path", "") or "").replace("\\", "/")
         unit_name = os.path.basename(unit_path)
         module_id = unit_info.module_id
         lang_keys = (unit_info.lang, "") if unit_info.lang else ("",)
@@ -163,9 +255,18 @@ class EntryPointGenerator:
         def _matches_unit(rule):
             if rule.unit_id >= 0 and rule.unit_id != module_id:
                 return False
-            if rule.is_unit_path_available and rule.unit_path not in unit_path:
-                return False
-            if rule.is_exclude_paths_available and any(ex in unit_path for ex in rule.exclude_paths):
+            if rule.is_unit_path_available:
+                if getattr(rule, "exact_path", False):
+                    if not self._path_matches(rule.unit_path, unit_path, orig_path):
+                        return False
+                else:
+                    rp = rule.unit_path.replace("\\", "/")
+                    if rp not in unit_path and (not orig_path or rp not in orig_path):
+                        return False
+            if rule.is_exclude_paths_available and any(
+                ex in unit_path or (orig_path and ex in orig_path)
+                for ex in rule.exclude_paths
+            ):
                 return False
             return True
 
@@ -191,6 +292,7 @@ class EntryPointGenerator:
     
     def check_rules(self, unit_info, unit_scope, candidate_rules):
         all_method_scopes = unit_scope.query_index_column_value("scope_kind", LIAN_SYMBOL_KIND.METHOD_KIND)
+        matched_ids = set()
         for scope in all_method_scopes:
             name = scope.name if util.is_available(scope.name) else ""
             attrs = scope.attrs if util.is_available(scope.attrs) else ""
@@ -198,6 +300,7 @@ class EntryPointGenerator:
             return_type = ""  # 同上
 
             matched = False
+            matched_explicit = False
             for rule in candidate_rules:
                 # 跳过已由 unit_id/unit_name/unit_path/lang 排除的规则（已在上一步处理）
 
@@ -205,12 +308,16 @@ class EntryPointGenerator:
                 if rule.method_id >= 0:
                     if rule.method_id == scope.stmt_id:
                         matched = True
+                        matched_explicit = bool(getattr(rule, "is_explicit", False))
                         break
                     else:
                         continue  # 此规则不匹配当前 method
 
                 # 检查 method_list（名称列表）
                 if rule.is_method_list_available and name not in rule.method_list:
+                    continue
+
+                if rule.is_exclude_methods_available and name in rule.exclude_methods:
                     continue
 
                 # 检查 attrs（全包含）
@@ -228,10 +335,45 @@ class EntryPointGenerator:
 
                 # 所有条件通过
                 matched = True
+                matched_explicit = bool(getattr(rule, "is_explicit", False))
                 break
 
             if matched:
-                self.entry_point_results.add(scope.stmt_id)
+                sid = int(scope.stmt_id)
+                matched_ids.add(sid)
+                self.entry_point_results.add(sid)
+                self._auto_entry_meta[sid] = (name, attrs)
+                if matched_explicit:
+                    self._explicit_entry_ids.add(sid)
+
+        # When explicit entry_methods point to an outer factory/builder function,
+        # include nested closure/handler functions defined inside it.
+        if self._explicit_entry_methods and matched_ids:
+            scope_parent = {}
+            for row in unit_scope:
+                rsid = getattr(row, "stmt_id", None)
+                rpid = getattr(row, "scope_id", None)
+                if util.is_available(rsid) and util.is_available(rpid):
+                    scope_parent[int(rsid)] = int(rpid)
+            for scope in all_method_scopes:
+                sid = int(scope.stmt_id)
+                if sid in matched_ids:
+                    continue
+                name = scope.name if util.is_available(scope.name) else ""
+                if not name or name.startswith("%") or name in _AUTO_SKIP_DUNDER_METHODS:
+                    continue
+                cur = int(scope.scope_id) if util.is_available(getattr(scope, "scope_id", None)) else -1
+                seen = {sid}
+                for _ in range(8):
+                    if cur <= 0 or cur in seen:
+                        break
+                    if cur in matched_ids:
+                        attrs = scope.attrs if util.is_available(scope.attrs) else ""
+                        self.entry_point_results.add(sid)
+                        self._auto_entry_meta[sid] = (name, attrs)
+                        break
+                    seen.add(cur)
+                    cur = scope_parent.get(cur, -1)
                 
     def collect_entry_points_from_unit_scope(self, unit_info, unit_scope):
         # Step 1: 预筛选与当前 unit_info 匹配的规则
@@ -241,6 +383,91 @@ class EntryPointGenerator:
             return
         # Step 2: 遍历方法，仅用候选规则判断
         self.check_rules(unit_info, unit_scope, candidate_rules)
+
+    def prune_auto_entries(self, loader):
+        """When using auto_entry_on_scope, drop internal helpers and rank top auto entries while pinning explicit ones."""
+        scope_files = self._normalize_list_option(getattr(self.options, "scope_files", None))
+        auto_scope = bool(getattr(self.options, "auto_entry_on_scope", False))
+        if not (auto_scope and scope_files):
+            return
+        if not self.entry_point_results:
+            return
+
+        explicit_ids = set(getattr(self, "_explicit_entry_ids", ()) or ())
+        callers_for_name = {}
+        unit_by_mid = {}
+        fanout = {}
+        body_size = {}
+        for mid in self.entry_point_results:
+            imid = int(mid)
+            try:
+                uid = int(loader.convert_stmt_id_to_unit_id(imid) or -1)
+            except Exception:
+                uid = -1
+            unit_by_mid[imid] = uid
+            try:
+                callees = loader.get_method_internal_callees(mid) or ()
+            except Exception:
+                callees = ()
+            fanout[imid] = len(callees)
+            for item in callees:
+                sid = getattr(item, "stmt_id", None)
+                if sid is None:
+                    continue
+                stmt = loader.get_stmt_gir(int(sid))
+                raw_name = str(getattr(stmt, "name", "") or "").strip() if stmt is not None else ""
+                if raw_name:
+                    callers_for_name.setdefault((uid, raw_name.rsplit(".", 1)[-1]), set()).add(imid)
+            try:
+                body_size[imid] = len(loader.convert_method_id_to_stmt_ids(mid) or ())
+            except Exception:
+                body_size[imid] = 0
+
+        pinned = []
+        auto_kept = []
+        for mid in sorted(self.entry_point_results):
+            imid = int(mid)
+            mname, attrs = self._auto_entry_meta.get(imid, ("", ""))
+            if not mname:
+                mname = str(loader.convert_method_id_to_method_name(mid) or "")
+            if imid in explicit_ids:
+                pinned.append((imid, mname, attrs))
+                continue
+            uid = unit_by_mid.get(imid, -1)
+            is_private = mname.startswith("_") and not (mname.startswith("__") and mname.endswith("__"))
+            other_callers = callers_for_name.get((uid, mname), set()) - {imid}
+            if is_private and other_callers:
+                continue
+            auto_kept.append((imid, mname, attrs))
+        if not pinned and not auto_kept:
+            auto_kept = [
+                (int(mid), *self._auto_entry_meta.get(int(mid), ("", "")))
+                for mid in sorted(self.entry_point_results)
+            ]
+
+        max_entries = int(getattr(self.options, "max_auto_entries", 40) or 0)
+        if max_entries > 0:
+            remaining = max(0, max_entries - len(pinned))
+            if remaining == 0:
+                auto_kept = []
+            elif len(auto_kept) > remaining:
+                def _rank(item):
+                    mid, mname, attrs = item
+                    is_dunder = mname.startswith("__") and mname.endswith("__")
+                    is_private = mname.startswith("_") and not is_dunder
+                    has_dec = bool(attrs and str(attrs).strip() and str(attrs).strip() != "[]")
+                    # Public/decorated orchestrators with calls first, then larger bodies, then private helpers.
+                    tier = 0 if (not is_private and not is_dunder) else (1 if is_dunder and mname == "__init__" else 2)
+                    return (tier, 0 if has_dec else 1, -fanout.get(mid, 0), -body_size.get(mid, 0), mid)
+
+                auto_kept.sort(key=_rank)
+                auto_kept = auto_kept[:remaining]
+
+        new_results = {mid for mid, _, _ in pinned} | {mid for mid, _, _ in auto_kept}
+        if new_results != self.entry_point_results:
+            self.entry_point_results = new_results
+            self.loader._entry_points_loader.save(self.entry_point_results, replace=True)
+            loader.export_entry_points()
 
     def save_results(self):
         self.loader.save_entry_points(self.entry_point_results)

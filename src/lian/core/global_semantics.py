@@ -5,6 +5,7 @@ import time
 
 import networkx as nx
 from lian.core.prelim_semantics import P2PrelimSemanticAnalysis
+from lian.core.prelim_semantics.analyzer import _merge_class_member_dicts
 from lian.util import util
 from lian.config import config
 from lian.config.constants import (
@@ -43,9 +44,24 @@ from lian.util.parallel import can_fork_parallel, run_fork_dynamic
 _P3_SHARDED_LOADERS = (
     "_state_flow_graph_p3_loader",
     "_callee_parameter_mapping_p3_loader",
-    "_class_id_to_members_loader",
     "_symbol_state_space_p3_loader",
 )
+
+_P3_SEED_METHOD_NAMES = frozenset({
+    "__init__",
+    "__new__",
+    "constructor",
+    "%class_sinit",
+    "%unit_init",
+})
+
+
+def _field_snap_count(val):
+    if isinstance(val, dict) and "__snapshots__" in val:
+        return len(val["__snapshots__"])
+    if isinstance(val, (set, list, tuple)):
+        return len(val)
+    return 1 if val is not None else 0
 
 
 def _p3_entry_worker(p3, worker_idx, num_workers, entry_iter):
@@ -53,13 +69,21 @@ def _p3_entry_worker(p3, worker_idx, num_workers, entry_iter):
     sharded_loaders = [getattr(p3.loader, name) for name in _P3_SHARDED_LOADERS]
     for loader_obj in sharded_loaders:
         loader_obj.begin_worker_shard(worker_idx, num_workers)
+    members_loader = p3.loader._class_id_to_members_loader
+    members_loader.begin_worker_shard(worker_idx, num_workers)
 
     p3.path_manager = PathManager()
     p3.caller_unknown_callee_edge = {}
     p3.loader._method_summary_instance_loader.method_summary_records = {}
+    p3.loader._state_flow_graph_p3_loader._entry_sfg_summary = {}
+    read_class_fields = {}
 
     for entry_point in entry_iter:
+        if p3._global_budget_exhausted():
+            break
         p3._analyze_single_entry(entry_point)
+        if p3._last_entry_read_class_fields:
+            read_class_fields[entry_point] = p3._last_entry_read_class_fields
 
     sharded_results = {
         name: loader_obj.finish_worker_shard()
@@ -67,6 +91,9 @@ def _p3_entry_worker(p3, worker_idx, num_workers, entry_iter):
     }
     return {
         "sharded_loaders": sharded_results,
+        "members_shard": members_loader.finish_worker_shard(),
+        "read_class_fields": read_class_fields,
+        "sfg_entry_summaries": dict(p3.loader._state_flow_graph_p3_loader._entry_sfg_summary),
         "paths": list(p3.path_manager.iter_paths()),
         "caller_unknown_callee_edge": p3.caller_unknown_callee_edge,
         "summary_instances": p3.loader._method_summary_instance_loader.method_summary_records,
@@ -87,10 +114,34 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         self.entry_summary_instances = {}
         self.entry_last_summary = {}
         self.entry_context_memo = {}
+        self._mutable_external_symbol_ids = set()
+        self._callee_memo_safe_cache = {}
+        self._global_start_time = time.monotonic()
+        self._global_budget_reported = False
         self._entry_start_time = 0.0
         self._entry_budget_reported = False
+        self._global_start_time = 0.0
+        self._global_budget_reported = False
+        self._last_entry_read_class_fields = set()
+
+    def _global_budget_exhausted(self):
+        limit = getattr(config, "MAX_GLOBAL_ANALYSIS_SECONDS", 0)
+        if limit <= 0 or self._global_start_time <= 0.0:
+            return False
+        elapsed = time.monotonic() - self._global_start_time
+        if elapsed <= limit:
+            return False
+        if not self._global_budget_reported:
+            self._global_budget_reported = True
+            util.warn(
+                f"[GlobalCap] Phase III analysis exceeded {limit}s ({elapsed:.1f}s elapsed); "
+                f"stopping remaining entries gracefully"
+            )
+        return True
 
     def _entry_budget_exhausted(self, entry_point, global_space):
+        if self._global_budget_exhausted():
+            return True
         if config.MAX_ENTRY_SECONDS <= 0 or self._entry_start_time <= 0.0:
             return False
         elapsed = time.monotonic() - self._entry_start_time
@@ -334,6 +385,8 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 entry_summary_instances=self.entry_summary_instances,
                 entry_last_summary=self.entry_last_summary,
                 entry_context_memo=self.entry_context_memo,
+                mutable_external_symbol_ids=self._mutable_external_symbol_ids,
+                callee_memo_safe_cache=self._callee_memo_safe_cache,
             )
 
             self.adjust_index_of_status_space(
@@ -377,6 +430,8 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             entry_summary_instances=self.entry_summary_instances,
             entry_last_summary=self.entry_last_summary,
             entry_context_memo=self.entry_context_memo,
+            mutable_external_symbol_ids=self._mutable_external_symbol_ids,
+            callee_memo_safe_cache=self._callee_memo_safe_cache,
         )
 
         frame.stmt_worklist = SimpleWorkList(graph = frame.cfg)
@@ -653,38 +708,132 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         self.entry_summary_instances.clear()
         self.entry_last_summary.clear()
         self.entry_context_memo.clear()
+        self._last_entry_read_class_fields = set(getattr(global_space, "_read_class_fields", ()) or ())
         need_gc = len(global_space) >= 200000
         del frame_stack, sfg, global_space
         if need_gc:
             gc.collect()
 
-    def _run_entries_parallel(self, entry_points, num_workers):
+    def _run_entry_wave_parallel(self, wave_entries, num_workers):
+        members_loader = self.loader._class_id_to_members_loader
         for name in _P3_SHARDED_LOADERS:
             getattr(self.loader, name).export()
+        members_loader.export()
 
         ordered_entries = sorted(
-            entry_points,
+            wave_entries,
             key=lambda ep: (-len(self.loader.convert_method_id_to_stmt_ids(ep)), ep),
         )
         self.loader.close()
         results = run_fork_dynamic(self, ordered_entries, _p3_entry_worker, num_workers)
 
         summary_loader = self.loader._method_summary_instance_loader
+        sfg_loader = self.loader._state_flow_graph_p3_loader
+        written_class_ids_so_far = set()
+        merged_conflicts = {}
+        pre_wave_counts = {}
+        read_fields_by_ep = {}
         max_next_state_id = get_global_state_id()
         for res in results:
             for name in _P3_SHARDED_LOADERS:
                 written, next_bundle_id = res["sharded_loaders"][name]
                 getattr(self.loader, name).merge_worker_shard(written, next_bundle_id)
+            written_members, members_next_bid = res["members_shard"]
+            if written_members:
+                for cid in written_members:
+                    if cid not in pre_wave_counts:
+                        pre_wave_counts[cid] = {
+                            k: _field_snap_count(v)
+                            for k, v in (members_loader.get_item_by_id(cid) or {}).items()
+                        }
+                conflicts = [cid for cid in written_members if cid in written_class_ids_so_far]
+                prev_snapshots = {}
+                for cid in conflicts:
+                    prev_val = merged_conflicts.get(cid)
+                    if prev_val is None:
+                        prev_val = members_loader.get_item_by_id(cid) or {}
+                    prev_snapshots[cid] = dict(prev_val)
+
+                members_loader.merge_worker_shard(written_members, members_next_bid)
+                for cid in conflicts:
+                    incoming = members_loader.get_item_by_id(cid) or {}
+                    merged_conflicts[cid] = _merge_class_member_dicts(prev_snapshots[cid], incoming)
+                written_class_ids_so_far.update(written_members.keys())
+            if res.get("read_class_fields"):
+                read_fields_by_ep.update(res["read_class_fields"])
+            if res.get("sfg_entry_summaries"):
+                sfg_loader._entry_sfg_summary.update(res["sfg_entry_summaries"])
             for call_path in res["paths"]:
                 self.path_manager.add_path(call_path)
             for caller_key, edges in res["caller_unknown_callee_edge"].items():
                 self.caller_unknown_callee_edge.setdefault(caller_key, set()).update(edges)
             if res["summary_instances"]:
+                if hasattr(summary_loader, "_ensure_restored"):
+                    summary_loader._ensure_restored()
                 summary_loader.method_summary_records.update(res["summary_instances"])
+                summary_loader._missing_ids.difference_update(res["summary_instances"].keys())
+                summary_loader._dirty = True
             if res["next_state_id"] > max_next_state_id:
                 max_next_state_id = res["next_state_id"]
 
+        for cid, merged_dict in merged_conflicts.items():
+            members_loader.save(cid, merged_dict)
+
         configure_state_id_stride(max_next_state_id, 1)
+        grown_fields = {
+            (cid, fname)
+            for cid, prev_map in pre_wave_counts.items()
+            for fname, val in (members_loader.get_item_by_id(cid) or {}).items()
+            if _field_snap_count(val) > prev_map.get(fname, 0)
+        }
+        if not grown_fields:
+            return []
+        return [
+            ep for ep in wave_entries
+            if read_fields_by_ep.get(ep) and (read_fields_by_ep[ep] & grown_fields)
+        ]
+
+    def _run_entries_parallel(self, entry_points, num_workers):
+        seed_entries = []
+        member_entries = []
+        for ep in entry_points:
+            cid = self.loader.convert_method_id_to_class_id(ep) or -1
+            mname = str(self.loader.convert_method_id_to_method_name(ep) or "")
+            if cid <= 0 or mname in _P3_SEED_METHOD_NAMES:
+                seed_entries.append(ep)
+            else:
+                member_entries.append(ep)
+
+        def _run_wave(wave):
+            if not wave:
+                return
+            wave_workers = min(num_workers, len(wave))
+            wave_stmts = sum(len(self.loader.convert_method_id_to_stmt_ids(ep) or ()) for ep in wave)
+            if wave_workers > 1 and len(wave) >= 4 and wave_stmts >= 150:
+                if self._global_budget_exhausted():
+                    return
+                stale = self._run_entry_wave_parallel(wave, wave_workers)
+                for _ in range(2):
+                    if not stale or self._global_budget_exhausted():
+                        break
+                    stale_workers = min(num_workers, len(stale))
+                    stale_stmts = sum(len(self.loader.convert_method_id_to_stmt_ids(ep) or ()) for ep in stale)
+                    if stale_workers > 1 and len(stale) >= 4 and stale_stmts >= 150:
+                        stale = self._run_entry_wave_parallel(stale, stale_workers)
+                    else:
+                        for ep in stale:
+                            if self._global_budget_exhausted():
+                                break
+                            self._analyze_single_entry(ep)
+                        break
+            else:
+                for ep in wave:
+                    if self._global_budget_exhausted():
+                        break
+                    self._analyze_single_entry(ep)
+
+        _run_wave(seed_entries)
+        _run_wave(member_entries)
 
     def run(self):
         verbose = not self.options.quiet and getattr(self.options, "output_format", "text") == "text"
@@ -693,18 +842,88 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
 
         if not self.options.enable_p2:
             self.max_analysis_round = config.MAX_ANALYSIS_ROUND_FOR_PRELIM_ANALYSIS
-        
+
+        self._mutable_external_symbol_ids = set()
+        self._callee_memo_safe_cache = {}
+        self._global_start_time = time.monotonic()
+        self._global_budget_reported = False
+        for mid in (self.loader.get_all_method_ids() or ()):
+            try:
+                du = self.loader.get_method_def_use_summary(mid)
+            except Exception:
+                continue
+            if du is not None and du.defined_external_symbol_ids:
+                self._mutable_external_symbol_ids.update(du.defined_external_symbol_ids)
+
         entry_points = sorted(self.loader.get_entry_points() or ())
         num_workers = can_fork_parallel(self.options.cores, len(entry_points))
+        if num_workers > 1 and (
+            len(entry_points) < 8
+            or sum(len(self.loader.convert_method_id_to_stmt_ids(ep) or ()) for ep in entry_points) < 300
+        ):
+            num_workers = 1
         if num_workers > 1:
             self._run_entries_parallel(entry_points, num_workers)
         else:
-            entry_count = len(entry_points)
-            for entry_index, entry_point in enumerate(entry_points, start=1):
+            seed_entries = []
+            member_entries = []
+            for ep in entry_points:
+                cid = self.loader.convert_method_id_to_class_id(ep) or -1
+                mname = str(self.loader.convert_method_id_to_method_name(ep) or "")
+                if cid <= 0 or mname in _P3_SEED_METHOD_NAMES:
+                    seed_entries.append(ep)
+                else:
+                    member_entries.append(ep)
+            ordered = seed_entries + member_entries
+            entry_count = len(ordered)
+            for idx, entry_point in enumerate(seed_entries, start=1):
+                if self._global_budget_exhausted():
+                    break
                 if verbose:
-                    print(f"[P3] entry {entry_index}/{entry_count} started: {entry_point}")
+                    print(f"[P3] entry {idx}/{entry_count} started: {entry_point}")
                 self._analyze_single_entry(entry_point)
                 if verbose:
-                    print(f"[P3] entry {entry_index}/{entry_count} completed: {entry_point}")
+                    print(f"[P3] entry {idx}/{entry_count} completed: {entry_point}")
+
+            members_loader = self.loader._class_id_to_members_loader
+            all_class_ids = set()
+            for ep in member_entries:
+                cid = self.loader.convert_method_id_to_class_id(ep) or -1
+                if cid > 0:
+                    all_class_ids.add(cid)
+            if hasattr(members_loader, "_live_members"):
+                all_class_ids.update(members_loader._live_members.keys())
+
+            def _snapshot_counts():
+                counts = {}
+                for cid in all_class_ids:
+                    md = members_loader.get_item_by_id(cid) or {}
+                    counts[cid] = {fname: _field_snap_count(val) for fname, val in md.items()}
+                return counts
+
+            for round_idx in range(3):
+                if self._global_budget_exhausted():
+                    break
+                pre_counts = _snapshot_counts() if member_entries else {}
+                for offset, entry_point in enumerate(member_entries, start=len(seed_entries) + 1):
+                    if self._global_budget_exhausted():
+                        break
+                    if verbose:
+                        print(f"[P3] entry {offset}/{entry_count} (round {round_idx + 1}) started: {entry_point}")
+                    self._analyze_single_entry(entry_point)
+                    if verbose:
+                        print(f"[P3] entry {offset}/{entry_count} (round {round_idx + 1}) completed: {entry_point}")
+                if not member_entries or round_idx >= 2:
+                    break
+                all_class_ids.update(
+                    members_loader._live_members.keys() if hasattr(members_loader, "_live_members") else ()
+                )
+                grew = any(
+                    _field_snap_count(val) > pre_counts.get(cid, {}).get(fname, 0)
+                    for cid in all_class_ids
+                    for fname, val in (members_loader.get_item_by_id(cid) or {}).items()
+                )
+                if not grew:
+                    break
 
         self.loader.save_call_paths_p3(self.path_manager.paths)

@@ -747,21 +747,18 @@ class StmtStatesBase:
             return s.states
         return set()
 
-    def copy_on_write_arg_state(
+    def resolve_latest_arg_state_index(
         self,
         stmt_id,
-        stmt,
         status: StmtStatus,
         old_arg_state_index,
-        old_to_new_arg_state,
         old_to_latest_old_arg_state,
         available_state_indexes_cache=None,
     ):
-        if old_arg_state_index in old_to_new_arg_state:
-            return old_to_new_arg_state[old_arg_state_index]
-
         available_state_indexes = None
         available_defined_states = None
+        unchanged_state_indexes = None
+        required_state_indexes = None
         if available_state_indexes_cache is not None:
             available_state_indexes = available_state_indexes_cache.get(
                 "available_state_indexes"
@@ -778,6 +775,12 @@ class StmtStatesBase:
                 available_state_indexes_cache["available_state_indexes"] = (
                     available_state_indexes
                 )
+            unchanged_state_indexes = available_state_indexes_cache.setdefault(
+                "unchanged_state_indexes", set()
+            )
+            required_state_indexes = available_state_indexes_cache.setdefault(
+                "required_state_indexes", set()
+            )
         else:
             available_defined_states = self.frame.state_bit_vector_manager.explain(
                 status.in_state_bits
@@ -791,10 +794,40 @@ class StmtStatesBase:
             available_defined_states,
             old_to_latest_old_arg_state,
             available_state_indexes=available_state_indexes,
+            unchanged_state_indexes=unchanged_state_indexes,
+            required_state_indexes=required_state_indexes,
         )
         if not latest_old_arg_indexes:
             return -1
-        latest_old_arg_index = next(iter(latest_old_arg_indexes))
+        return next(iter(latest_old_arg_indexes))
+
+    def copy_on_write_arg_state(
+        self,
+        stmt_id,
+        stmt,
+        status: StmtStatus,
+        old_arg_state_index,
+        old_to_new_arg_state,
+        old_to_latest_old_arg_state,
+        available_state_indexes_cache=None,
+        pre_resolved_latest_index=-1,
+    ):
+        if old_arg_state_index in old_to_new_arg_state:
+            return old_to_new_arg_state[old_arg_state_index]
+
+        latest_old_arg_index = (
+            pre_resolved_latest_index
+            if pre_resolved_latest_index >= 0
+            else self.resolve_latest_arg_state_index(
+                stmt_id,
+                status,
+                old_arg_state_index,
+                old_to_latest_old_arg_state,
+                available_state_indexes_cache,
+            )
+        )
+        if latest_old_arg_index == -1:
+            return -1
         new_arg_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, latest_old_arg_index, stmt)
         old_to_new_arg_state[old_arg_state_index] = new_arg_state_index
         status.defined_states.add(new_arg_state_index)

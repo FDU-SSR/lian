@@ -465,7 +465,7 @@ class LangAnalysis:
             return 1
         if (
             requested <= 1
-            or unit_count < 4
+            or unit_count < 24
             or (self.options.debug and self.options.print_stmts)
             or getattr(self.options, "event_handlers", None)
             or type(self.event_manager) is not EventManager

@@ -203,7 +203,7 @@ def read_from_this_class(data: EventData):
     if class_id is None or class_id <= 0:
         data.out_data.receiver_states = receiver_states
         return er.config_continue_event_processing(app_return)
-    class_members = loader.convert_class_id_to_members(class_id)
+    class_members = None
     rebuilt_by_snap = {}
     for each_field_state_index in field_states:
         each_field_state = space[each_field_state_index]
@@ -215,6 +215,13 @@ def read_from_this_class(data: EventData):
         if entry_members is not None and (class_id, field_name) in entry_members:
             result.update(entry_members[(class_id, field_name)])
             continue
+        read_fields = getattr(space, "_read_class_fields", None)
+        if read_fields is None:
+            read_fields = set()
+            space._read_class_fields = read_fields
+        read_fields.add((class_id, field_name))
+        if class_members is None:
+            class_members = loader.convert_class_id_to_members(class_id)
         if field_name in class_members:
             stored = class_members.get(field_name)
             if isinstance(stored, dict) and "__snapshots__" in stored:

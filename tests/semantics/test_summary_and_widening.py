@@ -1235,6 +1235,9 @@ class TestSummaryAndWidening(unittest.TestCase):
             convert_method_id_to_method_name=lambda mid: f"fn_{mid}",
             get_method_decl_parameters=lambda _mid: MethodDeclParameters(),
             get_method_def_use_summary=lambda _mid: None,
+            convert_method_id_to_stmt_ids=lambda _mid: (),
+            get_method_internal_callees=lambda _mid: (),
+            get_stmt_gir=lambda _sid: None,
             save_parameter_mapping_p3=lambda _cs, _m: None,
             get_method_summary_instance=lambda _cid: None,
             is_method_decl=lambda mid: mid == 888,
@@ -2201,7 +2204,10 @@ class TestSummaryAndWidening(unittest.TestCase):
             )
         # Caller's old_to_latest dict was populated (not discarded by util.is_empty rebind)
         self.assertIn(shared_leaf_idx, old_to_latest)
-        self.assertEqual(len(avail_cache), 1)
+        self.assertEqual(
+            set(avail_cache.keys()),
+            {"available_state_indexes", "unchanged_state_indexes", "required_state_indexes"},
+        )
         # All 5 args must share the exact same single resolved copy of shared_leaf_v2_idx
         resolved_leaf_targets = {
             next(iter(space[old_to_new[m.arg_index_in_space]].fields["leaf"]))

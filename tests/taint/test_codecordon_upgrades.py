@@ -1,0 +1,428 @@
+"""Unit tests for Lian taint precision, guard analysis, global budget, and route parity upgrades."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from lian.config import config
+from lian.main import Lian
+from lian.taint.guard_analysis import _classify_sink_stmt, _method_decorator_guards
+from lian.taint.taint_analysis import TaintAnalysis
+from lian_skill_runtime import api
+
+
+class TestLianCodecordonUpgrades(unittest.TestCase):
+    def _run_slice(self, files: dict[str, str], lang: str, target_files: list[str], **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = root / "repo"
+            for rel, content in files.items():
+                fp = proj / rel
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text(content, encoding="utf-8")
+            ws = root / "ws"
+            res = api.extract_security_slice(
+                str(proj),
+                lang,
+                workspace=ws,
+                target_files=target_files,
+                auto_entry_on_scope=True,
+                taint_entry_params=True,
+                enable_context_budget=True,
+                timeout=60,
+                **kw,
+            )
+            self.assertEqual(res["status"], "ok", res)
+            return res
+
+    def test_decorator_guard_marks_is_security_guard_true(self):
+        row = SimpleNamespace(stmt_id=10, attrs="['login_required']")
+        loader = SimpleNamespace(
+            convert_stmt_id_to_unit_id=lambda _mid: 1,
+            get_unit_scope_hierarchy=lambda _uid: [row],
+            convert_module_id_to_module_info=lambda _uid: SimpleNamespace(original_path="/repo/views.py", unit_path="/repo/views.py"),
+            get_stmt_gir=lambda _mid: SimpleNamespace(start_row=5),
+        )
+        guards = _method_decorator_guards(loader, 10, {})
+        self.assertEqual(len(guards), 1)
+        self.assertEqual(guards[0]["kind"], "decorator_guard")
+        self.assertTrue(guards[0]["is_security_guard"])
+
+    def test_auto_entry_param_source_filters_typed_bool_int_without_nameerror(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "app.py"
+            fp.write_text("def handle(flag: bool, count: int, name: str):\n    return name\n", encoding="utf-8")
+            stmt = SimpleNamespace(data_type="", default_value="", start_row=0)
+            node = SimpleNamespace(node_type=3, name="parameter_decl", def_stmt_id=10, stmt=stmt)
+            # Build minimal mock TaintAnalysis without full Lian init
+            ta = TaintAnalysis.__new__(TaintAnalysis)
+            ta.options = SimpleNamespace(taint_entry_params=True)
+            ta.current_entry_point = 1
+            ta.loader = SimpleNamespace(
+                convert_stmt_id_to_method_id=lambda _s: 1,
+                convert_stmt_id_to_unit_id=lambda _s: 1,
+                convert_module_id_to_module_info=lambda _u: SimpleNamespace(original_path=str(fp), unit_path=str(fp)),
+            )
+            from lian.config.constants import SFG_NODE_KIND
+            node.node_type = SFG_NODE_KIND.STMT
+            ta.get_stmt_define_symbol_and_states_node = lambda n: (SimpleNamespace(name="flag"), [])
+            self.assertFalse(ta._is_auto_entry_param_source(node))
+            ta.get_stmt_define_symbol_and_states_node = lambda n: (SimpleNamespace(name="count"), [])
+            self.assertFalse(ta._is_auto_entry_param_source(node))
+            ta.get_stmt_define_symbol_and_states_node = lambda n: (SimpleNamespace(name="name"), [])
+            self.assertTrue(ta._is_auto_entry_param_source(node))
+
+    def test_js_regexp_exec_produces_zero_cmdi_flows_and_sinks(self):
+        res = self._run_slice(
+            {
+                "app.js": (
+                    "function parse(input) {\n"
+                    "  const re = /^[a-z]+$/;\n"
+                    "  const m = re.exec(input);\n"
+                    "  const m2 = /foo(\\d+)/.exec(input);\n"
+                    "  return [m, m2];\n"
+                    "}\n"
+                )
+            },
+            "javascript",
+            ["app.js"],
+        )
+        data = res.get("data") or res
+        cmdi_flows = [f for f in data.get("taint_flows", []) if f.get("vuln_type") == "command_injection"]
+        cmdi_sinks = [s for s in data.get("unguarded_sinks", []) if s.get("vuln_type") == "command_injection"]
+        self.assertEqual(cmdi_flows, [])
+        self.assertEqual(cmdi_sinks, [])
+
+    def test_go_parameterized_sql_safe_vs_concat_fires_and_syscall_exec(self):
+        res = self._run_slice(
+            {
+                "main.go": (
+                    "package main\n"
+                    "import (\"context\"; \"database/sql\"; \"syscall\")\n"
+                    "func safeQuery(ctx context.Context, db *sql.DB, name string) {\n"
+                    "  db.ExecContext(ctx, \"INSERT INTO users(name) VALUES (?)\", name)\n"
+                    "}\n"
+                    "func badQuery(db *sql.DB, name string) {\n"
+                    "  q := \"SELECT * FROM users WHERE name = '\" + name + \"'\"\n"
+                    "  db.Query(q)\n"
+                    "}\n"
+                    "func runBin(bin string) {\n"
+                    "  syscall.Exec(bin, nil, nil)\n"
+                    "}\n"
+                )
+            },
+            "go",
+            ["main.go"],
+        )
+        data = res.get("data") or res
+        sinks = data.get("unguarded_sinks", [])
+        safe_hits = [s for s in sinks if s.get("method") == "safeQuery" and s.get("vuln_type") == "sql_injection"]
+        bad_hits = [s for s in sinks if s.get("method") == "badQuery" and s.get("vuln_type") == "sql_injection"]
+        sys_sql_hits = [s for s in sinks if "syscall.Exec" in str(s.get("call")) and s.get("vuln_type") == "sql_injection"]
+        self.assertEqual(safe_hits, [], f"Parameterized SQL should be filtered: {safe_hits}")
+        self.assertTrue(bad_hits, f"Dynamic SQL should still fire: {sinks}")
+        self.assertEqual(sys_sql_hits, [], f"syscall.Exec must not be sql_injection: {sys_sql_hits}")
+
+    def test_go_openfile_o_nofollow_recognized_as_guarded(self):
+        res = self._run_slice(
+            {
+                "logger.go": (
+                    "package main\n"
+                    "import (\"os\"; \"syscall\")\n"
+                    "func writeLogSafe(msg string) error {\n"
+                    "  f, err := os.OpenFile(\"logs.txt\", os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600)\n"
+                    "  if err != nil { return err }\n"
+                    "  defer f.Close()\n"
+                    "  _, err = f.WriteString(msg)\n"
+                    "  return err\n"
+                    "}\n"
+                )
+            },
+            "go",
+            ["logger.go"],
+        )
+        data = res.get("data") or res
+        open_sinks = [s for s in data.get("unguarded_sinks", []) if "OpenFile" in str(s.get("call"))]
+        for s in open_sinks:
+            self.assertFalse(s.get("unguarded"), f"O_NOFOLLOW OpenFile should be guarded: {s}")
+
+    def test_function_level_sibling_route_parity_catches_missing_auth(self):
+        res = self._run_slice(
+            {
+                "views.py": (
+                    "def login_required(fn):\n"
+                    "    return fn\n\n"
+                    "@login_required\n"
+                    "def route_a(request):\n"
+                    "    return 'a'\n\n"
+                    "@login_required\n"
+                    "def route_b(request):\n"
+                    "    return 'b'\n\n"
+                    "@login_required\n"
+                    "def route_c(request):\n"
+                    "    return 'c'\n\n"
+                    "def route_unprotected(request):\n"
+                    "    return 'open'\n"
+                )
+            },
+            "python",
+            ["views.py"],
+        )
+        data = res.get("data") or res
+        sibs = data.get("sibling_parity", [])
+        hit = [s for s in sibs if s.get("target_class") == "<func:route_unprotected>"]
+        self.assertTrue(hit, f"Expected function-level route parity gap for route_unprotected, got {sibs}")
+
+    def test_security_slice_does_not_truncate_at_15_sinks(self):
+        lines = ["import os"]
+        for i in range(20):
+            lines.append(f"def fn_{i}(x):")
+            lines.append(f"    return os.system(x)")
+        res = self._run_slice({"many.py": "\n".join(lines) + "\n"}, "python", ["many.py"])
+        data = res.get("data") or res
+        self.assertGreater(len(data.get("unguarded_sinks", [])), 15)
+
+    def test_go_exec_command_shell_c_still_fires_while_fixed_binary_suppressed(self):
+        res = self._run_slice(
+            {
+                "cmd.go": (
+                    "package main\n"
+                    "import (\"os/exec\")\n"
+                    "func badShell(userCmd string) {\n"
+                    "  exec.Command(\"sh\", \"-c\", userCmd)\n"
+                    "}\n"
+                    "func safeBin(userPath string) {\n"
+                    "  exec.Command(\"pdftotext\", userPath, \"-\")\n"
+                    "}\n"
+                )
+            },
+            "go",
+            ["cmd.go"],
+        )
+        data = res.get("data") or res
+        cmdi_flows = [f for f in data.get("taint_flows", []) if f.get("vuln_type") == "command_injection"]
+        cmdi_sinks = [s for s in data.get("unguarded_sinks", []) if s.get("vuln_type") == "command_injection"]
+        bad_sinks = [s for s in cmdi_sinks if s.get("method") == "badShell"]
+        safe_flows = [f for f in cmdi_flows if "pdftotext" in str(f.get("sink_code", ""))]
+        self.assertTrue(bad_sinks, f"exec.Command('sh', '-c', ...) must fire: {cmdi_sinks}")
+        self.assertEqual(safe_flows, [], f"Fixed binary exec.Command must not produce CMDi flow: {safe_flows}")
+
+    def test_global_budget_exhausted_stops_gracefully(self):
+        import time
+        from lian.core.global_semantics import P3GlobalSemanticAnalysis
+        old_limit = config.MAX_GLOBAL_ANALYSIS_SECONDS
+        try:
+            config.MAX_GLOBAL_ANALYSIS_SECONDS = 1
+            gs = P3GlobalSemanticAnalysis.__new__(P3GlobalSemanticAnalysis)
+            gs._global_start_time = time.monotonic()
+            gs._global_budget_reported = False
+            self.assertFalse(gs._global_budget_exhausted())
+            gs._global_start_time = time.monotonic() - 5.0
+            self.assertTrue(gs._global_budget_exhausted())
+            self.assertTrue(gs._global_budget_reported)
+        finally:
+            config.MAX_GLOBAL_ANALYSIS_SECONDS = old_limit
+
+    def test_login_required_does_not_guard_sqli_flow_or_sink(self):
+        res = self._run_slice(
+            {
+                "views.py": (
+                    "import sqlite3\n\n"
+                    "def login_required(fn):\n"
+                    "    return fn\n\n"
+                    "@login_required\n"
+                    "def find_user(username):\n"
+                    "    conn = sqlite3.connect(':memory:')\n"
+                    "    cursor = conn.cursor()\n"
+                    "    query = \"SELECT * FROM users WHERE name = '\" + username + \"'\"\n"
+                    "    return cursor.execute(query)\n"
+                )
+            },
+            "python",
+            ["views.py"],
+        )
+        data = res.get("data") or res
+        sqli_flows = [f for f in data.get("taint_flows", []) if f.get("vuln_type") == "sql_injection"]
+        sqli_sinks = [s for s in data.get("unguarded_sinks", []) if s.get("vuln_type") == "sql_injection"]
+        self.assertTrue(sqli_flows, f"Expected SQLi taint flow, got {data.get('taint_flows')}")
+        self.assertTrue(sqli_sinks, f"Expected SQLi sink, got {data.get('unguarded_sinks')}")
+        self.assertTrue(all(f.get("unguarded") is True for f in sqli_flows), sqli_flows)
+        self.assertTrue(all(s.get("unguarded") is True for s in sqli_sinks), sqli_sinks)
+
+    def test_realpath_without_boundary_check_keeps_path_traversal_unguarded(self):
+        res = self._run_slice(
+            {
+                "files.py": (
+                    "import os\n\n"
+                    "def read_user_file(user_path):\n"
+                    "    resolved = os.path.realpath(user_path)\n"
+                    "    return open(resolved).read()\n"
+                )
+            },
+            "python",
+            ["files.py"],
+        )
+        data = res.get("data") or res
+        pt_flows = [f for f in data.get("taint_flows", []) if f.get("vuln_type") == "path_traversal"]
+        pt_sinks = [s for s in data.get("unguarded_sinks", []) if s.get("vuln_type") == "path_traversal"]
+        self.assertTrue(pt_flows, f"Expected path_traversal flow through realpath, got {data.get('taint_flows')}")
+        self.assertTrue(pt_sinks, f"Expected path_traversal sink, got {data.get('unguarded_sinks')}")
+        self.assertTrue(all(f.get("unguarded") is True for f in pt_flows), pt_flows)
+        self.assertTrue(all(s.get("unguarded") is True for s in pt_sinks), pt_sinks)
+
+    def test_self_private_check_helper_with_commonpath_guards_unbound_path_flow(self):
+        from lian.config.constants import LIAN_SYMBOL_KIND
+        from lian.taint.guard_analysis import enrich_flow_with_guards
+
+        res = self._run_slice(
+            {
+                "handler.py": (
+                    "import os\n\n"
+                    "class ContentHandler:\n"
+                    "    def _check_content_path(self, path):\n"
+                    "        base = '/srv/data'\n"
+                    "        real = os.path.realpath(path)\n"
+                    "        if os.path.commonpath([base, real]) != base:\n"
+                    "            raise ValueError('outside root')\n"
+                    "        return real\n\n"
+                    "    def read_content(self, user_path):\n"
+                    "        self._check_content_path(user_path)\n"
+                    "        return open(user_path).read()\n"
+                )
+            },
+            "python",
+            ["handler.py"],
+        )
+        data = res.get("data") or res
+        pt_flows = [f for f in data.get("taint_flows", []) if f.get("vuln_type") == "path_traversal"]
+        pt_sinks = [s for s in data.get("unguarded_sinks", []) if s.get("vuln_type") == "path_traversal"]
+        self.assertTrue(pt_flows, f"Expected path_traversal flow, got {data.get('taint_flows')}")
+        self.assertTrue(all(f.get("unguarded") is False for f in pt_flows), pt_flows)
+        self.assertTrue(all(s.get("unguarded") is False for s in pt_sinks), pt_sinks)
+
+        # Also verify explicitly when P3 call sites are completely empty (unbound self.)
+        import networkx as nx
+        cfg = nx.DiGraph()
+        cfg.add_edge(10, 11)
+        stmts = {
+            10: SimpleNamespace(operation="object_call_stmt", receiver="%this", name="_check_content_path", target="%v1", positional_args=["user_path"], named_args=None, start_row=10),
+            11: SimpleNamespace(operation="call_stmt", receiver="", name="open", target="%v2", positional_args=["user_path"], named_args=None, start_row=11),
+            20: SimpleNamespace(operation="object_call_stmt", receiver="os.path", name="commonpath", target="%v3", positional_args=["[base, real]"], named_args=None, start_row=5),
+        }
+        sh = [
+            SimpleNamespace(scope_kind=LIAN_SYMBOL_KIND.CLASS_KIND, stmt_id=1, scope_id=-1, name="ContentHandler", attrs=""),
+            SimpleNamespace(scope_kind=LIAN_SYMBOL_KIND.METHOD_KIND, stmt_id=100, scope_id=1, name="read_content", attrs=""),
+            SimpleNamespace(scope_kind=LIAN_SYMBOL_KIND.METHOD_KIND, stmt_id=200, scope_id=1, name="_check_content_path", attrs=""),
+        ]
+        loader = SimpleNamespace(
+            convert_stmt_id_to_method_id=lambda sid: 200 if sid == 20 else 100,
+            convert_stmt_id_to_unit_id=lambda _sid: 1,
+            convert_unit_id_to_method_ids=lambda _uid: [100, 200],
+            convert_method_id_to_method_name=lambda mid: "read_content" if mid == 100 else "_check_content_path",
+            convert_method_id_to_stmt_ids=lambda mid: [20] if mid == 200 else [10, 11],
+            convert_module_id_to_module_info=lambda _uid: SimpleNamespace(original_path="/repo/handler.py", unit_path="/repo/handler.py"),
+            get_unit_scope_hierarchy=lambda _uid: sh,
+            get_call_sites_by_caller_in_p3=lambda _mid: (),
+            get_method_cfg=lambda _mid: cfg,
+            get_stmt_gir=lambda sid: stmts.get(sid),
+        )
+        enriched = enrich_flow_with_guards(
+            loader,
+            {"vuln_type": "path_traversal", "sink_stmt_id": 11, "data_flow": [{"stmt_id": 11}]},
+        )
+        self.assertFalse(enriched["unguarded"], enriched)
+
+    def test_extract_security_slice_defaults(self):
+        import inspect
+        from lian_skill_runtime.agent.queries import QueryService
+
+        sig = inspect.signature(api.extract_security_slice)
+        self.assertEqual(sig.parameters["max_taint_flows"].default, 100)
+        self.assertEqual(sig.parameters["max_sibling_diffs"].default, 40)
+        qsig = inspect.signature(QueryService.security_slice)
+        self.assertEqual(qsig.parameters["max_taint_flows"].default, 100)
+        self.assertEqual(qsig.parameters["max_sibling_diffs"].default, 40)
+
+    def test_path_resolve_with_is_relative_to_and_relative_to_guards_vs_resolve_alone(self):
+        from lian.taint.guard_analysis import extract_cfg_guards_for_stmt
+
+        res = self._run_slice(
+            {
+                "paths.py": (
+                    "from pathlib import Path\n\n"
+                    "def unguarded_resolve_only(user_path):\n"
+                    "    p = (Path('/srv/data') / user_path).resolve()\n"
+                    "    return open(p).read()\n\n"
+                    "def guarded_not_is_relative_to(user_path):\n"
+                    "    base = Path('/srv/data').resolve()\n"
+                    "    p = (base / user_path).resolve()\n"
+                    "    if not p.is_relative_to(base):\n"
+                    "        raise ValueError('bad')\n"
+                    "    return open(p).read()\n\n"
+                    "def guarded_if_is_relative_to_short_var(user_path):\n"
+                    "    base = Path('/srv/data').resolve()\n"
+                    "    p = (base / user_path).resolve()\n"
+                    "    if p.is_relative_to(base):\n"
+                    "        return open(p).read()\n"
+                    "    raise ValueError('bad')\n\n"
+                    "def guarded_relative_to(user_path):\n"
+                    "    base = Path('/srv/data').resolve()\n"
+                    "    p = (base / user_path).resolve()\n"
+                    "    p.relative_to(base)\n"
+                    "    return open(p).read()\n"
+                )
+            },
+            "python",
+            ["paths.py"],
+        )
+        data = res.get("data") or res
+        sinks_by_method = {}
+        for s in data.get("unguarded_sinks", []):
+            if s.get("vuln_type") == "path_traversal":
+                sinks_by_method.setdefault(s.get("method"), []).append(s)
+        self.assertTrue(sinks_by_method.get("unguarded_resolve_only"), sinks_by_method)
+        self.assertTrue(all(s.get("unguarded") is True for s in sinks_by_method["unguarded_resolve_only"]))
+        for m in ("guarded_not_is_relative_to", "guarded_if_is_relative_to_short_var", "guarded_relative_to"):
+            self.assertTrue(sinks_by_method.get(m), f"Missing sink for {m}: {sinks_by_method}")
+            self.assertTrue(
+                all(s.get("unguarded") is False for s in sinks_by_method[m]),
+                f"{m} should be guarded: {sinks_by_method[m]}",
+            )
+
+        flows = [f for f in data.get("taint_flows", []) if f.get("vuln_type") == "path_traversal"]
+        resolve_only_flows = [f for f in flows if ":5" in str(f.get("sink"))]
+        self.assertTrue(resolve_only_flows, f"Expected Path.resolve()-only taint flow, got {flows}")
+        self.assertTrue(all(f.get("unguarded") is True for f in resolve_only_flows), resolve_only_flows)
+        guarded_flows = [f for f in flows if ":5" not in str(f.get("sink"))]
+        self.assertTrue(all(f.get("unguarded") is False for f in guarded_flows), guarded_flows)
+
+        # Direct unit check for short identifier relevance on `if p.is_relative_to(base):` -> `open(p)`
+        import networkx as nx
+        cfg = nx.DiGraph()
+        cfg.add_edge(10, 11, weight=1)
+        cfg.add_edge(10, 12, weight=2)
+        stmts = {
+            10: SimpleNamespace(operation="if_stmt", condition="p.is_relative_to(base)", start_row=1),
+            11: SimpleNamespace(operation="call_stmt", name="open", target="%v1", positional_args=["p"], named_args=None, start_row=2),
+            12: SimpleNamespace(operation="return_stmt", name="", start_row=3),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "short_var.py"
+            fp.write_text("def f(p, base):\n    if p.is_relative_to(base):\n        return open(p)\n    return None\n", encoding="utf-8")
+            loader = SimpleNamespace(
+                convert_stmt_id_to_method_id=lambda _sid: 1,
+                convert_stmt_id_to_unit_id=lambda _sid: 1,
+                convert_module_id_to_module_info=lambda _uid: SimpleNamespace(original_path=str(fp), unit_path=str(fp)),
+                get_method_cfg=lambda _mid: cfg,
+                get_stmt_gir=lambda sid: stmts.get(sid),
+            )
+            guards = extract_cfg_guards_for_stmt(loader, 11, vuln_type="path_traversal")
+            self.assertTrue(any(g["kind"] == "cfg_branch_guard" and g["is_security_guard"] for g in guards), guards)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -374,6 +374,79 @@ class ClassIDToMethodInfoLoader(UnitLevelLoader):
 class ClassIDToMembersLoader(GeneralLoader):
     supports_active_unflatten = True
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._live_members = {}
+        self._dirty_ids = set()
+        self._member_snap_keys = {}
+
+    def _clear_live_state(self, item_ids=None):
+        if item_ids is None:
+            self._live_members.clear()
+            self._dirty_ids.clear()
+            self._member_snap_keys.clear()
+            return
+        ids = set(item_ids)
+        for cid in ids:
+            self._live_members.pop(cid, None)
+            self._dirty_ids.discard(cid)
+        if self._member_snap_keys:
+            for k in [k for k in self._member_snap_keys if k[0] in ids]:
+                del self._member_snap_keys[k]
+
+    def get_item_by_id(self, _id, copy_on_hit=None):
+        if _id in self._live_members:
+            return self._live_members[_id]
+        val = super().get_item_by_id(_id, copy_on_hit=False)
+        resolved = val if isinstance(val, dict) else {}
+        self._live_members[_id] = resolved
+        return resolved
+
+    def save(self, _id, item_content):
+        resolved = item_content if isinstance(item_content, dict) else {}
+        self._live_members[_id] = resolved
+        self._dirty_ids.add(_id)
+        if self._member_snap_keys:
+            for k in [k for k in self._member_snap_keys if k[0] == _id]:
+                del self._member_snap_keys[k]
+        return resolved
+
+    def _flush_live_members(self):
+        if not self._dirty_ids:
+            return
+        for cid in sorted(self._dirty_ids):
+            super().save(cid, self._live_members.get(cid, {}))
+            self._dirty_ids.discard(cid)
+
+    def export(self):
+        self._flush_live_members()
+        super().export()
+
+    def begin_worker_shard(self, worker_idx, num_workers):
+        self._clear_live_state()
+        return super().begin_worker_shard(worker_idx, num_workers)
+
+    def finish_worker_shard(self):
+        self._flush_live_members()
+        return super().finish_worker_shard()
+
+    def merge_worker_shard(self, written, next_bundle_id):
+        if written:
+            self._clear_live_state(written.keys())
+        return super().merge_worker_shard(written, next_bundle_id)
+
+    def remove_unit_id(self, _id):
+        self._clear_live_state((_id,))
+        return super().remove_unit_id(_id)
+
+    def mark_lazy_restore_indexing(self):
+        self._clear_live_state()
+        return super().mark_lazy_restore_indexing()
+
+    def restore_indexing(self):
+        self._clear_live_state()
+        return super().restore_indexing()
+
     def query_flattened_item_when_loading(self, class_id, bundle_data):
         return bundle_data.query_index_column_value("class_id", class_id)
 
@@ -1031,27 +1104,35 @@ class EntryPointsLoader:
         if self._lazy_db and not self._fully_restored:
             self.restore()
 
-    def save(self, entry_points):
+    def save(self, entry_points, *, replace=False):
         self._ensure_restored()
-        self.entry_points |= set(entry_points)
+        if replace:
+            self.entry_points = set(entry_points)
+            self._replaced = True
+        else:
+            self.entry_points |= set(entry_points)
 
     def get_entry_points(self):
         self._ensure_restored()
         return self.entry_points
 
     def export(self):
-        if len(self.entry_points) == 0:
+        replaced = getattr(self, "_replaced", False)
+        if len(self.entry_points) == 0 and not replaced:
             return
         if self.metadata_store is not None:
             rows = [(int(ep),) for ep in sorted(self.entry_points)]
             with self.metadata_store.write_session() as sess:
                 conn = sess.conn()
                 conn.execute("DELETE FROM entry_points")
-                conn.executemany("INSERT OR REPLACE INTO entry_points(method_id) VALUES (?)", rows)
+                if rows:
+                    conn.executemany("INSERT OR REPLACE INTO entry_points(method_id) VALUES (?)", rows)
+            self._replaced = False
             return
         DataModel([{
             'entry_points': list(self.entry_points)
         }]).save(self.path)
+        self._replaced = False
 
     def restore(self):
         if self.metadata_store is not None and self.metadata_store.exists():

@@ -27,34 +27,42 @@
       name: subprocess.run
       target: ["%arg0"]
       vuln_type: command_injection
+      safe_flags: ["shell=False"]
     - operation: object_call_stmt
       name: subprocess.Popen
       target: ["%arg0"]
       vuln_type: command_injection
+      safe_flags: ["shell=False"]
     - operation: object_call_stmt
       name: subprocess.call
       target: ["%arg0"]
       vuln_type: command_injection
+      safe_flags: ["shell=False"]
     - operation: object_call_stmt
       name: subprocess.check_output
       target: ["%arg0"]
       vuln_type: command_injection
+      safe_flags: ["shell=False"]
     - operation: object_call_stmt
       name: cursor.execute
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: cur.execute
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: session.execute
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: db.execute
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: call_stmt
       name: open
       target: ["%arg0"]
@@ -83,6 +91,7 @@
       name: yaml.load
       target: ["%arg0"]
       vuln_type: insecure_deserialization
+      safe_flags: ["SafeLoader", "CSafeLoader"]
     - operation: object_call_stmt
       name: requests.get
       target: ["%arg0"]
@@ -99,6 +108,188 @@
       name: urllib.request.urlopen
       target: ["%arg0"]
       vuln_type: ssrf
+    - operation: call_stmt
+      name: compile
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: call_stmt
+      name: __import__
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: object_call_stmt
+      name: importlib.import_module
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: object_call_stmt
+      name: subprocess.check_call
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_flags: ["shell=False"]
+    - operation: object_call_stmt
+      name: os.execv
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: os.execvp
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: os.execl
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: os.getcwd
+      target: []
+      vuln_type: untrusted_cwd
+    - operation: object_call_stmt
+      name: Path.cwd
+      target: []
+      vuln_type: untrusted_cwd
+    - operation: object_call_stmt
+      name: tempfile.mktemp
+      target: ["%arg0"]
+      vuln_type: insecure_temp
+    - operation: object_call_stmt
+      name: "%anyname.execute"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.executemany"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.raw"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.extra"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: send_from_directory
+      target: ["%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.open
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_flags: ["O_NOFOLLOW"]
+    - operation: object_call_stmt
+      name: os.symlink
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: shutil.unpack_archive
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: tarfile.open
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: zipfile.ZipFile
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.extract"
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.extractall"
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: marshal.loads
+      target: ["%arg0"]
+      vuln_type: insecure_deserialization
+    - operation: object_call_stmt
+      name: zlib.decompress
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+    - operation: object_call_stmt
+      name: gzip.decompress
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+    - operation: object_call_stmt
+      name: bz2.decompress
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+    - operation: object_call_stmt
+      name: lzma.decompress
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+    - operation: object_call_stmt
+      name: re.compile
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+    - operation: call_stmt
+      name: mark_safe
+      target: ["%arg0"]
+      vuln_type: xss
+    - operation: call_stmt
+      name: Markup
+      target: ["%arg0"]
+      vuln_type: xss
+    - operation: call_stmt
+      name: render_template_string
+      target: ["%arg0"]
+      vuln_type: xss
+    - operation: call_stmt
+      name: Template
+      target: ["%arg0"]
+      vuln_type: xss
+    - operation: call_stmt
+      name: Environment
+      target: ["%arg0"]
+      vuln_type: xss
+    - operation: call_stmt
+      name: redirect
+      target: ["%arg0"]
+      vuln_type: open_redirect
+    - operation: call_stmt
+      name: HttpResponseRedirect
+      target: ["%arg0"]
+      vuln_type: open_redirect
+    - operation: call_stmt
+      name: RedirectResponse
+      target: ["%arg0"]
+      vuln_type: open_redirect
+    - operation: object_call_stmt
+      name: httpx.get
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: httpx.post
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: hashlib.md5
+      target: ["%arg0"]
+      vuln_type: weak_crypto
+    - operation: object_call_stmt
+      name: hashlib.sha1
+      target: ["%arg0"]
+      vuln_type: weak_crypto
+    - operation: object_call_stmt
+      name: "%anyname.set_cookie"
+      target: ["%arg0"]
+      vuln_type: insecure_cookie
+    - operation: object_call_stmt
+      name: xml.etree.ElementTree.fromstring
+      target: ["%arg0"]
+      vuln_type: xxe
+    - operation: object_call_stmt
+      name: xml.etree.ElementTree.parse
+      target: ["%arg0"]
+      vuln_type: xxe
+    - operation: object_call_stmt
+      name: lxml.etree.fromstring
+      target: ["%arg0"]
+      vuln_type: xxe
 
 - lang: javascript
   rules:
@@ -131,13 +322,37 @@
       target: ["%arg0"]
       vuln_type: command_injection
     - operation: object_call_stmt
+      name: cp.exec
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
       name: child_process.execSync
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: cp.execSync
       target: ["%arg0"]
       vuln_type: command_injection
     - operation: object_call_stmt
       name: child_process.spawn
       target: ["%arg0"]
       vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: cp.spawn
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: child_process.spawnSync
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: cp.spawnSync
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: res.send
       target: ["%arg0"]
@@ -150,18 +365,22 @@
       name: db.query
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: pool.query
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: connection.query
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: sequelize.query
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: fs.readFile
       target: ["%arg0"]
@@ -194,6 +413,99 @@
       name: axios.post
       target: ["%arg0"]
       vuln_type: ssrf
+    - operation: call_stmt
+      name: execFile
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: execFileSync
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: child_process.execFile
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: child_process.execFileSync
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: db.run
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: db.get
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: db.all
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: db.each
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: db.exec
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: res.redirect
+      target: ["%arg0"]
+      vuln_type: open_redirect
+    - operation: object_call_stmt
+      name: res.download
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: res.cookie
+      target: ["%arg0"]
+      vuln_type: insecure_cookie
+    - operation: object_call_stmt
+      name: fs.createReadStream
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.createWriteStream
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.unlink
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.unlinkSync
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.readdir
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.readdirSync
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: vm.runInNewContext
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: object_call_stmt
+      name: vm.runInThisContext
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: object_call_stmt
+      name: crypto.createHash
+      target: ["%arg0"]
+      vuln_type: weak_crypto
 
 - lang: typescript
   rules:
@@ -226,13 +538,37 @@
       target: ["%arg0"]
       vuln_type: command_injection
     - operation: object_call_stmt
+      name: cp.exec
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
       name: child_process.execSync
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: cp.execSync
       target: ["%arg0"]
       vuln_type: command_injection
     - operation: object_call_stmt
       name: child_process.spawn
       target: ["%arg0"]
       vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: cp.spawn
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: child_process.spawnSync
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: cp.spawnSync
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: res.send
       target: ["%arg0"]
@@ -245,18 +581,22 @@
       name: db.query
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: pool.query
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: connection.query
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: sequelize.query
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: fs.readFile
       target: ["%arg0"]
@@ -363,18 +703,29 @@
       name: exec.Command
       target: ["%arg0", "%arg1"]
       vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: syscall.Exec
+      target: ["%arg0", "%arg1"]
+      vuln_type: command_injection
     - operation: object_call_stmt
       name: db.Query
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+      exclude_receivers: ["syscall", "regexp", "cmd"]
     - operation: object_call_stmt
       name: db.Exec
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+      exclude_receivers: ["syscall", "regexp", "cmd"]
     - operation: object_call_stmt
       name: db.QueryRow
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+      exclude_receivers: ["syscall", "regexp", "cmd"]
     - operation: object_call_stmt
       name: os.Open
       target: ["%arg0"]
@@ -395,6 +746,100 @@
       name: http.Post
       target: ["%arg0"]
       vuln_type: ssrf
+    - operation: object_call_stmt
+      name: exec.CommandContext
+      target: ["%arg1", "%arg2"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg1"]
+    - operation: object_call_stmt
+      name: "%anyname.Query"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+      exclude_receivers: ["syscall", "regexp", "cmd"]
+    - operation: object_call_stmt
+      name: "%anyname.QueryContext"
+      target: ["%arg1"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg1"]
+      exclude_receivers: ["syscall", "regexp", "cmd"]
+    - operation: object_call_stmt
+      name: "%anyname.Exec"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+      exclude_receivers: ["syscall", "regexp", "cmd"]
+    - operation: object_call_stmt
+      name: "%anyname.ExecContext"
+      target: ["%arg1"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg1"]
+      exclude_receivers: ["syscall", "regexp", "cmd"]
+    - operation: object_call_stmt
+      name: "%anyname.QueryRow"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+      exclude_receivers: ["syscall", "regexp", "cmd"]
+    - operation: object_call_stmt
+      name: "%anyname.QueryRowContext"
+      target: ["%arg1"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg1"]
+      exclude_receivers: ["syscall", "regexp", "cmd"]
+    - operation: object_call_stmt
+      name: os.OpenFile
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_flags: ["O_NOFOLLOW"]
+    - operation: object_call_stmt
+      name: os.Create
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.Remove
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.RemoveAll
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.ReadDir
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: filepath.Walk
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: c.File
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: c.Redirect
+      target: ["%arg1"]
+      vuln_type: open_redirect
+    - operation: object_call_stmt
+      name: http.Redirect
+      target: ["%arg2"]
+      vuln_type: open_redirect
+    - operation: object_call_stmt
+      name: template.HTML
+      target: ["%arg0"]
+      vuln_type: xss
+    - operation: object_call_stmt
+      name: regexp.Compile
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+    - operation: object_call_stmt
+      name: md5.New
+      target: []
+      vuln_type: weak_crypto
+    - operation: object_call_stmt
+      name: sha1.New
+      target: []
+      vuln_type: weak_crypto
 
 - lang: php
   rules:
@@ -426,14 +871,100 @@
       name: mysqli_query
       target: ["%arg1"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg1"]
     - operation: call_stmt
       name: mysql_query
       target: ["%arg0"]
       vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
     - operation: call_stmt
       name: file_get_contents
       target: ["%arg0"]
       vuln_type: path_traversal
+    - operation: call_stmt
+      name: proc_open
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: call_stmt
+      name: popen
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: call_stmt
+      name: file_put_contents
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: call_stmt
+      name: fopen
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: call_stmt
+      name: readfile
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: call_stmt
+      name: unlink
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: call_stmt
+      name: move_uploaded_file
+      target: ["%arg1"]
+      vuln_type: path_traversal
+    - operation: call_stmt
+      name: unserialize
+      target: ["%arg0"]
+      vuln_type: insecure_deserialization
+    - operation: object_call_stmt
+      name: "%anyname.query"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.exec"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: DB.select
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: DB.statement
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: DB.insert
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: DB.update
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: DB.delete
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: DB.raw
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: curl_exec
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: call_stmt
+      name: preg_match
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+    - operation: call_stmt
+      name: simplexml_load_string
+      target: ["%arg0"]
+      vuln_type: xxe
 
 - lang: c
   rules:
@@ -512,3 +1043,289 @@
       name: fprintf
       target: ["%arg1"]
       vuln_type: format_string
+
+- lang: ruby
+  rules:
+    - operation: call_stmt
+      name: sink
+      target: ["%arg0"]
+      vuln_type: generic_sink
+    - operation: call_stmt
+      name: eval
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: call_stmt
+      name: instance_eval
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: call_stmt
+      name: class_eval
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: call_stmt
+      name: send
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: call_stmt
+      name: public_send
+      target: ["%arg0"]
+      vuln_type: code_injection
+    - operation: call_stmt
+      name: system
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: call_stmt
+      name: exec
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: Kernel.system
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: IO.popen
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: Open3.capture2
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: Open3.capture3
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: Open3.popen3
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: File.open
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: File.read
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: File.write
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: File.delete
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: YAML.load
+      target: ["%arg0"]
+      vuln_type: insecure_deserialization
+    - operation: object_call_stmt
+      name: Marshal.load
+      target: ["%arg0"]
+      vuln_type: insecure_deserialization
+    - operation: object_call_stmt
+      name: "%anyname.execute"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.find_by_sql"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: ERB.new
+      target: ["%arg0"]
+      vuln_type: xss
+    - operation: call_stmt
+      name: redirect_to
+      target: ["%arg0"]
+      vuln_type: open_redirect
+    - operation: object_call_stmt
+      name: URI.open
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: Dir.pwd
+      target: []
+      vuln_type: untrusted_cwd
+    - operation: object_call_stmt
+      name: Open3.capture2e
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: Open3.popen2
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: Open3.popen2e
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: Kernel.open
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: Kernel.exec
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: call_stmt
+      name: send_file
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: call_stmt
+      name: send_data
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: IO.read
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: IO.write
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: Dir.glob
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: FileUtils.rm
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: FileUtils.cp
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: FileUtils.mv
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.where"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.order"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.select_all"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.exec_query"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: Regexp.new
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+
+- lang: rust
+  rules:
+    - operation: call_stmt
+      name: sink
+      target: ["%arg0"]
+      vuln_type: generic_sink
+    - operation: object_call_stmt
+      name: Command.new
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: fs.read
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.read_to_string
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.write
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.remove_file
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: File.open
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: File.create
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.execute"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.execute_batch"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.query"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: reqwest.get
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: env.current_dir
+      target: []
+      vuln_type: untrusted_cwd
+    - operation: object_call_stmt
+      name: fs.read_dir
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.remove_dir_all
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.copy
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.rename
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: OpenOptions.open
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.prepare"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.query_row"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.query_map"
+      target: ["%arg0"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: NamedFile.open
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: NamedFile.open_async
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: Regex.new
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion

@@ -70,13 +70,6 @@ def workspace_for(args) -> Workspace:
     return Workspace(getattr(args, "workspace", None))
 
 
-def parser_for(language: str) -> Path:
-    load_engine()
-    from lian.config import config
-    from lian_skill_runtime.platform_rules import parser_path
-    return parser_path(Path(config.LANG_SO_DIR), language)
-
-
 # ---------------------------------------------------------------------------
 # doctor / capabilities
 # ---------------------------------------------------------------------------
@@ -281,6 +274,13 @@ def run_analyze(args) -> int:
         "enable_p2": args.enable_p2,
         "enable_context_budget": args.enable_context_budget,
         "cores": args.cores,
+        "scope_files": args.scope_files,
+        "scope_hops": args.scope_hops,
+        "max_scope_files": args.max_scope_files,
+        "entry_methods": args.entry_methods,
+        "auto_entry_on_scope": args.auto_entry_on_scope,
+        "taint_entry_params": args.taint_entry_params,
+        "incremental": args.incremental,
     })
     if args.async_mode:
         with ws.lock(exclusive=True):
@@ -461,12 +461,41 @@ def _dispatch_query(args, service: QueryService, command: str) -> int:
                                      "language": run.get("language"), **result})
         lines = [f"{result['total_flows']} taint flow(s), {result['shown']} shown"]
         for flow in result["flows"]:
-            lines.append(f"flow {flow['flow']}: {flow['source']} -> {flow['sink']}")
+            tag = "UNGUARDED" if flow.get("unguarded") else f"guarded({len(flow.get('guards_on_path') or [])})"
+            lines.append(f"flow {flow['flow']} [{tag}]: {flow['source']} -> {flow['sink']}")
             lines.append(f"  source: {flow['source_code']}")
             lines.append(f"  sink:   {flow['sink_code']}")
             if flow["steps"]:
                 lines.append("  steps:  " + ", ".join(flow["steps"]))
         emit(args, payload, "\n".join(lines))
+        return EXIT_OK
+    if kind == "sibling-parity":
+        result = service.sibling_parity(args.target_files or None, min_siblings=args.min_siblings)
+        run = service.active_run()
+        payload = envelope(command, {"run_id": run.get("key"), "project": run.get("path"),
+                                     "language": run.get("language"), **result})
+        lines = [f"{result['total']} sibling parity diff(s)"]
+        for d in result["diffs"]:
+            lines.append(f"  {d['file']} :: {d['target_class']} (base={d['base_class']}, sibs={d['sibling_count']})")
+        emit(args, payload, "\n".join(lines))
+        return EXIT_OK
+    if kind == "security-slice":
+        result = service.security_slice(
+            args.target_files or None,
+            max_call_chains=args.max_call_chains,
+            max_taint_flows=args.max_taint_flows,
+            max_sibling_diffs=args.max_sibling_diffs,
+        )
+        run = service.active_run()
+        payload = envelope(command, {"run_id": run.get("key"), "project": run.get("path"),
+                                     "language": run.get("language"), **result})
+        s = result["summary"]
+        human = (
+            f"security slice: files={s['analyzed_files']} entries={s['entry_points']} "
+            f"cross_calls={s['cross_file_calls']} flows={s['taint_flows']} "
+            f"unguarded={s['unguarded_flows']} sibling_diffs={s['sibling_diffs']}"
+        )
+        emit(args, payload, human)
         return EXIT_OK
     if kind == "annotate":
         run = service.active_run()
@@ -601,6 +630,13 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--enable-p2", action="store_true")
     analyze.add_argument("--enable-context-budget", action="store_true")
     analyze.add_argument("--cores", "-c", type=int, default=1)
+    analyze.add_argument("--scope-files", action="append", default=[], help="limit analysis to target file(s) and their local import neighborhood")
+    analyze.add_argument("--scope-hops", type=int, default=1, help="import-expansion hop depth from --scope-files")
+    analyze.add_argument("--max-scope-files", type=int, default=60, help="maximum files in a scoped slice")
+    analyze.add_argument("--entry-methods", action="append", default=[], help="extra entry method(s) as method or path:method")
+    analyze.add_argument("--auto-entry-on-scope", action="store_true", help="register methods in seed --scope-files as entries")
+    analyze.add_argument("--taint-entry-params", action="store_true", help="treat entry-point formal parameters as taint sources")
+    analyze.add_argument("-inc", "--incremental", action="store_true", help="reuse prior analysis results incrementally")
     _add_common(analyze)
 
     status = sub.add_parser("status", help="check whether a project's saved analysis is reusable")
@@ -659,6 +695,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--use-symbol", required=True)
     p = qparser("taint-flows", "list taint flows found by the analysis")
     p.add_argument("--file")
+    p = qparser("sibling-parity", "compare sibling subclasses for missing common checks")
+    p.add_argument("--target-file", dest="target_files", action="append", default=[])
+    p.add_argument("--min-siblings", type=int, default=2)
+    p = qparser("security-slice", "export deps, cross-file calls, guarded flows, and sibling parity")
+    p.add_argument("--target-file", dest="target_files", action="append", default=[])
+    p.add_argument("--max-call-chains", type=int, default=30)
+    p.add_argument("--max-taint-flows", type=int, default=100)
+    p.add_argument("--max-sibling-diffs", type=int, default=40)
     p = qparser("annotate", "annotate source code with definitions, calls and taint flows")
     p.add_argument("--kind", choices=["flows", "calls", "all"], default="flows")
     p.add_argument("--flow", type=int, default=0)

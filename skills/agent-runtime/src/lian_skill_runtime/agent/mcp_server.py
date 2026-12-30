@@ -72,6 +72,13 @@ def run_lian(
     force: bool = False,
     enable_context_budget: bool = False,
     cores: int = 1,
+    scope_files: list[str] | None = None,
+    scope_hops: int = 1,
+    max_scope_files: int = 60,
+    entry_methods: list[str] | None = None,
+    auto_entry_on_scope: bool = False,
+    taint_entry_params: bool = False,
+    incremental: bool = False,
 ) -> dict:
     """Run Lian on a file or folder and make it the current run for subsequent queries.
     Reuses an existing valid snapshot unless force=True or source/rules changed."""
@@ -83,6 +90,13 @@ def run_lian(
             "additional_settings": additional_settings,
             "enable_context_budget": enable_context_budget,
             "cores": cores,
+            "scope_files": scope_files or [],
+            "scope_hops": scope_hops,
+            "max_scope_files": max_scope_files,
+            "entry_methods": entry_methods or [],
+            "auto_entry_on_scope": auto_entry_on_scope,
+            "taint_entry_params": taint_entry_params,
+            "incremental": incremental,
         })
         return WORKSPACE.analyze(path, language, options=options, force=force)
     return _run(call)
@@ -267,6 +281,24 @@ def annotate_all(file: str = "") -> str:
     def call():
         with WORKSPACE.lock(exclusive=False):
             return QueryService(WORKSPACE).annotate_all(file)
+    return _run(call)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def security_slice(target_files: list[str] | None = None) -> dict:
+    """export deps, cross-file calls, guard-enriched taint flows, and sibling class parity diffs."""
+    def call():
+        with WORKSPACE.lock(exclusive=False):
+            return QueryService(WORKSPACE).security_slice(target_files)
+    return _run(call)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def sibling_parity(target_files: list[str] | None = None, min_siblings: int = 2) -> dict:
+    """compare sibling subclasses inheriting the same base class for missing common attrs, methods, or calls."""
+    def call():
+        with WORKSPACE.lock(exclusive=False):
+            return QueryService(WORKSPACE).sibling_parity(target_files, min_siblings=min_siblings)
     return _run(call)
 
 

@@ -125,8 +125,13 @@ def write_to_this_class(data: EventData):
     class_id = loader.convert_method_id_to_class_id(frame.method_id)
     if class_id is None or class_id <= 0:
         return app_return
-    class_members = dict(loader.convert_class_id_to_members(class_id) or {})
+    class_members = loader.convert_class_id_to_members(class_id)
+    if class_members is None:
+        class_members = {}
     new_snapshots = _build_state_snapshots(source_states, frame.symbol_state_space)
+    members_loader = getattr(loader, "_class_id_to_members_loader", None)
+    snap_key_cache = getattr(members_loader, "_member_snap_keys", None)
+    changed = False
 
     for each_field_state_index in field_states:
         each_field_state = frame.symbol_state_space[each_field_state_index]
@@ -139,18 +144,34 @@ def write_to_this_class(data: EventData):
             entry_members[(class_id, field_name)] = set(source_states)
 
         existing = class_members.get(field_name)
-        merged_snaps = list(existing["__snapshots__"]) if isinstance(existing, dict) and "__snapshots__" in existing else []
-        seen = {_canonical_snapshot_key(s) for s in merged_snaps}
+        merged_snaps = existing["__snapshots__"] if isinstance(existing, dict) and "__snapshots__" in existing else []
+        if len(merged_snaps) >= config.MAX_FIELD_STATES:
+            continue
+        cache_key = (class_id, field_name)
+        if snap_key_cache is not None and cache_key in snap_key_cache:
+            seen = snap_key_cache[cache_key]
+        else:
+            seen = {_canonical_snapshot_key(s) for s in merged_snaps}
+            if snap_key_cache is not None:
+                snap_key_cache[cache_key] = seen
+        field_changed = False
         for snap in new_snapshots:
             if len(merged_snaps) >= config.MAX_FIELD_STATES:
                 break
             key = _canonical_snapshot_key(snap)
             if key not in seen:
+                if not isinstance(existing, dict) or "__snapshots__" not in existing:
+                    merged_snaps = list(merged_snaps)
+                    existing = {"__snapshots__": merged_snaps}
+                    class_members[field_name] = existing
                 seen.add(key)
                 merged_snaps.append(snap)
-        class_members[field_name] = {"__snapshots__": merged_snaps}
+                field_changed = True
+        if field_changed:
+            changed = True
 
-    loader.save_class_id_to_members(class_id, class_members)
+    if changed:
+        loader.save_class_id_to_members(class_id, class_members)
     return app_return
 
 def appstorage_read_and_write(data: EventData):

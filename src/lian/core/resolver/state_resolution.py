@@ -273,8 +273,26 @@ class StateResolutionMixin:
             cache[cache_key] = set()
             return set()
 
-        state_index_old_to_new = {} # TODO：2024.11.14 是否可以优化，从而不用再新创一个state？
-        latest_source_state_indexes = self.retrieve_latest_states(current_frame, current_stmt_id, current_space, source_state_indexes, available_state_defs, state_index_old_to_new) # 拿source_state的最新状态
+        stmt_res_key = ("__stmt_res__", current_stmt_id)
+        stmt_res = cache.get(stmt_res_key)
+        if stmt_res is None:
+            available_state_indexes = self._index_available_state_definitions(
+                current_frame, available_state_defs
+            )
+            stmt_res = (available_state_indexes, {}, set(), set())
+            cache[stmt_res_key] = stmt_res
+        available_state_indexes, state_index_old_to_new, unchanged_state_indexes, required_state_indexes = stmt_res
+        latest_source_state_indexes = self.retrieve_latest_states(
+            current_frame,
+            current_stmt_id,
+            current_space,
+            source_state_indexes,
+            available_state_defs,
+            state_index_old_to_new,
+            available_state_indexes=available_state_indexes,
+            unchanged_state_indexes=unchanged_state_indexes,
+            required_state_indexes=required_state_indexes,
+        ) # 拿source_state的最新状态
         cache[cache_key] = latest_source_state_indexes
         return latest_source_state_indexes.copy()
 
@@ -341,11 +359,16 @@ class StateResolutionMixin:
             if newest_indexes is not None and newest_indexes != {state_index}:
                 required_seeds.add(state_index)
                 continue
-            for child_indexes in chain(
-                state.fields.values(),
-                state.array,
-                (state.tangping_elements,),
-            ):
+            if not (state.fields or state.array or state.tangping_elements):
+                continue
+            child_groups = []
+            if state.fields:
+                child_groups.extend(state.fields.values())
+            if state.array:
+                child_groups.extend(state.array)
+            if state.tangping_elements:
+                child_groups.append(state.tangping_elements)
+            for child_indexes in child_groups:
                 for child_index in child_indexes:
                     existing_parent = parents.get(child_index)
                     if existing_parent is None:

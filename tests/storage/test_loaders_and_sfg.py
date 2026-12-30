@@ -686,11 +686,11 @@ class TestLoadersAndSFG(unittest.TestCase):
 
             rows = loader.flatten_item_when_saving(42, sfg.graph)
             self.assertEqual(len(rows), sfg.graph.number_of_nodes() + sfg.graph.number_of_edges())
-            node_rows = [r for r in rows if r["node_idx"] >= 0]
-            edge_rows = [r for r in rows if r["node_idx"] < 0]
+            node_rows = [r for r in rows if r[1] >= 0]
+            edge_rows = [r for r in rows if r[1] < 0]
             self.assertEqual(len(node_rows), 6)
             self.assertEqual(len(edge_rows), 5)
-            self.assertEqual(set(rows[0].keys()), set(schema.state_flow_graph_schema_p2))
+            self.assertEqual(len(rows[0]), len(schema.state_flow_graph_schema_p2))
 
             loader.save(42, sfg.graph)
             loader.export()
@@ -1276,8 +1276,8 @@ class TestLoadersAndSFG(unittest.TestCase):
         g.add_edge(n1, n2, weight=edge)
         sfg_rows = sfg_loader.flatten_item_when_saving(42, g)
         self.assertEqual(len(sfg_rows), 3)
-        self.assertEqual(sum(1 for r in sfg_rows if r["node_idx"] >= 0), 2)
-        self.assertEqual(sum(1 for r in sfg_rows if r["node_idx"] < 0), 1)
+        self.assertEqual(sum(1 for r in sfg_rows if r[1] >= 0), 2)
+        self.assertEqual(sum(1 for r in sfg_rows if r[1] < 0), 1)
         g2 = sfg_loader.unflatten_item_dataframe_when_loading(42, DataModel(sfg_rows))
         self.assertEqual(len(g2.edges), 1)
 

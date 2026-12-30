@@ -46,6 +46,26 @@ _IMMUTABLE_LEAF_DATA_TYPES = frozenset({
 
 
 class SummaryApplyMixin:
+    def _resolve_and_cap_tangping_elements(self, elements, stmt_id, callee_id):
+        if not elements:
+            return set()
+        out = set(elements)
+        space = self.frame.symbol_state_space
+        for elem_idx in tuple(out):
+            elem_state = space[elem_idx]
+            if type(elem_state) is not State:
+                out.discard(elem_idx)
+                continue
+            if elem_state.state_type == STATE_TYPE_KIND.ANYTHING:
+                self.resolver.resolve_anything_in_summary_generation(
+                    elem_idx,
+                    self.frame,
+                    stmt_id,
+                    callee_id,
+                    set_to_update=out,
+                )
+        return self._cap_tangping_elements(out)
+
     def apply_parameter_summary_to_args_states(
         self,
         stmt_id,
@@ -68,53 +88,101 @@ class SummaryApplyMixin:
             old_to_latest_old_arg_state = {}
 
         if callee_effects is not None:
-            callee_state_arrays = [s.copy() for s in callee_effects[0]]
-            callee_state_fields = {k: v.copy() for k, v in callee_effects[1].items()}
-            tangping_flag = callee_effects[2]
-            tangping_elements = callee_effects[3].copy()
+            src_arrays, src_fields, tangping_flag, src_tp = callee_effects[:4]
+            tp_pre_resolved = len(callee_effects) >= 5
         else:
-            (
-                callee_state_arrays,
-                callee_state_fields,
-                tangping_flag,
-                tangping_elements,
-            ) = self.collect_callee_state_effects(last_state_indexes, stmt_id, callee_id, stmt, status)
+            callee_effects = self.collect_callee_state_effects(
+                last_state_indexes, stmt_id, callee_id, stmt, status
+            )
+            src_arrays, src_fields, tangping_flag, src_tp = callee_effects[:4]
+            tp_pre_resolved = True
 
         if (
             skip_if_no_effects
-            and not callee_state_arrays
-            and not callee_state_fields
+            and not src_arrays
+            and not src_fields
             and not tangping_flag
-            and not tangping_elements
+            and not src_tp
         ):
             return
 
-        new_arg_state_index = self.copy_on_write_arg_state(
-            stmt_id,
-            stmt,
-            status,
-            old_arg_state_index,
-            old_to_new_arg_state,
-            old_to_latest_old_arg_state,
-            available_state_indexes_cache,
-        )
-        if new_arg_state_index == -1:
-            return
-        new_arg_state: State = self.frame.symbol_state_space[new_arg_state_index]
+        if old_arg_state_index in old_to_new_arg_state:
+            existing_new_idx = old_to_new_arg_state[old_arg_state_index]
+            target_state = self.frame.symbol_state_space[existing_new_idx]
+            pre_latest_idx = -1
+        else:
+            pre_latest_idx = self.resolve_latest_arg_state_index(
+                stmt_id,
+                status,
+                old_arg_state_index,
+                old_to_latest_old_arg_state,
+                available_state_indexes_cache,
+            )
+            if pre_latest_idx == -1:
+                return
+            target_state = self.frame.symbol_state_space[pre_latest_idx]
+            existing_new_idx = -1
 
         # 更新caller实参的array/fields/tangping
-        if new_arg_state.tangping_flag or tangping_flag:
-            for arr_set in callee_state_arrays:
-                tangping_elements.update(arr_set)
-            for fset in callee_state_fields.values():
-                tangping_elements.update(fset)
+        if type(target_state) is State and (target_state.tangping_flag or tangping_flag):
+            flat_tp = callee_effects[4] if (isinstance(callee_effects, list) and len(callee_effects) >= 5) else None
+            if flat_tp is None:
+                combined = set(src_tp) if src_tp else set()
+                for arr_set in src_arrays:
+                    combined.update(arr_set)
+                for fset in src_fields.values():
+                    combined.update(fset)
+                flat_tp = self._resolve_and_cap_tangping_elements(combined, stmt_id, callee_id)
+                if isinstance(callee_effects, list) and len(callee_effects) >= 5:
+                    callee_effects[4] = flat_tp
+            if skip_if_no_effects and target_state.tangping_flag and flat_tp.issubset(target_state.tangping_elements):
+                return
+            new_arg_state_index = (
+                existing_new_idx
+                if existing_new_idx != -1
+                else self.copy_on_write_arg_state(
+                    stmt_id,
+                    stmt,
+                    status,
+                    old_arg_state_index,
+                    old_to_new_arg_state,
+                    old_to_latest_old_arg_state,
+                    available_state_indexes_cache,
+                    pre_resolved_latest_index=pre_latest_idx,
+                )
+            )
+            if new_arg_state_index == -1:
+                return
+            new_arg_state: State = self.frame.symbol_state_space[new_arg_state_index]
             self.merge_callee_tangping_into_arg_state(
-                new_arg_state, True, tangping_elements, stmt_id, callee_id
+                new_arg_state, True, flat_tp, stmt_id, callee_id, already_resolved=True
             )
             return
 
+        new_arg_state_index = (
+            existing_new_idx
+            if existing_new_idx != -1
+            else self.copy_on_write_arg_state(
+                stmt_id,
+                stmt,
+                status,
+                old_arg_state_index,
+                old_to_new_arg_state,
+                old_to_latest_old_arg_state,
+                available_state_indexes_cache,
+                pre_resolved_latest_index=pre_latest_idx,
+            )
+        )
+        if new_arg_state_index == -1:
+            return
+        new_arg_state = self.frame.symbol_state_space[new_arg_state_index]
+        callee_state_arrays = [s.copy() for s in src_arrays]
+        callee_state_fields = {k: v.copy() for k, v in src_fields.items()}
         self.merge_callee_arrays_into_arg_state(new_arg_state, callee_state_arrays)
-        self.merge_callee_tangping_into_arg_state(new_arg_state, tangping_flag, tangping_elements, stmt_id, callee_id)
+        if src_tp:
+            self.merge_callee_tangping_into_arg_state(
+                new_arg_state, tangping_flag, src_tp, stmt_id, callee_id, already_resolved=tp_pre_resolved
+            )
         touched_fields = self.merge_callee_fields_into_arg_state(
             stmt_id, stmt, status, new_arg_state, callee_state_fields, parameter_symbol_id,
             shared_cache=shared_cache, shared_fuse_memo=shared_fuse_memo,
@@ -165,8 +233,10 @@ class SummaryApplyMixin:
                     )
 
         self.resolve_anything_in_arrays(callee_state_arrays, stmt_id, callee_id)
+        if tangping_elements:
+            tangping_elements = self._resolve_and_cap_tangping_elements(tangping_elements, stmt_id, callee_id)
 
-        return callee_state_arrays, callee_state_fields, tangping_flag, tangping_elements
+        return [callee_state_arrays, callee_state_fields, tangping_flag, tangping_elements, None]
 
     def resolve_anything_in_arrays(self, callee_state_arrays, stmt_id, callee_id):
         for index, states in enumerate(callee_state_arrays):
@@ -204,29 +274,26 @@ class SummaryApplyMixin:
         arg_state.array = new_array
 
     def merge_callee_tangping_into_arg_state(
-        self, arg_state: State, tangping_flag: bool, tangping_elements: set, stmt_id, callee_id
+        self, arg_state: State, tangping_flag: bool, tangping_elements: set, stmt_id, callee_id,
+        already_resolved: bool = False,
     ):
         if not (tangping_flag or tangping_elements):
             return
 
+        if already_resolved:
+            resolved_tp = tangping_elements
+        else:
+            resolved_tp = self._resolve_and_cap_tangping_elements(tangping_elements, stmt_id, callee_id)
+        if arg_state.tangping_flag and resolved_tp.issubset(arg_state.tangping_elements):
+            return
         arg_state.tangping_flag |= tangping_flag
-        for each_tangping_element_index in tangping_elements.copy():
-            each_tangping_element = self.frame.symbol_state_space[each_tangping_element_index]
-            if not isinstance(each_tangping_element, State):
-                tangping_elements.discard(each_tangping_element_index)
-                continue
-            if each_tangping_element.state_type == STATE_TYPE_KIND.ANYTHING:
-                self.resolver.resolve_anything_in_summary_generation(
-                    each_tangping_element_index,
-                    self.frame,
-                    stmt_id,
-                    callee_id,
-                    set_to_update=tangping_elements,
-                )
         if arg_state.tangping_flag:
             self.make_state_tangping(arg_state)
-        arg_state.tangping_elements.update(tangping_elements)
-        arg_state.tangping_elements = self._cap_tangping_elements(arg_state.tangping_elements)
+        if already_resolved and not arg_state.tangping_elements and len(resolved_tp) <= config.MAX_TANGPING_ELEMENTS:
+            arg_state.tangping_elements = set(resolved_tp)
+        else:
+            arg_state.tangping_elements.update(resolved_tp)
+            arg_state.tangping_elements = self._cap_tangping_elements(arg_state.tangping_elements)
 
     def merge_callee_fields_into_arg_state(
         self, stmt_id, stmt, status, arg_state: State, callee_state_fields: dict, parameter_symbol_id,

@@ -46,8 +46,8 @@ class TestTaintUnreadableSFG(unittest.TestCase):
             analysis.sfg = sfg
 
         analysis._update_sfg = fake_update_sfg
-        analysis.find_sources = lambda: processed.append(("sources", analysis.current_entry_point)) or []
-        analysis.find_sinks = lambda: processed.append(("sinks", analysis.current_entry_point)) or []
+        analysis.find_sources = lambda: processed.append(("sources", analysis.current_entry_point)) or ["source"]
+        analysis.find_sinks = lambda: processed.append(("sinks", analysis.current_entry_point)) or ["sink"]
         analysis.find_flows = lambda sources, sinks: processed.append(("flows", analysis.current_entry_point)) or []
 
         with patch("builtins.print") as mock_print:
@@ -57,10 +57,16 @@ class TestTaintUnreadableSFG(unittest.TestCase):
         self.assertEqual(
             processed,
             [
-                ("sources", 101), ("sinks", 101), ("flows", 101),
-                ("sources", 303), ("sinks", 303), ("flows", 303),
+                ("sinks", 101), ("sources", 101), ("flows", 101),
+                ("sinks", 303), ("sources", 303), ("flows", 303),
             ],
         )
+        # Empty sinks short-circuits find_sources()
+        processed.clear()
+        analysis.find_sinks = lambda: processed.append(("sinks", analysis.current_entry_point)) or []
+        with patch("builtins.print"):
+            analysis.run()
+        self.assertEqual(processed, [("sinks", 101), ("sinks", 303)])
         printed = "\n".join(" ".join(str(arg) for arg in call.args) for call in mock_print.call_args_list)
         self.assertIn("Skip taint entry point 202", printed)
         self.assertIn("Skipped 1 entry points due to unreadable SFG bundles.", printed)
@@ -88,8 +94,8 @@ class TestTaintUnreadableSFG(unittest.TestCase):
         self.assertEqual(
             processed,
             [
-                ("sources", 11), ("sinks", 11), ("flows", 11),
-                ("sources", 22), ("sinks", 22), ("flows", 22),
+                ("sinks", 11), ("sources", 11), ("flows", 11),
+                ("sinks", 22), ("sources", 22), ("flows", 22),
             ],
         )
         printed = "\n".join(" ".join(str(arg) for arg in call.args) for call in mock_print.call_args_list)
@@ -563,6 +569,380 @@ class TestBatch2TaintAuditFixes(unittest.TestCase):
         report = build_sarif_report(flows)
         self.assertEqual(len(report["runs"][0]["results"]), 2)
 
+    def test_auto_entry_param_source_and_anyname_object_call_sink(self):
+        from lian.taint.rule_manager import Rule
+
+        sfg = nx.DiGraph()
+        p_self = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=1, index=-1, name="parameter_decl")
+        sym_self = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=1, name="self")
+        p_user = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=2, index=-1, name="parameter_decl")
+        sym_user = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=2, index=0, node_id=2, name="user_opt")
+        p_other = SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=3, index=-1, name="parameter_decl")
+        sym_other = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=3, index=0, node_id=3, name="other_param")
+        st_sink = SFGNode(
+            node_type=SFG_NODE_KIND.STMT,
+            def_stmt_id=4,
+            index=-1,
+            name="object_call_stmt",
+            stmt=SimpleNamespace(receiver="db_cur", name="executemany", start_row=10),
+        )
+
+        sfg.add_edge(p_self, sym_self, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=1))
+        sfg.add_edge(p_user, sym_user, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=2))
+        sfg.add_edge(p_other, sym_other, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=3))
+
+        ta = self._make_ta(sfg)
+        ta.options = SimpleNamespace(default_settings="", taint_entry_params=True)
+        ta.current_entry_point = 100
+        ta.loader.convert_stmt_id_to_method_id = lambda sid: 100 if sid in (1, 2) else 200
+        ta.rule_manager.all_sinks = [
+            Rule(lang="python", operation="object_call_stmt", name="%anyname.executemany", target=["%arg0"], vuln_type="sql_injection")
+        ]
+        sources = ta.find_sources()
+        self.assertEqual([n.name for n in sources], ["user_opt"])
+        self.assertTrue(ta.rule_applier.should_apply_object_call_stmt_sink_rules(st_sink))
+
+    def test_extract_cfg_guards_distinguishes_early_exit_branch_and_reconverging_if(self):
+        from lian.config.constants import CONTROL_FLOW_KIND
+        from lian.taint.guard_analysis import extract_cfg_guards_for_stmt
+
+        # 1) Early-exit guard: if (1) -> True: raise(2), False: sink(3)
+        cfg_early = nx.DiGraph()
+        cfg_early.add_edge(1, 2, weight=int(CONTROL_FLOW_KIND.IF_TRUE))
+        cfg_early.add_edge(1, 3, weight=int(CONTROL_FLOW_KIND.IF_FALSE))
+
+        # 2) Direct branch guard: if (10) -> True: sink(11), False: pass(12)
+        cfg_direct = nx.DiGraph()
+        cfg_direct.add_edge(10, 11, weight=int(CONTROL_FLOW_KIND.IF_TRUE))
+        cfg_direct.add_edge(10, 12, weight=int(CONTROL_FLOW_KIND.IF_FALSE))
+
+        # 3) Non-guard reconverging if: if (20) -> True: log(21) -> sink(22), False: sink(22)
+        cfg_reconv = nx.DiGraph()
+        cfg_reconv.add_edge(20, 21, weight=int(CONTROL_FLOW_KIND.IF_TRUE))
+        cfg_reconv.add_edge(21, 22, weight=int(CONTROL_FLOW_KIND.EMPTY))
+        cfg_reconv.add_edge(20, 22, weight=int(CONTROL_FLOW_KIND.IF_FALSE))
+
+        cfgs = {100: cfg_early, 200: cfg_direct, 300: cfg_reconv}
+        stmt_to_method = {1: 100, 2: 100, 3: 100, 10: 200, 11: 200, 12: 200, 20: 300, 21: 300, 22: 300}
+        stmts = {
+            1: SimpleNamespace(operation="if_stmt", start_row=1, name="", condition="not ok"),
+            2: SimpleNamespace(operation="throw_stmt", start_row=2, name=""),
+            3: SimpleNamespace(operation="call_stmt", start_row=3, name="eval"),
+            10: SimpleNamespace(operation="if_stmt", start_row=10, name="", condition="allowed"),
+            11: SimpleNamespace(operation="call_stmt", start_row=11, name="eval"),
+            12: SimpleNamespace(operation="return_stmt", start_row=12, name=""),
+            20: SimpleNamespace(operation="if_stmt", start_row=20, name="", condition="debug"),
+            21: SimpleNamespace(operation="call_stmt", start_row=21, name="log"),
+            22: SimpleNamespace(operation="call_stmt", start_row=22, name="eval"),
+        }
+        loader = SimpleNamespace(
+            convert_stmt_id_to_method_id=lambda sid: stmt_to_method[sid],
+            convert_stmt_id_to_unit_id=lambda _sid: 1,
+            convert_module_id_to_module_info=lambda _uid: SimpleNamespace(original_path="/repo/a.py"),
+            get_method_cfg=lambda mid: cfgs[mid],
+            get_stmt_gir=lambda sid: stmts.get(sid),
+        )
+
+        g_early = extract_cfg_guards_for_stmt(loader, 3)
+        self.assertEqual(len(g_early), 1)
+        self.assertEqual(g_early[0]["branch"], "false")
+        self.assertEqual(g_early[0]["line"], 2)
+
+        g_direct = extract_cfg_guards_for_stmt(loader, 11)
+        self.assertEqual(len(g_direct), 1)
+        self.assertEqual(g_direct[0]["branch"], "true")
+        self.assertEqual(g_direct[0]["line"], 11)
+
+        g_reconv = extract_cfg_guards_for_stmt(loader, 22)
+        self.assertEqual(g_reconv, [])
+
+    def test_resolved_object_call_does_not_taint_self_receiver(self):
+        from lian.common_structs import SFGEdge, SFGNode
+        from lian.config.constants import SFG_EDGE_KIND, SFG_NODE_KIND
+
+        sfg = nx.DiGraph()
+        sym_self = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=10, name="self", context=0)
+        sym_arg = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=2, index=1, node_id=11, name="user_in", context=0)
+        st_call = SFGNode(
+            node_type=SFG_NODE_KIND.STMT,
+            def_stmt_id=3,
+            index=-1,
+            node_id=-1,
+            name="object_call_stmt",
+            stmt=SimpleNamespace(
+                operation="object_call_stmt",
+                receiver="self",
+                name="helper",
+                start_row=3,
+                target="",
+                positional_args=[],
+                named_args=None,
+                packed_positional_args=None,
+                packed_named_args=None,
+            ),
+        )
+        sfg.add_edge(sym_self, st_call, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=3, pos=0))
+        sfg.add_edge(sym_arg, st_call, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=3, pos=1))
+
+        ta = self._make_ta(sfg)
+        ta.loader.get_call_paths_p3 = lambda: [[SimpleNamespace(call_stmt_id=3)]]
+        ta.path_finder.propagate_taint(sym_arg)
+        self.assertEqual(ta.taint_manager.get_symbol_node_tag(sym_self), 0)
+
+    def test_taint_entry_params_skips_bool_and_int_annotated_or_defaulted(self):
+        from lian.common_structs import SFGEdge, SFGNode
+        from lian.config.constants import SFG_EDGE_KIND, SFG_NODE_KIND
+
+        with tempfile.TemporaryDirectory() as tmp:
+            py_file = os.path.join(tmp, "mod.py")
+            with open(py_file, "w", encoding="utf-8") as fh:
+                fh.write("def handler(name, regex=False, count: int = 0):\n    return name\n")
+            p_name = SFGNode(
+                node_type=SFG_NODE_KIND.STMT, def_stmt_id=10, index=-1, name="parameter_decl",
+                stmt=SimpleNamespace(operation="parameter_decl", name="name", start_row=0, default_value=None, data_type=""),
+            )
+            n_name = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=10, index=0, node_id=1, name="name")
+            p_regex = SFGNode(
+                node_type=SFG_NODE_KIND.STMT, def_stmt_id=11, index=-1, name="parameter_decl",
+                stmt=SimpleNamespace(operation="parameter_decl", name="regex", start_row=0, default_value="False", data_type=""),
+            )
+            n_regex = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=11, index=1, node_id=2, name="regex")
+            p_count = SFGNode(
+                node_type=SFG_NODE_KIND.STMT, def_stmt_id=12, index=-1, name="parameter_decl",
+                stmt=SimpleNamespace(operation="parameter_decl", name="count", start_row=0, default_value="0", data_type="int"),
+            )
+            n_count = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=12, index=2, node_id=3, name="count")
+            sfg = nx.DiGraph()
+            sfg.add_edge(p_name, n_name, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=10))
+            sfg.add_edge(p_regex, n_regex, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=11))
+            sfg.add_edge(p_count, n_count, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=12))
+            ta = self._make_ta(sfg)
+            ta.options.taint_entry_params = True
+            ta.current_entry_point = 100
+            ta.loader.convert_stmt_id_to_method_id = lambda _sid: 100
+            ta.loader.convert_stmt_id_to_unit_id = lambda _sid: 1
+            ta.loader.convert_module_id_to_module_info = lambda _uid: SimpleNamespace(original_path=py_file)
+            srcs = ta.find_sources()
+            self.assertEqual([s.name for s in srcs], ["name"])
+
+    def test_find_flows_batched_prefilter_matches_exact_single_source(self):
+        from lian.common_structs import SFGEdge, SFGNode
+        from lian.config.constants import SFG_EDGE_KIND, SFG_NODE_KIND
+        from lian.taint.rule_manager import Rule
+
+        # Build two sources (only src_hit reaches sink) and one sanitizer-blocked source (src_clean)
+        sfg = nx.DiGraph()
+        src_hit = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=1, name="a")
+        src_dead = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=2, index=1, node_id=2, name="b")
+        src_clean = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=3, index=2, node_id=3, name="c")
+        st_clean = SFGNode(
+            node_type=SFG_NODE_KIND.STMT, def_stmt_id=4, index=-1, node_id=-1, name="call_stmt",
+            stmt=SimpleNamespace(operation="call_stmt", name="escape", start_row=4, target="safe_c", positional_args=[], named_args=None, packed_positional_args=None, packed_named_args=None),
+        )
+        sym_clean = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=4, index=3, node_id=4, name="safe_c")
+        st_sink = SFGNode(
+            node_type=SFG_NODE_KIND.STMT, def_stmt_id=5, index=-1, node_id=-1, name="call_stmt",
+            stmt=SimpleNamespace(operation="call_stmt", name="eval", start_row=5, target="", positional_args=[], named_args=None, packed_positional_args=None, packed_named_args=None),
+        )
+        sfg.add_edge(src_hit, st_sink, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=5, pos=1))
+        sfg.add_edge(src_clean, st_clean, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=4, pos=1))
+        sfg.add_edge(st_clean, sym_clean, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=4))
+        sfg.add_edge(sym_clean, st_sink, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=5, pos=2))
+        sfg.add_node(src_dead)
+
+        ta = self._make_ta(sfg)
+        ta.current_entry_point = 100
+        ta.rule_manager.all_sinks = [
+            Rule(lang="python", operation="call_stmt", name="eval", target=["%arg0"], vuln_type="code_injection")
+        ]
+        ta.rule_manager.all_propagations = [
+            Rule(lang="python", operation="call_stmt", name="escape", unset=True)
+        ]
+        flows = ta.find_flows([src_hit, src_dead, src_clean], [st_sink])
+        self.assertEqual(len(flows), 1)
+        self.assertEqual(flows[0].source_stmt_id, 1)
+        self.assertEqual(flows[0].sink_stmt_id, 5)
+
+    def test_sfg_sink_prefilter_skips_clean_and_loads_direct_or_alias_matches(self):
+        from lian.common_structs import AccessPoint
+        from lian.util.loader.graph_loaders import StateFlowGraphLoader
+
+        sfg_loader = StateFlowGraphLoader.__new__(StateFlowGraphLoader)
+        sfg_loader._stmt_json_cache = SimpleNamespace(get=lambda _k: None, put=lambda _k, _v: None)
+        sfg_loader._entry_sfg_summary = {}
+        sfg_loader.item_id_to_bundle_id = {1: 0, 2: 0, 3: 0}
+
+        # Entry 1: clean assign_stmt only -> must be skipped
+        g1 = nx.DiGraph()
+        g1.add_edge(
+            SFGNode(node_type=SFG_NODE_KIND.STMT, def_stmt_id=1, index=-1, name="assign_stmt"),
+            SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=1, name="x"),
+            weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=1),
+        )
+        # Entry 2: direct object_call_stmt matching %anyname.execute -> must load
+        g2 = nx.DiGraph()
+        g2.add_edge(
+            SFGNode(
+                node_type=SFG_NODE_KIND.STMT, def_stmt_id=2, index=-1, name="object_call_stmt",
+                stmt=SimpleNamespace(
+                    operation="object_call_stmt", name="execute", receiver="cur", start_row=1,
+                    target="res", positional_args=[], named_args=None,
+                    packed_positional_args=None, packed_named_args=None,
+                ),
+            ),
+            SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=2, index=0, node_id=2, name="res"),
+            weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=2),
+        )
+        # Entry 3: aliased call_stmt whose STATE access_path holds "system" -> must load
+        g3 = nx.DiGraph()
+        g3.add_edge(
+            SFGNode(
+                node_type=SFG_NODE_KIND.STATE, def_stmt_id=3, index=0, node_id=3, name="fn",
+                access_path=[AccessPoint(kind=0, key="os", state_id=1), AccessPoint(kind=1, key="system", state_id=2)],
+            ),
+            SFGNode(
+                node_type=SFG_NODE_KIND.STMT, def_stmt_id=3, index=-1, name="call_stmt",
+                stmt=SimpleNamespace(
+                    operation="call_stmt", name="run_alias", start_row=2,
+                    target="", positional_args=[], named_args=None,
+                    packed_positional_args=None, packed_named_args=None,
+                ),
+            ),
+            weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=3),
+        )
+        sfg_loader.flatten_item_when_saving(1, g1)
+        sfg_loader.flatten_item_when_saving(2, g2)
+        sfg_loader.flatten_item_when_saving(3, g3)
+
+        loaded_ids = []
+        ta = self._make_ta(None)
+        ta.options = SimpleNamespace(default_settings="", quiet=True, output_format="text", workspace="")
+        ta.rule_manager.all_sinks = [
+            Rule(lang="python", operation="object_call_stmt", name="%anyname.execute", target=["%arg0"], vuln_type="sql_injection"),
+            Rule(lang="python", operation="call_stmt", name="os.system", target=["%arg0"], vuln_type="command_injection"),
+        ]
+        ta.loader._state_flow_graph_p3_loader = sfg_loader
+        ta.loader.get_global_sfg_by_entry_point = lambda mid: (loaded_ids.append(mid) or None)
+        ta.run()
+        self.assertEqual(loaded_ids, [2, 3])
+
+    def test_symbol_family_sibling_context_never_orphans_parent(self):
+        # Two SYMBOL instances sharing (def_stmt_id=10, node_id=50) with distinct context_id/index.
+        # Propagation enters via ctx=1 and exits to sink via ctx=2; parent chain must stay rooted at src.
+        sfg = nx.DiGraph()
+        src = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=1, name="conf")
+        sym_ctx1 = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=10, index=1, node_id=50, name="args", context=1)
+        sym_ctx2 = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=10, index=2, node_id=50, name="args", context=2)
+        st_sink = SFGNode(
+            node_type=SFG_NODE_KIND.STMT, def_stmt_id=20, index=-1, node_id=-1, name="call_stmt",
+            stmt=SimpleNamespace(
+                operation="call_stmt", name="open", start_row=20,
+                target="", positional_args=[], named_args=None,
+                packed_positional_args=None, packed_named_args=None,
+            ),
+        )
+        sfg.add_edge(src, sym_ctx1, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_FLOW, stmt_id=10))
+        sfg.add_edge(sym_ctx2, st_sink, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=20, pos=1))
+
+        ta = self._make_ta(sfg)
+        ta.path_finder.propagate_taint(src)
+        self.assertIn(sym_ctx2, ta.path_finder._taint_parents)
+        flow = ta.path_finder.reconstruct_define_use_path(src, st_sink)
+        self.assertIsNotNone(flow)
+        self.assertEqual(flow.source_stmt_id, 1)
+        self.assertEqual(flow.sink_stmt_id, 20)
+
+    def test_empty_target_sink_does_not_wildcard_match_and_param_regex_boundaries(self):
+        from lian.common_structs import SFGEdge, SFGNode
+        from lian.config.constants import SFG_EDGE_KIND, SFG_NODE_KIND
+        from lian.taint.rule_manager import Rule
+
+        # Empty target list (e.g. os.getcwd) must NOT match arbitrary predecessors
+        sfg = nx.DiGraph()
+        arg = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=1, index=0, node_id=1, name="x")
+        st_sink = SFGNode(
+            node_type=SFG_NODE_KIND.STMT, def_stmt_id=2, index=-1, node_id=-1, name="object_call_stmt",
+            stmt=SimpleNamespace(
+                operation="object_call_stmt", receiver="os", name="getcwd", start_row=1,
+                target="", positional_args=[], named_args=None,
+                packed_positional_args=None, packed_named_args=None,
+            ),
+        )
+        sfg.add_edge(arg, st_sink, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_USED, stmt_id=2, pos=0))
+        ta = self._make_ta(sfg)
+        ta.taint_manager.set_symbol_node_tag(arg, 1)
+        ta.rule_applier.rule_manager.all_sinks = [
+            Rule(lang="python", operation="object_call_stmt", name="os.getcwd", target=[], vuln_type="untrusted_cwd")
+        ]
+        tag, _vtype = ta.rule_applier.get_sink_tag_by_rules(st_sink)
+        self.assertEqual(tag, 0)
+
+        # Untyped `id` must NOT be skipped because `user_id: int` appears on the same line
+        with tempfile.TemporaryDirectory() as tmp:
+            py_file = os.path.join(tmp, "sig.py")
+            with open(py_file, "w", encoding="utf-8") as fh:
+                fh.write("def handler(id, user_id: int):\n    return id\n")
+            p_id = SFGNode(
+                node_type=SFG_NODE_KIND.STMT, def_stmt_id=10, index=-1, name="parameter_decl",
+                stmt=SimpleNamespace(operation="parameter_decl", name="id", start_row=0, default_value=None, data_type=""),
+            )
+            n_id = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=10, index=0, node_id=1, name="id")
+            p_uid = SFGNode(
+                node_type=SFG_NODE_KIND.STMT, def_stmt_id=11, index=-1, name="parameter_decl",
+                stmt=SimpleNamespace(operation="parameter_decl", name="user_id", start_row=0, default_value=None, data_type="int"),
+            )
+            n_uid = SFGNode(node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=11, index=1, node_id=2, name="user_id")
+            sfg2 = nx.DiGraph()
+            sfg2.add_edge(p_id, n_id, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=10))
+            sfg2.add_edge(p_uid, n_uid, weight=SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_IS_DEFINED, stmt_id=11))
+            ta2 = self._make_ta(sfg2)
+            ta2.options.taint_entry_params = True
+            ta2.current_entry_point = 100
+            ta2.loader.convert_stmt_id_to_method_id = lambda _sid: 100
+            ta2.loader.convert_stmt_id_to_unit_id = lambda _sid: 1
+            ta2.loader.convert_module_id_to_module_info = lambda _uid: SimpleNamespace(original_path=py_file)
+            srcs = ta2.find_sources()
+            self.assertEqual([s.name for s in srcs], ["id"])
+
+    def test_callee_memo_safe_transitive_pure_dag_and_rejections(self):
+        from lian.config.constants import CALLEE_TYPE
+        from lian.core.global_stmt_states import GlobalStmtStates
+
+        # Graph: 1 (outer pure) -> 2 (inner pure leaf) => memo-safe
+        #        3 (calls mutating 4) -> 4 (field_write) => NOT safe
+        #        5 (calls dynamic/unresolved 2) => NOT safe
+        #        6 -> 7 -> 6 (cycle) => NOT safe & not permanently cached as False if checked inside cycle
+        stmt_ops = {
+            10: "assign_stmt",
+            20: "assign_stmt",
+            40: "field_write",
+        }
+        callees_map = {
+            1: [SimpleNamespace(callee_type=CALLEE_TYPE.DIRECT_CALLEE, callee_symbol_id=2)],
+            2: [],
+            3: [SimpleNamespace(callee_type=CALLEE_TYPE.DIRECT_CALLEE, callee_symbol_id=4)],
+            4: [],
+            5: [SimpleNamespace(callee_type=CALLEE_TYPE.DYNAMIC_CALLEE, callee_symbol_id=2)],
+            6: [SimpleNamespace(callee_type=CALLEE_TYPE.DIRECT_CALLEE, callee_symbol_id=7)],
+            7: [SimpleNamespace(callee_type=CALLEE_TYPE.DIRECT_CALLEE, callee_symbol_id=6)],
+        }
+        stmts_map = {1: [10], 2: [20], 3: [], 4: [40], 5: [], 6: [], 7: []}
+        gss = GlobalStmtStates.__new__(GlobalStmtStates)
+        gss.loader = SimpleNamespace(
+            get_method_def_use_summary=lambda _mid: None,
+            convert_method_id_to_stmt_ids=lambda mid: stmts_map.get(mid, []),
+            get_stmt_gir=lambda sid: SimpleNamespace(operation=stmt_ops.get(sid, "assign_stmt")),
+            get_method_internal_callees=lambda mid: callees_map.get(mid, []),
+            is_method_decl=lambda mid: mid in callees_map,
+        )
+        gss.mutable_external_symbol_ids = set()
+        gss.callee_memo_safe_cache = {}
+        self.assertTrue(gss._is_callee_memo_safe(1))
+        self.assertTrue(gss._is_callee_memo_safe(2))
+        self.assertFalse(gss._is_callee_memo_safe(3))
+        self.assertFalse(gss._is_callee_memo_safe(4))
+        self.assertFalse(gss._is_callee_memo_safe(5))
+        self.assertFalse(gss._is_callee_memo_safe(6))
 
 
 if __name__ == "__main__":

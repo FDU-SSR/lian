@@ -387,21 +387,6 @@ def _build_symbol_maps(graph, location, call_sites):
     return symbols, outgoing, up_edges, down_edges, use_edges
 
 
-def _edge_path_steps(chain, outgoing, trailing_ids, location):
-    if not chain:
-        return []
-    stmt_ids = [chain[0].def_stmt_id]
-    for prev, curr in zip(chain, chain[1:]):
-        stmt_ids.extend(outgoing[prev].get(curr, (curr.def_stmt_id,)))
-    stmt_ids.extend(trailing_ids)
-    steps = []
-    for stmt_id in stmt_ids:
-        position = location(stmt_id)
-        if position and (not steps or steps[-1] != position):
-            steps.append(position)
-    return steps
-
-
 def forward_entry(graph, source, location, call_sites):
     """All read sites reachable from a source definition inside one entry graph."""
     symbols, outgoing, up_edges, down_edges, use_edges = _build_symbol_maps(graph, location, call_sites)

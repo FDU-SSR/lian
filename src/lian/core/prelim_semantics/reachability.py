@@ -127,6 +127,23 @@ class ReachabilityMixin:
         if util.is_empty(frame.cfg) or len(frame.cfg) < min_stmts or not frame.stmt_id_to_status:
             return
 
+        phase_id = getattr(self, "analysis_phase_id", None)
+        use_cache = phase_id == ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS
+        cache = getattr(self, "_dead_temp_plan_cache", None)
+        if use_cache:
+            if cache is None:
+                cache = {}
+                self._dead_temp_plan_cache = cache
+            cache_key = (phase_id, frame.method_id, int(min_stmts))
+            cached = cache.get(cache_key)
+            if cached is not None:
+                (
+                    frame.dead_temp_symbols_after_stmt,
+                    frame.dead_temp_state_owners_after_stmt,
+                    frame.tracked_dead_temp_owners,
+                ) = cached
+                return
+
         excluded_symbol_ids = set()
         def_use_summary = getattr(frame, "method_def_use_summary", None)
         if def_use_summary is not None:
@@ -191,6 +208,8 @@ class ReachabilityMixin:
                             escape_use_stmts.setdefault(u_sym_id, set()).add(stmt_id)
 
         if not def_stmts_by_sym:
+            if use_cache and len(cache) < 4096:
+                cache[cache_key] = ({}, {}, set())
             return
 
         sccs = list(nx.strongly_connected_components(frame.cfg))
@@ -232,6 +251,13 @@ class ReachabilityMixin:
             ):
                 frame.dead_temp_state_owners_after_stmt.setdefault(last_use_stmt, set()).add(sym_id)
                 frame.tracked_dead_temp_owners.add(sym_id)
+
+        if use_cache and len(cache) < 4096:
+            cache[cache_key] = (
+                frame.dead_temp_symbols_after_stmt,
+                frame.dead_temp_state_owners_after_stmt,
+                frame.tracked_dead_temp_owners,
+            )
 
     def update_current_symbol_bit(self, bit_id: SymbolDefNode, frame: ComputeFrame, current_bits):
         symbol_id = bit_id.symbol_id

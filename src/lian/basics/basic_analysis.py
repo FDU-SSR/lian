@@ -253,7 +253,7 @@ class P1BasicSemanticAnalysis:
         # Conduct basic analysis, i.e., context-insensitive and flow-insensitive analysis
         # reversed() is to improve cache hit rates
         unit_list.reverse()
-        num_workers = 1 if self.options.incremental else can_fork_parallel(self.options.cores, len(unit_list))
+        num_workers = 1 if (self.options.incremental or len(unit_list) < 8) else can_fork_parallel(self.options.cores, len(unit_list))
         if num_workers > 1:
             self._run_cfg_defuse_parallel(unit_list, import_analysis, num_workers)
         else:
@@ -270,6 +270,7 @@ class P1BasicSemanticAnalysis:
                         external_symbol_id_collection = {}
                     self.analyze_method(method_id, import_analysis, external_symbol_id_collection, unit_is_analyzed)
         self.loader.save_classified_method_call(self.basic_call_graph)
+        self.entry_points.prune_auto_entries(self.loader)
         self.group_methods_by_callee_types()
 
         return self
@@ -300,8 +301,18 @@ class P1BasicSemanticAnalysis:
                 written, next_bundle_id = res["sharded_loaders"][name]
                 getattr(self.loader, name).merge_worker_shard(written, next_bundle_id)
 
-            callees_loader.method_internal_callees_records.update(res["internal_callees"])
-            summary_loader.method_summary_records.update(res["def_use_summary"])
+            if res["internal_callees"]:
+                if hasattr(callees_loader, "_ensure_restored"):
+                    callees_loader._ensure_restored()
+                callees_loader.method_internal_callees_records.update(res["internal_callees"])
+                callees_loader._missing_ids.difference_update(res["internal_callees"].keys())
+                callees_loader._dirty = True
+            if res["def_use_summary"]:
+                if hasattr(summary_loader, "_ensure_restored"):
+                    summary_loader._ensure_restored()
+                summary_loader.method_summary_records.update(res["def_use_summary"])
+                summary_loader._missing_ids.difference_update(res["def_use_summary"].keys())
+                summary_loader._dirty = True
 
             for u, v, w in res["call_graph_edges"]:
                 self.basic_call_graph.graph.add_edge(u, v, weight=w)

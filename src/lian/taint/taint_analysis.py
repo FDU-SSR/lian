@@ -1,7 +1,7 @@
 #! /usr/bin/env python3
 import json
 import math
-import os, sys
+import os, re, sys
 from collections import deque
 
 import lian.config.config as config
@@ -24,6 +24,9 @@ from lian.taint.taint_structs import (
 from pyarrow.lib import ArrowInvalid
 import traceback
 
+_AUTO_SKIP_PARAMS = frozenset({"self", "cls", "this", "%this", ""})
+
+
 class PathFinder:
     """
     负责污点传播与路径重建的辅助类。
@@ -38,6 +41,8 @@ class PathFinder:
         self._symbol_def_stmt_ids = {}
         self._sanitized_stmt_ids = set()
         self._sanitized_symbol_keys = set()
+        self._resolved_call_stmt_ids = set()
+        self._taint_source = None
         self._indexed_sfg_key = None
 
     def invalidate_index(self):
@@ -47,11 +52,17 @@ class PathFinder:
         self._symbol_def_stmt_ids = {}
         self._sanitized_stmt_ids = set()
         self._sanitized_symbol_keys = set()
+        self._resolved_call_stmt_ids = set()
+        self._taint_source = None
         self._indexed_sfg_key = None
 
     def _ensure_node_id_index(self):
         sfg = self.sfg
-        key = None if sfg is None else (id(sfg), sfg.number_of_nodes(), sfg.number_of_edges())
+        rule_applier = getattr(self.ta, "rule_applier", None)
+        prop_count = len(
+            getattr(getattr(rule_applier, "rule_manager", None), "all_propagations", None) or ()
+        )
+        key = None if sfg is None else (id(sfg), sfg.number_of_nodes(), sfg.number_of_edges(), prop_count)
         if self._indexed_sfg_key == key:
             return
         state_index = {}
@@ -60,6 +71,24 @@ class PathFinder:
         sym_def_stmt_ids = {}
         sanitized_stmt_ids = set()
         sanitized_symbol_keys = set()
+        resolved_call_stmt_ids = getattr(self.ta, "_cached_resolved_call_stmt_ids", None)
+        if resolved_call_stmt_ids is None:
+            resolved_call_stmt_ids = set()
+            loader = getattr(self.ta, "loader", None)
+            get_paths = getattr(loader, "get_call_paths_p3", None)
+            if callable(get_paths):
+                try:
+                    for path in (get_paths() or ()):
+                        for cs in path:
+                            sid = getattr(cs, "call_stmt_id", None)
+                            if sid is not None:
+                                resolved_call_stmt_ids.add(int(sid))
+                except Exception:
+                    pass
+            try:
+                self.ta._cached_resolved_call_stmt_ids = resolved_call_stmt_ids
+            except Exception:
+                pass
         if sfg is not None:
             def_sid_sets = {}
             for _u, v, d in sfg.edges(data="weight"):
@@ -102,6 +131,7 @@ class PathFinder:
         self._symbol_def_stmt_ids = sym_def_stmt_ids
         self._sanitized_stmt_ids = sanitized_stmt_ids
         self._sanitized_symbol_keys = sanitized_symbol_keys
+        self._resolved_call_stmt_ids = resolved_call_stmt_ids
         self._indexed_sfg_key = key
 
     @property
@@ -142,7 +172,14 @@ class PathFinder:
 
     def _record_parent(self, child, parent):
         parents = getattr(self, "_taint_parents", None)
-        if parents is not None and child != parent and child not in parents:
+        src = getattr(self, "_taint_source", None)
+        if (
+            parents is not None
+            and child != parent
+            and child != src
+            and child not in parents
+            and (src is None or parent == src or parent in parents)
+        ):
             parents[child] = parent
 
     def _taint_symbol_node(self, node, tag, parent, worklist, in_worklist, full=False):
@@ -230,6 +267,7 @@ class PathFinder:
         u_is_full = True if full_syms is None else (TaintEnv.symbol_node_key(u) in full_syms)
         for instance in self._node_family(u):
             if instance != u:
+                self._record_parent(instance, u)
                 cur_i = self.taint_manager.get_symbol_node_tag(instance)
                 new_i = cur_i | u_tag
                 key_i = TaintEnv.symbol_node_key(instance)
@@ -238,7 +276,6 @@ class PathFinder:
                     self.taint_manager.set_symbol_node_tag(instance, new_i)
                     if newly_full_i:
                         full_syms.add(key_i)
-                    self._record_parent(instance, u)
             for v in self.sfg.successors(instance):
                 edge_data = self.sfg.get_edge_data(instance, v)
                 if edge_data:
@@ -275,6 +312,8 @@ class PathFinder:
         if not u_is_full:
             return
         for instance in self._node_family(u):
+            if instance != u:
+                self._record_parent(instance, u)
             for v in self.sfg.successors(instance):
                 if v.node_type == SFG_NODE_KIND.STATE:
                     edge_data = self.sfg.get_edge_data(instance, v)
@@ -282,7 +321,7 @@ class PathFinder:
                         for data in edge_data.values():
                             if data.edge_type in (SFG_EDGE_KIND.STATE_INCLUSION,
                                                   SFG_EDGE_KIND.INDIRECT_STATE_INCLUSION):
-                                self._taint_state_node(v, u_tag, u, worklist, in_worklist, full=True)
+                                self._taint_state_node(v, u_tag, instance, worklist, in_worklist, full=True)
 
     def _propagate_from_stmt(self, u, u_tag, worklist, in_worklist):
         """处理从 STMT 节点向下的传播"""
@@ -377,8 +416,8 @@ class PathFinder:
                             self._record_parent(v, u)
                             self._enqueue(worklist, in_worklist, v)
         # object_call_stmt: target = receiver.name(args)
-        # 当 args 携带污点时，receiver 也可能被副作用污染（仅标记部分污染，避免误伤其他字段）。
-        if op == "object_call_stmt":
+        # 当 args 携带污点时，仅对未解析的外部对象调用传播到非 self/cls 的 receiver（避免串染整个 self 对象）。
+        if op == "object_call_stmt" and u.def_stmt_id not in self._resolved_call_stmt_ids:
             for pred in self.sfg.predecessors(u):
                 edge_data = self.sfg.get_edge_data(pred, u)
                 if not edge_data:
@@ -390,6 +429,8 @@ class PathFinder:
                         continue
                     if pred.node_type != SFG_NODE_KIND.SYMBOL:
                         continue
+                    if str(getattr(pred, "name", "") or "") in _AUTO_SKIP_PARAMS:
+                        break
                     changed = self._taint_symbol_node(pred, u_tag, u, worklist, in_worklist, full=False)
                     if not changed and processed is not None and pred not in processed:
                         self._record_parent(pred, u)
@@ -410,6 +451,7 @@ class PathFinder:
         # 记录本轮传播中“已经实际出队并处理过”的节点。
         # 用于修复：某些节点在进入传播前已带有目标 tag，但从未入队，导致其后继语句永远不被处理。
         self._processed_nodes = set()
+        self._taint_source = source
         self._taint_parents = {}
         self._full_tainted_states = set()
         self._full_tainted_symbols = set()
@@ -443,26 +485,91 @@ class PathFinder:
         self._full_tainted_symbols = set()
         return tag
 
+    def propagate_taint_batch(self, sources):
+        """Sound monotone multi-source reachability pre-filter using distinct bitmasks (1 << idx)."""
+        worklist = deque()
+        in_worklist = set()
+        self._processed_nodes = set()
+        self._taint_source = None
+        self._taint_parents = None
+        self._full_tainted_states = set()
+        self._full_tainted_symbols = set()
+        self._ensure_node_id_index()
+        for idx, source in enumerate(sources):
+            self._init_source_contamination(source, 1 << idx, worklist, in_worklist)
+
+        while worklist:
+            u = worklist.popleft()
+            in_worklist.discard(u)
+            self._processed_nodes.add(u)
+            u_tag = self._get_node_tag(u)
+            if u_tag == 0:
+                continue
+            if u.node_type == SFG_NODE_KIND.SYMBOL:
+                self._propagate_from_symbol(u, u_tag, worklist, in_worklist)
+            elif u.node_type == SFG_NODE_KIND.STATE:
+                self._propagate_from_state(u, u_tag, worklist, in_worklist)
+            elif u.node_type == SFG_NODE_KIND.STMT:
+                self._propagate_from_stmt(u, u_tag, worklist, in_worklist)
+        self._processed_nodes = set()
+        self._full_tainted_states = set()
+        self._full_tainted_symbols = set()
+
     def _trace_parents_path(self, source, sink):
         parents = getattr(self, "_taint_parents", None)
         if not parents:
             return None
-        start = sink if sink in parents or sink == source else None
-        if start is None and sink.node_type == SFG_NODE_KIND.STMT:
+
+        def _walk_to_source(start_node):
+            chain = []
+            seen = set()
+            cur = start_node
+            while cur is not None and cur not in seen:
+                seen.add(cur)
+                chain.append(cur)
+                if cur == source:
+                    break
+                cur = parents.get(cur)
+            if not chain or chain[-1] != source:
+                return None
+            chain.reverse()
+            stmts = []
+            for node in chain:
+                if node.node_type == SFG_NODE_KIND.STMT and (not stmts or stmts[-1] != node):
+                    stmts.append(node)
+            if source.node_type == SFG_NODE_KIND.STMT and (not stmts or stmts[0] != source):
+                stmts.insert(0, source)
+            if sink.node_type == SFG_NODE_KIND.STMT and (not stmts or stmts[-1] != sink):
+                stmts.append(sink)
+            return stmts
+
+        tried = set()
+
+        def _try(node):
+            if node in tried:
+                return None
+            tried.add(node)
+            if node == source or node in parents:
+                return _walk_to_source(node)
+            return None
+
+        res = _try(sink)
+        if res is not None:
+            return res
+
+        if sink.node_type == SFG_NODE_KIND.STMT:
             for pred in self.sfg.predecessors(sink):
                 edge_data = self.sfg.get_edge_data(pred, sink)
                 if not edge_data or not any(d.edge_type == SFG_EDGE_KIND.SYMBOL_IS_USED for d in edge_data.values()):
                     continue
-                if pred == source or pred in parents:
-                    start = pred
-                    break
+                res = _try(pred)
+                if res is not None:
+                    return res
                 for fam in self._node_family(pred):
-                    if fam == source or fam in parents:
-                        start = fam
-                        break
-                if start is not None:
-                    break
-        if start is None and sink.node_type == SFG_NODE_KIND.STMT:
+                    res = _try(fam)
+                    if res is not None:
+                        return res
+
             state_queue = deque()
             state_visited = set()
             for pred in self.sfg.predecessors(sink):
@@ -493,33 +600,14 @@ class PathFinder:
                     ):
                         state_visited.add(next_st)
                         state_queue.append(next_st)
-            if state_candidates:
-                earlier = [c for c in state_candidates if getattr(c, "def_stmt_id", -1) <= sink.def_stmt_id]
-                start = earlier[0] if earlier else state_candidates[0]
-        if start is None:
-            return None
+            earlier = [c for c in state_candidates if getattr(c, "def_stmt_id", -1) <= sink.def_stmt_id]
+            later = [c for c in state_candidates if getattr(c, "def_stmt_id", -1) > sink.def_stmt_id]
+            for cand in earlier + later:
+                res = _try(cand)
+                if res is not None:
+                    return res
 
-        chain = []
-        seen = set()
-        cur = start
-        while cur is not None and cur not in seen:
-            seen.add(cur)
-            chain.append(cur)
-            if cur == source:
-                break
-            cur = parents.get(cur)
-        if not chain or chain[-1] != source:
-            return None
-        chain.reverse()
-        stmts = []
-        for node in chain:
-            if node.node_type == SFG_NODE_KIND.STMT and (not stmts or stmts[-1] != node):
-                stmts.append(node)
-        if source.node_type == SFG_NODE_KIND.STMT and (not stmts or stmts[0] != source):
-            stmts.insert(0, source)
-        if sink.node_type == SFG_NODE_KIND.STMT and (not stmts or stmts[-1] != sink):
-            stmts.append(sink)
-        return stmts
+        return None
 
     def reconstruct_define_use_path(self, source, sink):
         """
@@ -564,7 +652,254 @@ class TaintRuleApplier:
         self.sfg = taint_analysis.sfg
         self.rule_manager = taint_analysis.rule_manager
         self._code_rule_index_cache = {}
+        self._sink_name_index_cache = None
+        self._unset_rules_cache = None
+        self._src_lines_cache = {}
 
+    def _get_unset_rules(self):
+        props = self.rule_manager.all_propagations
+        key = len(props)
+        if self._unset_rules_cache is not None and self._unset_rules_cache[0] == key:
+            return self._unset_rules_cache[1]
+        unset_rules = [r for r in props if r.unset]
+        self._unset_rules_cache = (key, unset_rules)
+        return unset_rules
+
+    def _get_sink_name_index(self):
+        key = len(self.rule_manager.all_sinks)
+        if self._sink_name_index_cache is not None and self._sink_name_index_cache[0] == key:
+            return self._sink_name_index_cache[1]
+        by_op = {}
+        for rule in self.rule_manager.all_sinks:
+            op = rule.operation
+            if op in ("object_call_stmt", "object_call", None):
+                bucket_op = "object_call_stmt"
+            else:
+                bucket_op = op
+            name = rule.name
+            if not name:
+                by_op.setdefault((bucket_op, None), []).append(rule)
+            else:
+                by_op.setdefault((bucket_op, name), []).append(rule)
+        self._sink_name_index_cache = (key, by_op)
+        return by_op
+
+    def _get_source_line(self, stmt_id):
+        unit_path, _ = self._get_unit_path_and_name(stmt_id)
+        if not unit_path:
+            return ""
+        stmt = self.loader.get_stmt_gir(stmt_id)
+        row = getattr(stmt, "start_row", None) if stmt is not None else None
+        if row is None or not isinstance(row, (int, float)) or not math.isfinite(row) or row < 0:
+            return ""
+        lines = self._src_lines_cache.get(unit_path)
+        if lines is None:
+            try:
+                if os.path.isfile(unit_path):
+                    with open(unit_path, "r", encoding="utf-8", errors="replace") as fh:
+                        lines = fh.read().splitlines()
+                else:
+                    lines = []
+            except OSError:
+                lines = []
+            self._src_lines_cache[unit_path] = lines
+        target_ln = int(row) + 1
+        return lines[target_ln - 1].strip() if 1 <= target_ln <= len(lines) else ""
+
+    @staticmethod
+    def _parse_arg_pos(norm_target):
+        if isinstance(norm_target, str) and norm_target.startswith("%arg") and norm_target[4:].isdigit():
+            return int(norm_target[4:]) + 1
+        if norm_target in ("%receiver", "%target"):
+            return 0
+        return -1
+
+    def _receiver_excluded(self, node, rule):
+        excluded = {str(r).strip().lower() for r in (getattr(rule, "exclude_receivers", None) or ()) if str(r).strip()}
+        if not excluded:
+            return False
+        stmt = node.stmt
+        recv = str(getattr(stmt, "receiver", "") or "").strip()
+        if recv and recv.split(".")[0].lower() in excluded:
+            return True
+        if recv.lower() in excluded:
+            return True
+        _, recv_states = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
+        for st in (recv_states or ()):
+            ap = util.access_path_formatter(st.access_path) if getattr(st, "access_path", None) else ""
+            if ap:
+                ap_low = ap.lower()
+                if ap_low in excluded or ap_low.split(".")[0] in excluded or ap_low.split(".")[-1] in excluded:
+                    return True
+            def_stmt = self.loader.get_stmt_gir(st.def_stmt_id) if getattr(st, "def_stmt_id", -1) > 0 else None
+            if def_stmt is not None:
+                dtype = str(getattr(def_stmt, "data_type", "") or "").strip().lower()
+                dname = str(getattr(def_stmt, "name", "") or "").strip().lower()
+                if dtype in excluded or dname in excluded:
+                    return True
+        return False
+
+    @staticmethod
+    def _looks_dynamic_arg_expr(arg_text):
+        if not arg_text:
+            return True
+        txt = arg_text.strip()
+        # Reject template strings / interpolation / concatenation / formatting
+        if any(tok in txt for tok in ("${", "f\"", "f'", ".format(", ".Format", "Sprintf", "Concat", " + ", "+=", "%s", "%(", "%v")):
+            # Allow plain SQL '?' or '%s' only when it's a pure quoted literal with no trailing '%' formatting
+            if re.search(r"""['"][^'"]*%[sv][^'"]*['"]\s*%""", txt) or ("f\"" in txt) or ("f'" in txt) or ("${" in txt) or (".format(" in txt) or ("Sprintf" in txt) or (" + " in txt):
+                return True
+        # Plain single- or double-quoted or backtick literal without interpolation
+        if len(txt) >= 2 and txt[0] in ("'", '"', "`") and txt[-1] == txt[0]:
+            if txt[0] == "`" and "${" in txt:
+                return True
+            return False
+        return True
+
+    def _is_arg_pure_constant(self, node, norm_target):
+        if node.node_type != SFG_NODE_KIND.STMT:
+            return False
+        target_pos = self._parse_arg_pos(norm_target)
+        if target_pos < 0:
+            return False
+        operation = node.name
+        arg_syms = []
+        for pred in self.sfg.predecessors(node):
+            if pred.node_type != SFG_NODE_KIND.SYMBOL:
+                continue
+            edge_data = self.sfg.get_edge_data(pred, node)
+            if not edge_data:
+                continue
+            for data in edge_data.values():
+                if data is None or data.edge_type != SFG_EDGE_KIND.SYMBOL_IS_USED:
+                    continue
+                weight_pos = data.pos
+                if operation == "object_call_stmt" and target_pos != 0:
+                    weight_pos -= 1
+                if weight_pos == target_pos:
+                    arg_syms.append(pred)
+        # Verify SFG defining statements / GIR literalness for each reaching symbol
+        const_ok = bool(arg_syms)
+        for sym in arg_syms:
+            if self.taint_analysis.taint_manager is not None and self.taint_analysis.get_symbol_with_states_tag(sym) != 0:
+                return False
+            def_stmts = [
+                p for p in self.sfg.predecessors(sym)
+                if p.node_type == SFG_NODE_KIND.STMT
+            ]
+            if not def_stmts:
+                # Inline literal symbols (e.g. quoted strings or %string/%int constants)
+                sname = str(getattr(sym, "name", "") or "").strip()
+                if not (len(sname) >= 2 and sname[0] in ("'", '"', "`") and sname[-1] == sname[0]):
+                    const_ok = False
+                continue
+            for ds in def_stmts:
+                d_op = str(getattr(ds, "name", "") or "")
+                d_gir = getattr(ds, "stmt", None)
+                if d_op == "assign_stmt" and d_gir is not None:
+                    has_binop = util.is_available(getattr(d_gir, "operator", None)) or util.is_available(getattr(d_gir, "operand2", None))
+                    op1 = str(getattr(d_gir, "operand1", "") or "").strip()
+                    is_lit = bool(
+                        op1
+                        and (
+                            (len(op1) >= 2 and op1[0] in ("'", '"', "`") and op1[-1] == op1[0] and not (op1[0] == "`" and "${" in op1))
+                            or op1.lower() in ("true", "false", "null", "none")
+                            or re.fullmatch(r"-?\d+(?:\.\d+)?", op1)
+                        )
+                    )
+                    if has_binop or not is_lit:
+                        const_ok = False
+                else:
+                    const_ok = False
+        if const_ok:
+            # Double-check source line to ensure a Go raw/SQL call isn't concatenating or formatting in-place
+            line = self._get_source_line(node.def_stmt_id)
+            if line and re.search(r"""\b(?:fmt\.Sprintf|Sprintf|format\s*\(|f["']|\$\{)""", line):
+                return False
+            if line and re.search(r"""["'`][^"'`]*["'`]\s*\+|\+\s*["'`]""", line):
+                return False
+            return True
+        # Fallback: check source line literal when GIR wraps a literal in a temporary variable on the same call line
+        line = self._get_source_line(node.def_stmt_id)
+        if not line:
+            return False
+        arg_idx = int(norm_target[4:]) if isinstance(norm_target, str) and norm_target.startswith("%arg") and norm_target[4:].isdigit() else -1
+        if arg_idx < 0:
+            return False
+        m_call = re.search(r"""\((.*)\)""", line)
+        if not m_call:
+            return False
+        raw_args = []
+        buf, depth, quote = [], 0, ""
+        for ch in m_call.group(1):
+            if quote:
+                buf.append(ch)
+                if ch == quote and (len(buf) < 2 or buf[-2] != "\\"):
+                    quote = ""
+            elif ch in ("'", '"', "`"):
+                quote = ch
+                buf.append(ch)
+            elif ch in ("(", "[", "{"):
+                depth += 1
+                buf.append(ch)
+            elif ch in (")", "]", "}"):
+                depth = max(0, depth - 1)
+                buf.append(ch)
+            elif ch == "," and depth == 0:
+                raw_args.append("".join(buf).strip())
+                buf = []
+            else:
+                buf.append(ch)
+        if buf:
+            raw_args.append("".join(buf).strip())
+        if arg_idx < len(raw_args):
+            if not self._looks_dynamic_arg_expr(raw_args[arg_idx]):
+                return True
+        return False
+
+    def _has_safe_flag(self, node, rule):
+        flags = list(getattr(rule, "safe_flags", None) or ())
+        if not flags:
+            return False
+        line = self._get_source_line(node.def_stmt_id)
+        if not line:
+            return False
+        for flag in flags:
+            if flag == "shell=False":
+                # Safe only when shell=True is absent and command is not an explicit shell wrapper (-c)
+                if re.search(r"""\bshell\s*=\s*True\b""", line):
+                    continue
+                if re.search(r"""\b(?:sh|bash|zsh|dash|/bin/sh|/bin/bash)['"]?\s*,\s*['"]-c['"]""", line):
+                    continue
+                if re.search(r"""\bshell\s*=\s*False\b""", line) or re.search(r"""\(\s*\[['"][^'"]+['"]""", line):
+                    return True
+            elif flag == "O_NOFOLLOW":
+                # O_NOFOLLOW mitigates symlink following (CWE-59), not arbitrary '../' traversal
+                # when the path itself is tainted; guard_analysis marks it as a guard on sink scans.
+                continue
+            elif re.search(rf"""\b{re.escape(str(flag))}\b""", line):
+                return True
+        return False
+
+    def _is_sink_rule_suppressed(self, node, rule):
+        if self._receiver_excluded(node, rule):
+            return True
+        if self._has_safe_flag(node, rule):
+            return True
+        const_args = list(getattr(rule, "safe_if_const_args", None) or ())
+        if const_args and all(self._is_arg_pure_constant(node, a) for a in const_args):
+            if getattr(rule, "vuln_type", "") == "command_injection":
+                line = self._get_source_line(node.def_stmt_id)
+                if line and (
+                    re.search(r"""\bshell\s*[:=]\s*[Tt]rue\b""", line)
+                    or re.search(
+                        r"""['"](?:(?:/(?:usr/)?bin/)?(?:sh|bash|dash|zsh|ksh)|cmd(?:\.exe)?|powershell|pwsh)['"]""",
+                        line,
+                    )
+                ):
+                    return False
+            return True
+        return False
     def _get_unit_path_and_name(self, stmt_id):
         unit_id = self.loader.convert_stmt_id_to_unit_id(stmt_id)
         unit_info = self.loader.convert_module_id_to_module_info(unit_id)
@@ -784,32 +1119,42 @@ class TaintRuleApplier:
                 return True
         return False
 
+    def _object_call_candidate_names(self, node, *, include_bare_name: bool = False) -> set:
+        stmt = node.stmt
+        names = set()
+        if not util.is_available(stmt.name):
+            return names
+        stmt_name = str(stmt.name)
+        _, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
+        if method_state_nodes:
+            for state in method_state_nodes:
+                names.add(util.access_path_formatter(state.access_path) + "." + stmt_name)
+        if util.is_available(stmt.receiver):
+            names.add(str(stmt.receiver) + "." + stmt_name)
+        names.add("%anyname." + stmt_name)
+        if include_bare_name or stmt_name == "__init__":
+            names.add(stmt_name)
+        return names
+
     def should_apply_object_call_stmt_sink_rules(self, node):
         if node.node_type != SFG_NODE_KIND.STMT or node.name != "object_call_stmt":
             return False
-        stmt = node.stmt
         unit_path, unit_name = self._get_unit_path_and_name(node.def_stmt_id)
         if not unit_path:
             return False
         line_num = self._safe_line_num(node)
         lang = self._get_unit_lang(node.def_stmt_id)
-        method_symbol_node, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
-        names = []
-        if method_state_nodes and len(method_state_nodes) > 0:
-            for state in method_state_nodes:
-                if util.is_available(stmt.name):
-                    names.append(util.access_path_formatter(state.access_path) + '.' + str(stmt.name))
-
-        if util.is_available(stmt.receiver) and util.is_available(stmt.name):
-            names.append(str(stmt.receiver) + '.' + str(stmt.name))
-        if stmt.name == "__init__":
-            names.append("__init__")
-        for rule in self.rule_manager.all_sinks:
-            if rule.operation not in ("object_call_stmt", "object_call", None):
-                continue
-            if not self._rule_matches_scope(rule, unit_path, unit_name, line_num, lang):
-                continue
-            if rule.name in names:
+        names = self._object_call_candidate_names(node, include_bare_name=False)
+        sink_idx = self._get_sink_name_index()
+        candidates = list(sink_idx.get(("object_call_stmt", None), ()))
+        for cand_name in names:
+            rules = sink_idx.get(("object_call_stmt", cand_name))
+            if rules:
+                candidates.extend(rules)
+        for rule in candidates:
+            if self._rule_matches_scope(rule, unit_path, unit_name, line_num, lang):
+                if self._is_sink_rule_suppressed(node, rule):
+                    continue
                 return True
         return False
 
@@ -850,12 +1195,15 @@ class TaintRuleApplier:
                 continue
             if not method_state_nodes:
                 if rule.name == stmt_name:
-                    return True
+                    if not self._is_sink_rule_suppressed(node, rule):
+                        return True
                 continue
             for state_node in method_state_nodes:
                 # 检查函数名是否符合规则
                 if self.check_method_name(rule.name, state_node):
-                    return True
+                    if not self._is_sink_rule_suppressed(node, rule):
+                        return True
+                    break
 
         return False
     def _get_code_rule_index(self, rules):
@@ -970,8 +1318,8 @@ class TaintRuleApplier:
         return True
 
     def is_sanitizer_stmt(self, node):
-        for rule in self.rule_manager.all_propagations:
-            if rule.unset and self._match_sanitizer_rule(node, rule):
+        for rule in self._get_unset_rules():
+            if self._match_sanitizer_rule(node, rule):
                 return True
         return False
 
@@ -981,7 +1329,17 @@ class TaintRuleApplier:
         operation = node.name
 
         # 优先检查清洗（sanitizer / unset）规则，命中则阻断污点传播
-        if self.is_sanitizer_stmt(node):
+        pf = getattr(self.taint_analysis, "path_finder", None)
+        prop_count = len(self.rule_manager.all_propagations)
+        if (
+            pf is not None
+            and pf._indexed_sfg_key is not None
+            and len(pf._indexed_sfg_key) == 4
+            and pf._indexed_sfg_key[3] == prop_count
+        ):
+            if stmt_id in pf._sanitized_stmt_ids:
+                return False
+        elif self.is_sanitizer_stmt(node):
             return False
 
         # 默认认为赋值语句传播污点
@@ -1052,15 +1410,7 @@ class TaintRuleApplier:
                         matching_rules.append(rule)
                         break
         elif operation == "object_call_stmt":
-            _, method_state_nodes = self.taint_analysis.get_stmt_used_symbol_and_state_by_pos(node, pos=0)
-            candidate_names = set()
-            if util.is_available(stmt.name):
-                candidate_names.add(stmt.name)
-                if method_state_nodes:
-                    for state_node in method_state_nodes:
-                        candidate_names.add(util.access_path_formatter(state_node.access_path) + '.' + str(stmt.name))
-                if util.is_available(stmt.receiver):
-                    candidate_names.add(str(stmt.receiver) + '.' + str(stmt.name))
+            candidate_names = self._object_call_candidate_names(node, include_bare_name=True)
             for rule in self.rule_manager.all_sinks:
                 if rule.operation not in ("object_call_stmt", "object_call", None):
                     continue
@@ -1096,6 +1446,10 @@ class TaintRuleApplier:
 
         # 2. 根据规则检查对应的 symbol 和 state
         for rule in matching_rules:
+            if self._is_sink_rule_suppressed(node, rule):
+                continue
+            if isinstance(rule.target, list) and len(rule.target) == 0:
+                continue
             targets = rule.target if isinstance(rule.target, list) and rule.target else [rule.target]
             rule_tag = 0
             for target in targets:
@@ -1259,6 +1613,57 @@ class TaintAnalysis:
                 define_state_list.append(successor)
         return define_symbol_node, define_state_list
 
+    def _is_auto_entry_param_source(self, node) -> bool:
+        if not getattr(self.options, "taint_entry_params", False):
+            return False
+        if node.node_type != SFG_NODE_KIND.STMT or node.name != "parameter_decl":
+            return False
+        if self.loader.convert_stmt_id_to_method_id(node.def_stmt_id) != self.current_entry_point:
+            return False
+        defined_symbol_node, _ = self.get_stmt_define_symbol_and_states_node(node)
+        if defined_symbol_node is None:
+            return False
+        pname = str(getattr(defined_symbol_node, "name", "") or "")
+        if pname in _AUTO_SKIP_PARAMS or pname.startswith("%v"):
+            return False
+        stmt = getattr(node, "stmt", None)
+        dtype = str(getattr(stmt, "data_type", "") or "").strip().lower()
+        if dtype in ("bool", "int", "float", "none", "nonetype"):
+            return False
+        default_val = str(getattr(stmt, "default_value", "") or "").strip().lower()
+        if default_val in ("true", "false"):
+            return False
+        # Guard against missing GIR data_type on Python annotated/defaulted boolean/numeric flags.
+        try:
+            uid = self.loader.convert_stmt_id_to_unit_id(node.def_stmt_id)
+            mod = self.loader.convert_module_id_to_module_info(uid)
+            src_path = getattr(mod, "original_path", "") or getattr(mod, "unit_path", "")
+            row = getattr(stmt, "start_row", None)
+            if src_path and row is not None:
+                line_cache = getattr(self, "_src_lines_cache", None)
+                if line_cache is None:
+                    line_cache = {}
+                    self._src_lines_cache = line_cache
+                lines = line_cache.get(src_path)
+                if lines is None:
+                    if os.path.isfile(src_path):
+                        with open(src_path, "r", encoding="utf-8", errors="replace") as fh:
+                            lines = fh.read().splitlines()
+                    else:
+                        lines = []
+                    line_cache[src_path] = lines
+                target_ln = int(row) + 1
+                if 1 <= target_ln <= len(lines):
+                    stripped = lines[target_ln - 1].strip()
+                    if re.search(
+                        rf"(?<![\w]){re.escape(pname)}\s*(?::\s*(?:bool|int|float)\b|=\s*(?:True|False)\b)",
+                        stripped,
+                    ):
+                        return False
+        except (OSError, ValueError, TypeError):
+            pass
+        return True
+
     def find_sources(self):
         node_list = []
         # 应该包括所有的可能symbol和state节点作为sources
@@ -1275,7 +1680,10 @@ class TaintAnalysis:
                 defined_symbol_node, defined_state_nodes = self.get_stmt_define_symbol_and_states_node(node)
                 if defined_symbol_node is not None:
                     node_list.append(defined_symbol_node)
-            elif node.name == "parameter_decl" and self.rule_applier.apply_parameter_source_rules(node):
+            elif node.name == "parameter_decl" and (
+                self.rule_applier.apply_parameter_source_rules(node)
+                or self._is_auto_entry_param_source(node)
+            ):
                 defined_symbol_node, defined_state_nodes = self.get_stmt_define_symbol_and_states_node(node)
                 if defined_symbol_node is not None:
                     node_list.append(defined_symbol_node)
@@ -1359,6 +1767,23 @@ class TaintAnalysis:
         # 找到所有的taint flow
         flow_list = []
         dumped_sources = set()
+        graph_dump = bool(
+            getattr(self.options, "graph", False) or getattr(self.options, "complete_graph", False)
+        )
+        if len(sources) > 1 and not graph_dump:
+            original_manager = self.taint_manager
+            self.taint_manager = TaintEnv()
+            try:
+                self.path_finder.propagate_taint_batch(sources)
+                reachable_bits = 0
+                for sink in sinks:
+                    sink_tag, _ = self.rule_applier.get_sink_tag_by_rules(sink)
+                    reachable_bits |= sink_tag
+            finally:
+                self.taint_manager = original_manager
+            sources = [src for idx, src in enumerate(sources) if reachable_bits & (1 << idx)]
+            if not sources:
+                return flow_list
 
         for source in sources:
             # 1. 污点传播 (针对单一 Source；同一 source 的传播结果不依赖 sink)
@@ -1597,6 +2022,12 @@ class TaintAnalysis:
                 "data_flow": path_parent_sink_file_node_list,
                 "vuln_type": each_flow.vuln_type,
             }
+            try:
+                from lian.taint.guard_analysis import enrich_flow_with_guards
+                item = enrich_flow_with_guards(self.loader, item)
+            except Exception:
+                item["guards_on_path"] = []
+                item["unguarded"] = True
             flow_json.append(item)
             summary_entries.append((item, source_method_name))
 
@@ -1643,6 +2074,43 @@ class TaintAnalysis:
     def is_sublist(self, sub, lst):
         return str(sub)[1:-1] in str(lst)[1:-1]
 
+    def _build_sfg_sink_prefilter(self):
+        if self.rule_manager.all_sinks_from_code:
+            return (False, set(), {})
+        need_ops = set()
+        sink_tokens_by_op = {}
+        for rule in self.rule_manager.all_sinks:
+            op = rule.operation
+            if op == "record_write":
+                tok = str(rule.key or "").strip()
+                if not tok:
+                    return (False, set(), {})
+                need_ops.add("record_write")
+                sink_tokens_by_op.setdefault("record_write", set()).add(tok)
+                continue
+            if op is None:
+                target_ops = ("object_call_stmt", "call_stmt", "new_object")
+            elif op in ("object_call_stmt", "object_call"):
+                target_ops = ("object_call_stmt",)
+            elif op in ("call_stmt", "new_object"):
+                target_ops = (op,)
+            else:
+                return (False, set(), {})
+            raw_name = str(rule.name or "").strip()
+            if not raw_name:
+                return (False, set(), {})
+            parts = [
+                p for p in raw_name.split(".")
+                if p and p not in (TAG_KEYWORD.ANYNAME, "%anyname")
+            ]
+            if not parts:
+                return (False, set(), {})
+            tail = parts[-1]
+            for top in target_ops:
+                need_ops.add(top)
+                sink_tokens_by_op.setdefault(top, set()).add(tail)
+        return (True, need_ops, sink_tokens_by_op)
+
     def run(self):
         output_format = getattr(self.options, "output_format", "text")
         if not self.options.quiet and output_format == "text":
@@ -1652,8 +2120,21 @@ class TaintAnalysis:
         skipped_entry_points = []
         sfg_loader = getattr(self.loader, "_state_flow_graph_p3_loader", None)
         bundle_map = getattr(sfg_loader, "item_id_to_bundle_id", None) if sfg_loader is not None else None
+        summary_map = getattr(sfg_loader, "_entry_sfg_summary", None) if sfg_loader is not None else None
+        can_prefilter, need_ops, sink_tokens_by_op = self._build_sfg_sink_prefilter()
+        if not summary_map:
+            can_prefilter = False
         entry_candidates = sorted(bundle_map.keys()) if bundle_map else self.loader.get_all_method_ids()
         for method_id in entry_candidates:
+            if can_prefilter:
+                summary = summary_map.get(method_id)
+                if summary is not None:
+                    entry_ops, entry_tokens = summary
+                    if not (entry_ops & need_ops) or not any(
+                        (op in entry_ops) and bool(entry_tokens & toks)
+                        for op, toks in sink_tokens_by_op.items()
+                    ):
+                        continue
             self.current_entry_point = method_id
             try:
                 self.sfg = self.loader.get_global_sfg_by_entry_point(method_id)
@@ -1664,9 +2145,13 @@ class TaintAnalysis:
                 continue
             if not self.sfg:
                 continue
+            sinks = self.find_sinks()
+            if not sinks:
+                continue
             self.taint_manager = TaintEnv()
             sources = self.find_sources()
-            sinks = self.find_sinks()
+            if not sources:
+                continue
 
             flows = self.find_flows(sources, sinks)
             all_flows.extend(flows)

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 
+import ast
 import os
 import re
 import shutil
 import subprocess
 import hashlib
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from lian.util import util
 from lian.config import constants, config, lang_config
@@ -21,6 +23,291 @@ def _use_direct_source_mode(options):
         and not getattr(options, "incremental", False)
         and not getattr(options, "strict_parse_mode", False)
     )
+
+
+_PY_IMPORT_FALLBACK_RE = re.compile(
+    r"^\s*(?:from\s+(\.*[\w.]*)\s+import\s+([^\n#;]+)|import\s+([^\n#;]+))",
+    re.MULTILINE,
+)
+_REL_IMPORT_RE = re.compile(
+    r"""(?:from|require\s*\(|import)\s*['"](\.{1,2}/[^'"]+)['"]"""
+)
+_SCOPE_PKG_ROOTS = ("", "src", "lib", "python")
+
+
+def _extract_import_targets(file_path, root_real, lang_exts):
+    """Return candidate imported realpaths inside root_real for a single source file."""
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as fh:
+            text = fh.read()
+    except OSError:
+        return []
+
+    ext = os.path.splitext(file_path)[1].lower()
+    cur_dir = os.path.dirname(file_path)
+    targets = []
+    seen = set()
+
+    def _add_if_valid(cand):
+        if not cand or not os.path.isfile(cand):
+            return
+        real = os.path.realpath(cand)
+        if real == root_real or not real.startswith(root_real + os.sep):
+            return
+        if os.path.splitext(real)[1].lower() not in lang_exts:
+            return
+        if real not in seen:
+            seen.add(real)
+            targets.append(real)
+
+    def _resolve_py_mod(base_dirs, mod_path, imported_names=()):
+        parts = [p for p in mod_path.split(".") if p]
+        for base in base_dirs:
+            mod_fs = os.path.join(base, *parts) if parts else base
+            if parts:
+                _add_if_valid(mod_fs + ".py")
+                _add_if_valid(os.path.join(mod_fs, "__init__.py"))
+            for name in imported_names:
+                name = name.strip().split(" as ", 1)[0].strip()
+                if not name or name == "*" or not name.isidentifier():
+                    continue
+                sub_fs = os.path.join(mod_fs, name)
+                _add_if_valid(sub_fs + ".py")
+                _add_if_valid(os.path.join(sub_fs, "__init__.py"))
+
+    if ext == ".py":
+        abs_roots = [os.path.join(root_real, sub) if sub else root_real for sub in _SCOPE_PKG_ROOTS]
+        abs_roots = [d for d in abs_roots if os.path.isdir(d)]
+        try:
+            tree = ast.parse(text)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name:
+                            _resolve_py_mod(abs_roots, alias.name)
+                elif isinstance(node, ast.ImportFrom):
+                    names = [alias.name for alias in node.names if alias.name]
+                    if node.level and node.level > 0:
+                        base = cur_dir
+                        for _ in range(node.level - 1):
+                            parent = os.path.dirname(base)
+                            if parent == base:
+                                break
+                            base = parent
+                        _resolve_py_mod([base], node.module or "", names)
+                    elif node.module:
+                        _resolve_py_mod(abs_roots, node.module, names)
+        except SyntaxError:
+            for m in _PY_IMPORT_FALLBACK_RE.finditer(text):
+                from_mod, from_names, imp_names = m.group(1), m.group(2), m.group(3)
+                if from_mod is not None:
+                    level = len(from_mod) - len(from_mod.lstrip("."))
+                    mod_rest = from_mod.lstrip(".")
+                    names = [n.strip() for n in (from_names or "").split(",") if n.strip()]
+                    if level > 0:
+                        base = cur_dir
+                        for _ in range(level - 1):
+                            base = os.path.dirname(base)
+                        _resolve_py_mod([base], mod_rest, names)
+                    elif mod_rest:
+                        _resolve_py_mod(abs_roots, mod_rest, names)
+                elif imp_names:
+                    for item in imp_names.split(","):
+                        name = item.strip().split(" as ", 1)[0].strip()
+                        if name:
+                            _resolve_py_mod(abs_roots, name)
+        return targets
+
+    for m in _REL_IMPORT_RE.finditer(text):
+        rel_spec = m.group(1)
+        base = os.path.normpath(os.path.join(cur_dir, rel_spec))
+        _add_if_valid(base)
+        for cand_ext in sorted(lang_exts):
+            _add_if_valid(base + cand_ext)
+            _add_if_valid(os.path.join(base, "index" + cand_ext))
+    return targets
+
+
+def _is_test_basename(name: str) -> bool:
+    low = name.lower()
+    return (
+        low in ("conftest.py", "test.py", "tests.py")
+        or low.startswith("test_")
+        or low.endswith(("_test.py", "_tests.py"))
+        or ".test." in low
+        or ".spec." in low
+    )
+
+
+def _expand_scope_files(root_dir, seed_files, lang_exts, *, hops=1, max_files=60, include_siblings=0):
+    """Expand seed files along local imports while preserving ancestor __init__.py files.
+
+    Optional include_siblings adds up to N same-directory peer files to `selected` (NOT `seeds`)
+    so sibling parity analysis sees neighbor classes without wasting entry-point analysis on them.
+
+    Returns (selected_realpaths, seed_realpaths).
+    """
+    root_real = os.path.realpath(root_dir)
+    max_files = max(1, int(max_files))
+    hops = max(0, int(hops))
+    include_siblings = max(0, int(include_siblings or 0))
+    selected = set()
+    seeds = set()
+
+    def _add_ancestor_inits(fpath):
+        if ".py" not in lang_exts:
+            return
+        cur = os.path.dirname(fpath)
+        while cur.startswith(root_real + os.sep) or cur == root_real:
+            init_py = os.path.join(cur, "__init__.py")
+            if os.path.isfile(init_py):
+                init_real = os.path.realpath(init_py)
+                if init_real.startswith(root_real + os.sep):
+                    selected.add(init_real)
+            if cur == root_real:
+                break
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+
+    for raw in seed_files or ():
+        item = str(raw).strip()
+        if not item:
+            continue
+        if os.path.isabs(item):
+            cand = item
+        else:
+            cand = os.path.join(root_real, item.replace("\\", "/").lstrip("./"))
+        if not os.path.isfile(cand):
+            continue
+        real = os.path.realpath(cand)
+        if not real.startswith(root_real + os.sep):
+            continue
+        if os.path.splitext(real)[1].lower() not in lang_exts:
+            continue
+        seeds.add(real)
+        selected.add(real)
+        _add_ancestor_inits(real)
+
+    # First reserve capacity for import hops so siblings never starve real callees.
+    frontier = deque(sorted(seeds))
+    visited_expanded = set()
+    for _ in range(hops):
+        if not frontier or len(selected) >= max_files:
+            break
+        next_frontier = deque()
+        while frontier and len(selected) < max_files:
+            cur_file = frontier.popleft()
+            if cur_file in visited_expanded:
+                continue
+            visited_expanded.add(cur_file)
+            for tgt in _extract_import_targets(cur_file, root_real, lang_exts):
+                if tgt in selected:
+                    continue
+                selected.add(tgt)
+                _add_ancestor_inits(tgt)
+                next_frontier.append(tgt)
+                if len(selected) >= max_files:
+                    break
+        frontier = next_frontier
+
+    # 1-hop inbound importer expansion (Python): pull in callers/views importing seed helpers.
+    if hops >= 1 and ".py" in lang_exts and seeds and len(selected) < max_files:
+        generic_stems = {
+            "__init__", "utils", "helpers", "common", "base",
+            "types", "models", "core", "constants",
+        }
+        seed_stems = set()
+        search_roots = []
+        seen_roots = set()
+        for s in sorted(seeds):
+            bn = os.path.basename(s)
+            stem = os.path.splitext(bn)[0]
+            if stem == "__init__":
+                parent_stem = os.path.basename(os.path.dirname(s))
+                if len(parent_stem) >= 3 and parent_stem not in generic_stems:
+                    seed_stems.add(parent_stem)
+            elif len(stem) >= 3 and stem not in generic_stems:
+                seed_stems.add(stem)
+            rel = os.path.relpath(s, root_real)
+            parts = rel.split(os.sep)
+            sroot = os.path.join(root_real, parts[0]) if len(parts) > 1 else os.path.dirname(s)
+            if sroot not in seen_roots and os.path.isdir(sroot):
+                seen_roots.add(sroot)
+                search_roots.append(sroot)
+
+        if seed_stems and search_roots:
+            inbound_cap = min(8, max_files - len(selected))
+            imp_rx = re.compile(
+                r"\b(?:from\s+[\w.]*|import\s+[\w.,\s]*)\b(?:"
+                + "|".join(re.escape(st) for st in sorted(seed_stems))
+                + r")\b"
+            )
+            skip_dirs = set(lang_config.AUTO_DETECT_SKIP_DIRS) | {"test", "tests", "__pycache__"}
+            scanned = 0
+            added_inbound = 0
+            for sroot in search_roots:
+                if added_inbound >= inbound_cap or len(selected) >= max_files or scanned >= 400:
+                    break
+                for dirpath, dirnames, filenames in os.walk(sroot):
+                    dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs and not d.startswith("."))
+                    for fname in sorted(filenames):
+                        if added_inbound >= inbound_cap or len(selected) >= max_files or scanned >= 400:
+                            break
+                        if os.path.splitext(fname)[1].lower() not in lang_exts or _is_test_basename(fname):
+                            continue
+                        fpath = os.path.join(dirpath, fname)
+                        real = os.path.realpath(fpath)
+                        if real in selected or not real.startswith(root_real + os.sep):
+                            continue
+                        scanned += 1
+                        try:
+                            with open(real, "r", encoding="utf-8", errors="ignore") as fh:
+                                head = fh.read(16384)
+                        except OSError:
+                            continue
+                        if not imp_rx.search(head):
+                            continue
+                        if set(_extract_import_targets(real, root_real, lang_exts)) & seeds:
+                            selected.add(real)
+                            _add_ancestor_inits(real)
+                            added_inbound += 1
+
+    if include_siblings > 0 and len(selected) < max_files:
+        seed_dirs = sorted({os.path.dirname(s) for s in seeds})
+        for sdir in seed_dirs:
+            if len(selected) >= max_files:
+                break
+            base_dir_name = os.path.basename(sdir).lower()
+            if base_dir_name in ("test", "tests", "__pycache__"):
+                continue
+            try:
+                entries = sorted(os.listdir(sdir))
+            except OSError:
+                continue
+            if sdir == root_real and len(entries) > 30:
+                continue
+            added_in_dir = 0
+            for name in entries:
+                if added_in_dir >= include_siblings or len(selected) >= max_files:
+                    break
+                if _is_test_basename(name):
+                    continue
+                ext = os.path.splitext(name)[1].lower()
+                if ext not in lang_exts:
+                    continue
+                fpath = os.path.join(sdir, name)
+                if not os.path.isfile(fpath):
+                    continue
+                real = os.path.realpath(fpath)
+                if real in selected or not real.startswith(root_real + os.sep):
+                    continue
+                selected.add(real)
+                _add_ancestor_inits(real)
+                added_in_dir += 1
+
+    return selected, seeds
 
 
 class WorkspaceBuilder:
@@ -188,7 +475,7 @@ class WorkspaceBuilder:
                 pass
         shutil.copyfile(src_file, dst_file)
 
-    def copytree_with_extension(self, src, dst_path, place_files=True):
+    def copytree_with_extension(self, src, dst_path, place_files=True, apply_scope=True):
         if os.path.islink(src):
             return
 
@@ -197,6 +484,26 @@ class WorkspaceBuilder:
             src_real = os.path.realpath(src)
             dst_abs = os.path.abspath(dst_path)
             workspace_real = os.path.realpath(self.options.workspace)
+            scope_files = (getattr(self.options, "scope_files", None) or []) if apply_scope else []
+            if scope_files:
+                selected, _seeds = _expand_scope_files(
+                    src_real,
+                    scope_files,
+                    lang_exts,
+                    hops=getattr(self.options, "scope_hops", 1),
+                    max_files=getattr(self.options, "max_scope_files", 60),
+                    include_siblings=getattr(self.options, "include_sibling_files", 0),
+                )
+                for src_file in sorted(selected):
+                    if src_file == workspace_real or src_file.startswith(workspace_real + os.sep):
+                        continue
+                    rel = os.path.relpath(src_file, src_real)
+                    dst_file = os.path.join(dst_abs, rel)
+                    if place_files:
+                        os.makedirs(os.path.dirname(dst_file), exist_ok=True)
+                        self._place_workspace_file(src_file, dst_file)
+                    self.dst_file_to_src_file[dst_file] = src_file
+                return
             skip_dirs = lang_config.AUTO_DETECT_SKIP_DIRS
 
             def _scan_dir(pair):
@@ -329,7 +636,7 @@ class WorkspaceBuilder:
 
         if not self.options.nomock:
             externs_dir_path = os.path.join(workspace_path, config.EXTERNS_DIR)
-            self.copytree_with_extension(config.EXTERNS_MOCK_CODE_DIR, externs_dir_path)
+            self.copytree_with_extension(config.EXTERNS_MOCK_CODE_DIR, externs_dir_path, apply_scope=False)
 
         return self.dst_file_to_src_file
 

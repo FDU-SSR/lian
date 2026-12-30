@@ -1,0 +1,975 @@
+"""Core CFG dominator guard analysis and unguarded sensitive-operation scanning."""
+
+from __future__ import annotations
+
+import functools
+import keyword
+import math
+import os
+import re
+from collections import deque
+from typing import Any
+
+import networkx as nx
+
+from lian.config import config
+from lian.config.constants import CONTROL_FLOW_KIND, LIAN_SYMBOL_KIND
+from lian.taint.rule_manager import RuleManager
+from lian.util.readable_gir import get_gir_str
+
+_VIRTUAL_ENTRY = -999999
+_TEST_BASENAMES = frozenset({"conftest.py", "test.py", "tests.py"})
+_EXT_TO_LANG: dict[str, str] = {
+    ".py": "python",
+    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+    ".ts": "typescript", ".tsx": "typescript",
+    ".go": "go",
+    ".java": "java",
+    ".php": "php",
+    ".rb": "ruby",
+    ".rs": "rust",
+    ".c": "c", ".h": "c",
+    ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp",
+}
+_SKIP_LITERAL_CALLS = frozenset({"open", "os.path.join", "re.compile", "Environment", "urllib.parse.urljoin"})
+_SQL_FRAGMENT_RE = re.compile(
+    r"\b(SELECT\s+.+\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|EXPLAIN\s*\()",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_SQL_METHODS = frozenset({"execute", "executemany", "raw", "extra"})
+_DB_CONTEXT_RE = re.compile(
+    r"\b(sqlite3?|psycopg\d*|pymysql|mysql|sqlalchemy|django\.db|pyodbc|cx_Oracle|asyncpg|"
+    r"cursor|db_backend|RawSQL|SELECT\s+.+\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b",
+    re.IGNORECASE,
+)
+_DB_RECEIVER_RE = re.compile(
+    r"(cursor|^cur$|conn|connection|^db$|_db$|sql|engine|session|queryset|objects|tx|transaction)",
+    re.IGNORECASE,
+)
+_DYN_STR_RE = re.compile(r"""(f["']|\.format\(|%\s*[\(\w"']|\+\s*[\w(]|" ".join\(|' '.join\()""")
+_NON_SQL_LINE_RE = re.compile(r"(\braise\s+\w+|\b\w*(?:Error|Exception)\s*\()")
+_SAFE_YAML_RE = re.compile(r"SafeLoader|CSafeLoader")
+_LOG_LINE_RE = re.compile(r"\b(logger|logging|log|print|debug|info|warning|warn|error)\s*[.(]", re.IGNORECASE)
+_VULN_RANK: dict[str, int] = {
+    "code_injection": 0, "command_injection": 0, "sql_injection": 1,
+    "insecure_deserialization": 1, "xxe": 1, "path_traversal": 2,
+    "ssrf": 2, "xss": 2, "open_redirect": 3, "resource_exhaustion": 3,
+    "untrusted_cwd": 3, "insecure_temp": 3, "insecure_cookie": 4, "weak_crypto": 4,
+}
+_GUARD_CALL_PREFIXES = (
+    "validate", "check_perm", "check_auth", "check_access", "check_origin",
+    "check_path", "check_within", "check_boundary", "verify",
+    "sanitize", "authorize", "require_", "ensure_", "assert_",
+    "is_safe", "is_valid", "is_allowed",
+)
+_GUARD_CALL_EXACT = frozenset({"escape", "quote", "commonpath", "fullmatch", "is_relative_to", "relative_to"})
+_AMBIGUOUS_SANITIZER_SHORT_NAMES = frozenset({"realpath", "resolve", "clean", "canonicalize"})
+_ACCESS_CONTROL_VULN_TYPES = frozenset({
+    "access_control", "broken_access_control", "auth_bypass", "missing_auth",
+    "csrf", "privilege_escalation", "idor", "authorization",
+})
+_AUTH_GUARD_RE = re.compile(
+    r"\b(auth\w*|login\w*|is_authenticated|is_staff|is_superuser|is_admin|"
+    r"has_perm\w*|permission\w*|role\w*|forbid\w*|denied|csrf\w*|origin|token|require_\w+)\b",
+    re.IGNORECASE,
+)
+_SECURITY_GUARD_RE = re.compile(
+    r"\b_*(validate\w*|verify\w*|check_perm\w*|check_auth\w*|check_access\w*|check_origin\w*|"
+    r"check_path\w*|check_within\w*|check_boundary\w*|"
+    r"auth\w*|login\w*|is_authenticated|is_staff|is_superuser|is_admin|has_perm\w*|"
+    r"permission\w*|forbid\w*|denied|csrf\w*|origin|sanitize\w*|escape\w*|quote\w*|"
+    r"commonpath|is_relative_to|relative_to|allowlist|whitelist|blocklist|reject|is_safe\w*|is_valid\w*|"
+    r"is_allowed\w*|fullmatch)\b",
+    re.IGNORECASE,
+)
+_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+_KW_SET = frozenset(keyword.kwlist) | frozenset({
+    "self", "cls", "this", "None", "True", "False",
+    "var", "let", "const", "func", "fn", "nil", "null", "true", "false", "undefined",
+})
+
+
+def _extract_idents(text: str) -> set[str]:
+    if not text:
+        return set()
+    return {tok for tok in _IDENT_RE.findall(text) if tok not in _KW_SET}
+
+
+def _split_method_attrs(raw_attrs: Any) -> list[str]:
+    if not raw_attrs:
+        return []
+    if isinstance(raw_attrs, (list, tuple, set, frozenset)):
+        return [str(x).strip() for x in raw_attrs if str(x).strip()]
+    text = str(raw_attrs).strip().strip("[]()")
+    return [p.strip().strip("'\"") for p in text.replace(";", ",").split(",") if p.strip().strip("'\"")]
+
+
+def safe_line(stmt: Any) -> int | None:
+    row = getattr(stmt, "start_row", None)
+    if row is None or not isinstance(row, (int, float)) or not math.isfinite(row) or row < 0:
+        return None
+    return int(row) + 1
+
+
+def resolve_file_path(loader: Any, unit_id: int) -> str:
+    try:
+        mod = loader.convert_module_id_to_module_info(unit_id)
+    except Exception:
+        return ""
+    if mod is None:
+        return ""
+    orig = getattr(mod, "original_path", None)
+    return orig if isinstance(orig, str) and orig else str(getattr(mod, "unit_path", "") or "")
+
+
+def rel_path(path: str, root_dir: str) -> str:
+    if not path:
+        return ""
+    norm = path.replace("\\", "/")
+    if not root_dir:
+        return norm
+    try:
+        root_abs = os.path.abspath(root_dir)
+        path_abs = os.path.abspath(path)
+        if os.path.commonpath([root_abs, path_abs]) == root_abs:
+            return os.path.relpath(path_abs, root_abs).replace(os.sep, "/")
+    except ValueError:
+        pass
+    return norm
+
+
+def source_line(file_path: str, line_1based: int | None) -> str:
+    if not file_path or line_1based is None or line_1based < 1 or not os.path.isfile(file_path):
+        return ""
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
+            for idx, text in enumerate(fh, 1):
+                if idx == line_1based:
+                    return text.strip()
+    except OSError:
+        return ""
+    return ""
+
+
+def matches_target_file(path: str, targets_norm: set[str], root_dir: str) -> bool:
+    if not targets_norm:
+        return True
+    rel = rel_path(path, root_dir)
+    norm_abs = path.replace("\\", "/")
+    return any(rel == t or norm_abs == t or norm_abs.endswith("/" + t) for t in targets_norm)
+
+
+def is_test_file_path(path: str, root_dir: str = "") -> bool:
+    rel = rel_path(path, root_dir) if root_dir else str(path or "")
+    norm = rel.replace("\\", "/").lower()
+    if not norm:
+        return False
+    base = os.path.basename(norm)
+    if (
+        base in _TEST_BASENAMES
+        or base.startswith("test_")
+        or base.endswith(("_test.py", "_tests.py"))
+        or ".test." in base
+        or ".spec." in base
+    ):
+        return True
+    parts = [p for p in norm.split("/") if p]
+    return any(p in ("test", "tests") for p in parts[:-1])
+
+
+def repo_parent_dir(dpath: str, root_dir: str) -> str:
+    """Return parent directory relative to root_dir only when strictly inside root_dir."""
+    rel_dir = rel_path(dpath, root_dir).replace("\\", "/").strip("/")
+    if not rel_dir or rel_dir.startswith(("/", "..")) or "/" not in rel_dir:
+        return ""
+    parent = os.path.dirname(rel_dir)
+    return "" if (not parent or parent == "." or parent.startswith(("/", ".."))) else parent
+
+
+def _edge_weight_int(data: Any) -> int:
+    if not isinstance(data, dict):
+        return 0
+    w = data.get("weight", 0)
+    if isinstance(w, (int, float)) and not isinstance(w, bool):
+        return int(w)
+    if isinstance(w, dict):
+        inner = w.get("weight", 0)
+        return int(inner) if isinstance(inner, (int, float)) else 0
+    return int(getattr(w, "value", 0) or 0)
+
+
+def _can_reach(cfg: nx.DiGraph, starts: list[int], target: int, blocked: int) -> bool:
+    queue = deque(s for s in starts if s != blocked and s >= 0)
+    visited = set(queue)
+    if target in visited:
+        return True
+    while queue:
+        cur = queue.popleft()
+        for succ in cfg.successors(cur):
+            if succ == blocked or succ < 0 or succ in visited:
+                continue
+            if succ == target:
+                return True
+            visited.add(succ)
+            queue.append(succ)
+    return False
+
+
+def _guard_applies_to_vuln(guard: dict[str, Any], vuln_type: str = "") -> bool:
+    if not guard.get("is_security_guard", False):
+        return False
+    scope = str(guard.get("guard_scope") or "").strip().lower()
+    if guard.get("kind") == "decorator_guard" or scope == "access_control":
+        vtype = str(vuln_type or "").strip().lower()
+        return (not vtype) or (vtype in _ACCESS_CONTROL_VULN_TYPES)
+    return True
+
+
+def _is_guard_call_stmt(stmt: Any, code_line: str = "") -> bool:
+    if str(getattr(stmt, "operation", "") or "") not in ("call_stmt", "object_call_stmt"):
+        return False
+    raw_name = str(getattr(stmt, "name", "") or "").strip().lower()
+    recv = str(getattr(stmt, "receiver", "") or "").strip().lower()
+    full = f"{recv}.{raw_name}" if recv and not raw_name.startswith(recv + ".") else raw_name
+    short = raw_name.rsplit(".", 1)[-1]
+    short_norm = short.lstrip("_")
+    if not short_norm:
+        return False
+    if short_norm in _AMBIGUOUS_SANITIZER_SHORT_NAMES:
+        return full == "bleach.clean" or (short_norm == "clean" and bool(code_line) and "bleach.clean(" in code_line.lower())
+    yaml_sanitizers = _get_yaml_sanitizer_short_names()
+    return (
+        short in _GUARD_CALL_EXACT
+        or short_norm in _GUARD_CALL_EXACT
+        or short_norm.startswith(_GUARD_CALL_PREFIXES)
+        or short in yaml_sanitizers
+        or short_norm in yaml_sanitizers
+    )
+
+
+def _cached_source_line(fp: str, ln: int | None, line_cache: dict[str, list[str]] | None) -> str:
+    if line_cache is None:
+        return source_line(fp, ln)
+    if not fp or ln is None or ln < 1:
+        return ""
+    if fp not in line_cache:
+        try:
+            with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                line_cache[fp] = fh.read().splitlines()
+        except OSError:
+            line_cache[fp] = []
+    arr = line_cache[fp]
+    return arr[ln - 1].strip() if ln <= len(arr) else ""
+
+
+def _method_decorator_guards(loader: Any, mid: int, line_cache: dict[str, list[str]] | None) -> list[dict[str, Any]]:
+    if not hasattr(loader, "get_unit_scope_hierarchy") or not hasattr(loader, "convert_stmt_id_to_unit_id"):
+        return []
+    try:
+        uid = int(loader.convert_stmt_id_to_unit_id(mid))
+        sh = loader.get_unit_scope_hierarchy(uid)
+    except Exception:
+        return []
+    if not sh:
+        return []
+    fp = resolve_file_path(loader, uid)
+    out: list[dict[str, Any]] = []
+    for row in sh:
+        if int(getattr(row, "stmt_id", -1)) != mid:
+            continue
+        attrs = _split_method_attrs(getattr(row, "attrs", ""))
+        ln = safe_line(loader.get_stmt_gir(mid))
+        for dec in attrs:
+            if _AUTH_GUARD_RE.search(dec):
+                out.append({
+                    "file_path": fp,
+                    "line": ln,
+                    "stmt_id": mid,
+                    "kind": "decorator_guard",
+                    "branch": "entry",
+                    "is_security_guard": True,
+                    "guard_scope": "access_control",
+                    "condition": dec,
+                    "code": f"@{dec}",
+                })
+        break
+    return out
+
+
+def _resolve_fallback_callee_mids(loader: Any, stmt_id: int, caller_mid: int) -> list[int]:
+    """Resolve same-unit/same-class self/cls/direct helper calls when P3 call edges are absent."""
+    if not (
+        hasattr(loader, "get_stmt_gir")
+        and hasattr(loader, "convert_stmt_id_to_unit_id")
+        and hasattr(loader, "convert_unit_id_to_method_ids")
+        and hasattr(loader, "convert_method_id_to_method_name")
+    ):
+        return []
+    try:
+        stmt = loader.get_stmt_gir(int(stmt_id))
+    except Exception:
+        return []
+    if stmt is None:
+        return []
+    op = str(getattr(stmt, "operation", "") or "")
+    short = str(getattr(stmt, "name", "") or "").strip().rsplit(".", 1)[-1]
+    recv = str(getattr(stmt, "receiver", "") or "").strip()
+    if not short:
+        return []
+    if op == "object_call_stmt":
+        if recv not in ("self", "cls", "this", "%this"):
+            return []
+    elif op != "call_stmt":
+        return []
+
+    try:
+        uid = int(loader.convert_stmt_id_to_unit_id(int(stmt_id)))
+        unit_mids = list(loader.convert_unit_id_to_method_ids(uid) or ())
+    except Exception:
+        return []
+    matched = [
+        int(m) for m in unit_mids
+        if int(m) != caller_mid and str(loader.convert_method_id_to_method_name(int(m)) or "").strip() == short
+    ]
+    if not matched or not hasattr(loader, "get_unit_scope_hierarchy"):
+        return matched
+
+    try:
+        sh = loader.get_unit_scope_hierarchy(uid) or ()
+    except Exception:
+        return matched
+    cls_ids = {int(r.stmt_id) for r in sh if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND}
+    cls_of: dict[int, int | None] = {}
+    for r in sh:
+        if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.METHOD_KIND:
+            sc = int(getattr(r, "scope_id", -1))
+            cls_of[int(r.stmt_id)] = sc if sc in cls_ids else None
+    if op == "object_call_stmt":
+        caller_cls = cls_of.get(caller_mid)
+        if caller_cls is not None:
+            same_cls = [m for m in matched if cls_of.get(m) == caller_cls]
+            if same_cls:
+                return same_cls
+    elif op == "call_stmt":
+        top_level = [m for m in matched if cls_of.get(m) is None]
+        if top_level:
+            return top_level
+    return matched
+
+
+def _callee_contains_security_guard(
+    loader: Any,
+    stmt_id: int,
+    *,
+    guard_cache: dict[int, bool] | None = None,
+    line_cache: dict[str, list[str]] | None = None,
+    _depth: int = 0,
+    _visiting: set[int] | None = None,
+) -> bool:
+    """Lightweight interprocedural check: does a dominating call invoke a helper with a guard/check?"""
+    if _depth > 1 or not hasattr(loader, "convert_stmt_id_to_method_id"):
+        return False
+    try:
+        caller_mid = int(loader.convert_stmt_id_to_method_id(stmt_id))
+    except Exception:
+        return False
+    callee_mids: list[int] = []
+    if hasattr(loader, "get_call_sites_by_caller_in_p3"):
+        try:
+            sites = loader.get_call_sites_by_caller_in_p3(caller_mid) or ()
+            callee_mids = [
+                int(callee_id) for _c, csid, callee_id in sites
+                if int(csid) == int(stmt_id) and int(callee_id) > 0
+            ]
+        except Exception:
+            callee_mids = []
+    if not callee_mids:
+        callee_mids = _resolve_fallback_callee_mids(loader, int(stmt_id), caller_mid)
+    if not callee_mids:
+        return False
+
+    visiting = set() if _visiting is None else _visiting
+    for cmid in callee_mids:
+        if cmid in visiting:
+            continue
+        if guard_cache is not None and cmid in guard_cache:
+            if guard_cache[cmid]:
+                return True
+            continue
+        visiting.add(cmid)
+        found = False
+        try:
+            try:
+                csids = list(loader.convert_method_id_to_stmt_ids(cmid) or ())
+            except Exception:
+                csids = []
+            fp = ""
+            if csids and hasattr(loader, "convert_stmt_id_to_unit_id"):
+                try:
+                    fp = resolve_file_path(loader, int(loader.convert_stmt_id_to_unit_id(int(csids[0]))))
+                except Exception:
+                    fp = ""
+            for csid in csids[:60]:
+                st = loader.get_stmt_gir(int(csid))
+                if st is None:
+                    continue
+                op = str(getattr(st, "operation", "") or "")
+                code = _cached_source_line(fp, safe_line(st), line_cache) if fp else ""
+                if op in ("call_stmt", "object_call_stmt"):
+                    if _is_guard_call_stmt(st, code):
+                        found = True
+                        break
+                    if _depth == 0 and _callee_contains_security_guard(
+                        loader,
+                        int(csid),
+                        guard_cache=guard_cache,
+                        line_cache=line_cache,
+                        _depth=1,
+                        _visiting=visiting,
+                    ):
+                        found = True
+                        break
+                elif op in ("if_stmt", "switch_stmt") and _SECURITY_GUARD_RE.search(code or get_gir_str(st)):
+                    found = True
+                    break
+        finally:
+            visiting.discard(cmid)
+        if guard_cache is not None:
+            guard_cache[cmid] = found
+        if found:
+            return True
+    return False
+
+
+def extract_cfg_guards_for_stmt(
+    loader: Any,
+    stmt_id: int,
+    *,
+    dom_cache: dict[int, tuple[nx.DiGraph, dict[int, int]] | None] | None = None,
+    line_cache: dict[str, list[str]] | None = None,
+    callee_guard_cache: dict[int, bool] | None = None,
+    vuln_type: str = "",
+) -> list[dict[str, Any]]:
+    """Compute mandatory CFG dominator guards, check calls, and decorator metadata for stmt_id."""
+    if stmt_id is None or int(stmt_id) <= 0:
+        return []
+    if not hasattr(loader, "get_method_cfg") or not hasattr(loader, "convert_stmt_id_to_method_id"):
+        return []
+    sid = int(stmt_id)
+    try:
+        mid = int(loader.convert_stmt_id_to_method_id(sid))
+    except Exception:
+        return []
+
+    dec_guards = [
+        {**dg, "is_security_guard": _guard_applies_to_vuln(dg, vuln_type)}
+        for dg in _method_decorator_guards(loader, mid, line_cache)
+    ]
+    cached_dom = dom_cache.get(mid) if (dom_cache is not None and mid in dom_cache) else "__MISS__"
+    if cached_dom == "__MISS__":
+        try:
+            cfg = loader.get_method_cfg(mid)
+        except Exception:
+            cfg = None
+        if cfg is None or not isinstance(cfg, nx.DiGraph):
+            if dom_cache is not None:
+                dom_cache[mid] = None
+            return dec_guards
+        g = nx.DiGraph()
+        for u, v, d in cfg.edges(data=True):
+            if isinstance(u, int) and isinstance(v, int) and u > 0 and v > 0:
+                g.add_edge(u, v, **d)
+        if not g.nodes():
+            if dom_cache is not None:
+                dom_cache[mid] = None
+            return dec_guards
+        first_node = min(g.nodes())
+        zero_in = [n for n in g.nodes() if g.in_degree(n) == 0]
+        if _can_reach(g, [first_node], sid, blocked=-1):
+            entries = [first_node]
+        else:
+            entries = zero_in or [first_node]
+        g.add_node(_VIRTUAL_ENTRY)
+        for e in entries:
+            g.add_edge(_VIRTUAL_ENTRY, e)
+        try:
+            idom = nx.immediate_dominators(g, _VIRTUAL_ENTRY)
+        except nx.NetworkXError:
+            if dom_cache is not None:
+                dom_cache[mid] = None
+            return dec_guards
+        cached_dom = (g, idom)
+        if dom_cache is not None and entries == [first_node]:
+            dom_cache[mid] = cached_dom
+
+    if cached_dom is None:
+        return dec_guards
+    g, idom = cached_dom
+    if sid not in g or sid not in idom:
+        return dec_guards
+
+    target_stmt = loader.get_stmt_gir(sid)
+    target_fp = resolve_file_path(loader, loader.convert_stmt_id_to_unit_id(sid)) if target_stmt is not None else ""
+    target_ln = safe_line(target_stmt) if target_stmt is not None else None
+    target_code = _cached_source_line(target_fp, target_ln, line_cache)
+    target_idents = _extract_idents(target_code)
+
+    dom_chain: list[int] = []
+    cur = idom.get(sid)
+    seen_dom = {sid}
+    while cur is not None and cur != _VIRTUAL_ENTRY and cur not in seen_dom:
+        seen_dom.add(cur)
+        dom_chain.append(int(cur))
+        cur = idom.get(cur)
+    dom_chain.reverse()
+
+    if_true, if_false = int(CONTROL_FLOW_KIND.IF_TRUE), int(CONTROL_FLOW_KIND.IF_FALSE)
+    guards: list[dict[str, Any]] = list(dec_guards)
+    seen_keys: set[tuple[str, int | None, str, str]] = {
+        (dg["file_path"], dg["line"], dg["kind"], dg["branch"]) for dg in dec_guards
+    }
+    for d in dom_chain:
+        d_stmt = loader.get_stmt_gir(d)
+        if d_stmt is None:
+            continue
+        op = str(getattr(d_stmt, "operation", "") or "")
+        fp = resolve_file_path(loader, loader.convert_stmt_id_to_unit_id(d))
+        ln = safe_line(d_stmt)
+        if op in ("if_stmt", "switch_stmt"):
+            t_succs = [s for s in g.successors(d) if _edge_weight_int(g.get_edge_data(d, s)) == if_true]
+            f_succs = [s for s in g.successors(d) if _edge_weight_int(g.get_edge_data(d, s)) == if_false]
+            if not (t_succs and f_succs):
+                continue
+            rt = _can_reach(g, t_succs, sid, blocked=d)
+            rf = _can_reach(g, f_succs, sid, blocked=d)
+            if rt == rf:
+                continue
+            branch = "true" if rt else "false"
+            key = (fp, ln, "cfg_branch_guard", branch)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            code = _cached_source_line(fp, ln, line_cache)
+            cond = get_gir_str(d_stmt)
+            guard_text = code or cond
+            has_sec = bool(_SECURITY_GUARD_RE.search(guard_text))
+            is_auth = bool(_AUTH_GUARD_RE.search(guard_text))
+            relevant = is_auth or not target_idents or bool(_extract_idents(guard_text) & target_idents)
+            guards.append({
+                "file_path": fp, "line": ln, "stmt_id": int(d),
+                "kind": "cfg_branch_guard", "branch": branch,
+                "is_security_guard": bool(has_sec and relevant),
+                "condition": cond, "code": code,
+            })
+        elif _is_guard_call_stmt(d_stmt, _cached_source_line(fp, ln, line_cache)) or _callee_contains_security_guard(
+            loader, int(d), guard_cache=callee_guard_cache, line_cache=line_cache
+        ):
+            key = (fp, ln, "dominating_check_call", "all")
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            guards.append({
+                "file_path": fp, "line": ln, "stmt_id": int(d),
+                "kind": "dominating_check_call", "branch": "all",
+                "is_security_guard": True,
+                "condition": get_gir_str(d_stmt), "code": _cached_source_line(fp, ln, line_cache),
+            })
+    return guards
+
+
+def format_guards_rel(loader: Any, guards: list[dict[str, Any]], root_dir: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "file": rel_path(str(g.get("file_path") or ""), root_dir),
+            "line": g.get("line"),
+            "kind": g.get("kind"),
+            "branch": g.get("branch"),
+            "is_security_guard": bool(g.get("is_security_guard", False)),
+            "code": g.get("code") or g.get("condition") or "",
+        }
+        for g in guards
+    ]
+
+
+def enrich_flow_with_guards(loader: Any, flow_dict: dict[str, Any], *, max_guards: int = 12) -> dict[str, Any]:
+    """Attach mandatory CFG guards_on_path and unguarded flag to a taint flow dict."""
+    sids: list[int] = []
+    seen_sids: set[int] = set()
+    for step in flow_dict.get("data_flow") or ():
+        if isinstance(step, dict) and step.get("stmt_id"):
+            sid = int(step["stmt_id"])
+            if sid > 0 and sid not in seen_sids:
+                seen_sids.add(sid)
+                sids.append(sid)
+    sink_sid = flow_dict.get("sink_stmt_id")
+    if sink_sid and int(sink_sid) > 0 and int(sink_sid) not in seen_sids:
+        sids.append(int(sink_sid))
+
+    vtype = str(flow_dict.get("vuln_type") or "")
+    guards: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, int | None, str, str]] = set()
+    dom_cache: dict[int, tuple[nx.DiGraph, dict[int, int]] | None] = {}
+    line_cache: dict[str, list[str]] = {}
+    callee_guard_cache: dict[int, bool] = {}
+    for sid in sids:
+        for g in extract_cfg_guards_for_stmt(
+            loader,
+            sid,
+            dom_cache=dom_cache,
+            line_cache=line_cache,
+            callee_guard_cache=callee_guard_cache,
+            vuln_type=vtype,
+        ):
+            key = (g["file_path"], g["line"], g["kind"], g["branch"])
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            guards.append(g)
+            if len(guards) >= max_guards:
+                break
+        if len(guards) >= max_guards:
+            break
+
+    out = dict(flow_dict)
+    out["guards_on_path"] = guards
+    out["unguarded"] = not any(_guard_applies_to_vuln(g, vtype) for g in guards)
+    return out
+
+
+def _yaml_fingerprint(default_settings: str, additional_settings: str) -> tuple[tuple[str, int, int], ...]:
+    items: list[tuple[str, int, int]] = []
+    for base in (default_settings or config.DEFAULT_SETTINGS, additional_settings):
+        if not base:
+            continue
+        for fname in ("sink.yaml", "propagation.yaml"):
+            fpath = os.path.join(base, fname)
+            try:
+                st = os.stat(fpath)
+                items.append((os.path.abspath(fpath), st.st_mtime_ns, st.st_size))
+            except OSError:
+                items.append((os.path.abspath(fpath), -1, -1))
+    return tuple(items)
+
+
+@functools.lru_cache(maxsize=8)
+def _load_sink_tables_cached(
+    default_settings: str,
+    additional_settings: str,
+    _fp_key: tuple[tuple[str, int, int], ...],
+) -> tuple[
+    dict[str, dict[str, str]],
+    dict[str, dict[str, str]],
+    dict[str, dict[str, str]],
+    dict[tuple[str, str], dict[str, list[str]]],
+    frozenset[str],
+]:
+    """Load sink rules and sanitizer short names once from Lian's multi-language YAML rules."""
+    rm = RuleManager(
+        default_settings=default_settings or config.DEFAULT_SETTINGS,
+        additional_settings=additional_settings or None,
+    )
+    call_rules: dict[str, dict[str, str]] = {}
+    obj_full_rules: dict[str, dict[str, str]] = {}
+    obj_method_rules: dict[str, dict[str, str]] = {}
+    rule_meta: dict[tuple[str, str], dict[str, list[str]]] = {}
+    for rule in rm.all_sinks:
+        name = str(getattr(rule, "name", "") or "").strip()
+        vtype = str(getattr(rule, "vuln_type", "") or "").strip()
+        lang = str(getattr(rule, "lang", "") or "").strip().lower()
+        op = str(getattr(rule, "operation", "") or "").strip()
+        if not name or not vtype or name == "sink" or vtype == "generic_sink":
+            continue
+        meta_entry = {
+            "safe_if_const_args": list(getattr(rule, "safe_if_const_args", None) or ()),
+            "safe_flags": list(getattr(rule, "safe_flags", None) or ()),
+            "exclude_receivers": [str(x).lower() for x in (getattr(rule, "exclude_receivers", None) or ())],
+        }
+        if op in ("call_stmt", "new_object"):
+            call_rules.setdefault(lang, {})[name] = vtype
+            rule_meta[(lang, name)] = meta_entry
+        elif op == "object_call_stmt":
+            if name.startswith("%anyname."):
+                short = name.split(".", 1)[1]
+                obj_method_rules.setdefault(lang, {})[short] = vtype
+                rule_meta[(lang, f"%anyname.{short}")] = meta_entry
+            else:
+                obj_full_rules.setdefault(lang, {})[name] = vtype
+                rule_meta[(lang, name)] = meta_entry
+    sanitizers: set[str] = set()
+    for prule in rm.all_propagations:
+        if not getattr(prule, "unset", False):
+            continue
+        pname = str(getattr(prule, "name", "") or "").strip().lower()
+        if pname:
+            short = pname.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+            if short and len(short) >= 3 and short not in _AMBIGUOUS_SANITIZER_SHORT_NAMES:
+                sanitizers.add(short)
+    return call_rules, obj_full_rules, obj_method_rules, rule_meta, frozenset(sanitizers)
+
+
+def _get_yaml_sanitizer_short_names(default_settings: str = "", additional_settings: str = "") -> frozenset[str]:
+    return _load_sink_tables(default_settings, additional_settings)[4]
+
+
+def _load_sink_tables(
+    default_settings: str = "",
+    additional_settings: str = "",
+) -> tuple[
+    dict[str, dict[str, str]],
+    dict[str, dict[str, str]],
+    dict[str, dict[str, str]],
+    dict[tuple[str, str], dict[str, list[str]]],
+    frozenset[str],
+]:
+    return _load_sink_tables_cached(
+        default_settings,
+        additional_settings,
+        _yaml_fingerprint(default_settings, additional_settings),
+    )
+
+
+def _unit_lang(loader: Any, unit_id: int, file_path: str) -> str:
+    try:
+        mod = loader.convert_module_id_to_module_info(unit_id)
+        lang = str(getattr(mod, "lang", "") or "").strip().lower() if mod is not None else ""
+        if lang:
+            return lang
+    except Exception:
+        pass
+    return _EXT_TO_LANG.get(os.path.splitext(file_path)[1].lower(), "")
+
+
+def _is_const_sql_call(code_line: str) -> bool:
+    """Return True if a SQL execution line passes a pure constant string literal (parameterized query)."""
+    if not code_line:
+        return False
+    # Reject obvious dynamic interpolation/concatenation/formatting
+    if re.search(r"""\b(?:fmt\.Sprintf|Sprintf|format\s*\(|f["']|\$\{)""", code_line):
+        return False
+    if re.search(r"""["'`][^"'`]*["'`]\s*\+|\+\s*["'`]""", code_line):
+        return False
+    if re.search(r"""["'][^"']*["']\s*%\s*[^)]""", code_line):
+        return False
+    # Require a quoted SQL literal directly inside the call arguments
+    m_arg = re.search(r"""\(\s*(?:[A-Za-z_][\w.]*\s*,\s*)?(["'`])((?:\\.|(?!\1).)*)\1""", code_line)
+    if not m_arg:
+        return False
+    quote_ch, sql_body = m_arg.group(1), m_arg.group(2)
+    if quote_ch == "`" and "${" in sql_body:
+        return False
+    return bool(_SQL_FRAGMENT_RE.search(sql_body) or re.match(r"^\s*(?:CREATE|DROP|ALTER|PRAGMA|BEGIN|COMMIT|ROLLBACK|WITH)\b", sql_body, re.IGNORECASE))
+
+
+def _has_inline_safe_flag(code_line: str, safe_flags: list[str]) -> str:
+    if not code_line or not safe_flags:
+        return ""
+    for flag in safe_flags:
+        if flag == "shell=False":
+            if re.search(r"""\bshell\s*=\s*True\b""", code_line):
+                continue
+            if re.search(r"""\b(?:sh|bash|zsh|dash|/bin/sh|/bin/bash)['"]?\s*,\s*['"]-c['"]""", code_line):
+                continue
+            if re.search(r"""\bshell\s*=\s*False\b""", code_line) or re.search(r"""\(\s*\[['"][^'"]+['"]""", code_line):
+                return flag
+        elif re.search(rf"""\b{re.escape(flag)}\b""", code_line):
+            return flag
+    return ""
+
+
+def _classify_sink_stmt(
+    stmt: Any,
+    code_line: str,
+    *,
+    lang: str = "python",
+    has_db_context: bool = False,
+    sink_tables: tuple[Any, ...] | None = None,
+) -> tuple[str, str] | None:
+    tables = sink_tables if sink_tables is not None else _load_sink_tables()
+    call_map, obj_full_map, obj_method_map, rule_meta = tables[0], tables[1], tables[2], tables[3]
+    lang_key = lang.lower()
+    calls = call_map.get(lang_key) or {}
+    obj_full = obj_full_map.get(lang_key) or {}
+    obj_methods = obj_method_map.get(lang_key) or {}
+
+    op = str(getattr(stmt, "operation", "") or "")
+    if op in ("call_stmt", "object_call_stmt", "new_object"):
+        raw_name = str(getattr(stmt, "name", "") or getattr(stmt, "data_type", "") or "").strip()
+        recv = str(getattr(stmt, "receiver", "") or "").strip()
+        if not raw_name:
+            return None
+        meta_key = (lang_key, raw_name)
+        if op in ("call_stmt", "new_object"):
+            vtype = calls.get(raw_name) or obj_full.get(raw_name)
+            label = raw_name
+        else:
+            full = f"{recv}.{raw_name}" if recv else raw_name
+            vtype = obj_full.get(full) or obj_methods.get(raw_name)
+            meta_key = (lang_key, full) if full in obj_full else (lang_key, f"%anyname.{raw_name}")
+            label = full
+            if not vtype and recv.startswith("%") and code_line:
+                for cand_name, cand_vtype in obj_full.items():
+                    if cand_name.endswith("." + raw_name) and re.search(rf"\b{re.escape(cand_name)}\s*\(", code_line):
+                        vtype, label = cand_vtype, cand_name
+                        meta_key = (lang_key, cand_name)
+                        break
+            if label == full:
+                if recv == "%this":
+                    label = f"self.{raw_name}"
+                elif recv.startswith("%"):
+                    m = re.search(rf"([A-Za-z_][\w.]*)\.{re.escape(raw_name)}\s*\(", code_line) if code_line else None
+                    label = f"{m.group(1)}.{raw_name}" if m else f".{raw_name}"
+            meta = rule_meta.get(meta_key) or {}
+            excluded = meta.get("exclude_receivers") or ()
+            if excluded:
+                recv_root = label.split(".")[0].lower()
+                if recv_root in excluded or recv.lower() in excluded:
+                    return None
+                if code_line and any(re.search(rf"\b{re.escape(ex)}\.{re.escape(raw_name)}\s*\(", code_line, re.IGNORECASE) for ex in excluded):
+                    return None
+            if vtype == "sql_injection" and raw_name in _AMBIGUOUS_SQL_METHODS and full not in obj_full:
+                is_db_recv = bool(
+                    recv and recv not in ("self", "cls", "this", "%this")
+                    and not recv.startswith("%") and _DB_RECEIVER_RE.search(recv)
+                )
+                self_call = bool(code_line and re.search(rf"\bself\.{re.escape(raw_name)}\s*\(", code_line))
+                ctx_ok = bool(
+                    has_db_context and not self_call and (
+                        not recv or recv.startswith("%") or _DB_RECEIVER_RE.search(recv)
+                        or _SQL_FRAGMENT_RE.search(code_line)
+                    )
+                )
+                if not (is_db_recv or ctx_ok):
+                    return None
+        if not vtype:
+            return None
+        meta = rule_meta.get(meta_key) or {}
+        if label == "yaml.load" and _SAFE_YAML_RE.search(code_line):
+            return None
+        if vtype == "sql_injection" and meta.get("safe_if_const_args") and _is_const_sql_call(code_line):
+            return None
+        if vtype == "untrusted_cwd" and code_line and _LOG_LINE_RE.search(code_line):
+            return None
+        if vtype == "command_injection" and raw_name == "exec" and code_line and re.search(r"/[^/\s]+/[gimsuy]*\.exec\s*\(", code_line):
+            return None
+        if label in _SKIP_LITERAL_CALLS and re.search(
+            rf"\b{re.escape(label.rsplit('.', 1)[-1])}\(\s*['\"][^'\"]*['\"]\s*\)", code_line
+        ):
+            return None
+        return vtype, label
+    if op in ("assign_stmt", "return_stmt") and code_line and has_db_context:
+        if _SQL_FRAGMENT_RE.search(code_line) and _DYN_STR_RE.search(code_line):
+            stripped = code_line.lstrip()
+            if (
+                not stripped.startswith(("#", '"', "'"))
+                and not _LOG_LINE_RE.search(code_line)
+                and not _NON_SQL_LINE_RE.search(code_line)
+            ):
+                return "sql_injection", "dynamic_sql_fragment"
+    return None
+
+
+def extract_unguarded_sinks(
+    loader: Any,
+    target_files: list[str] | None = None,
+    *,
+    root_dir: str = "",
+    max_sinks: int = 15,
+    default_settings: str = "",
+    additional_settings: str = "",
+) -> list[dict[str, Any]]:
+    """List sensitive operations & dynamic SQL fragments in target_files using sink.yaml."""
+    targets_norm = {str(p).replace("\\", "/").lstrip("./") for p in (target_files or ()) if str(p).strip()}
+    sink_tables = _load_sink_tables(default_settings, additional_settings)
+    raw_hits: list[dict[str, Any]] = []
+    seen_pos: set[tuple[str, int | None, str]] = set()
+    line_cache: dict[str, list[str]] = {}
+    dom_cache: dict[int, tuple[nx.DiGraph, dict[int, int]] | None] = {}
+    callee_guard_cache: dict[int, bool] = {}
+    unit_db: dict[str, bool] = {}
+
+    def _get_line(fp: str, ln: int | None) -> str:
+        if not fp or ln is None or ln < 1:
+            return ""
+        if fp not in line_cache:
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                    txt = fh.read()
+                line_cache[fp] = txt.splitlines()
+                unit_db[fp] = bool(_DB_CONTEXT_RE.search(txt))
+            except OSError:
+                line_cache[fp], unit_db[fp] = [], False
+        arr = line_cache[fp]
+        return arr[ln - 1].strip() if ln <= len(arr) else ""
+
+    for unit_id in loader.get_all_unit_ids():
+        fp = resolve_file_path(loader, unit_id)
+        if not fp or not matches_target_file(fp, targets_norm, root_dir):
+            continue
+        rel = rel_path(fp, root_dir)
+        lang = _unit_lang(loader, unit_id, fp)
+        try:
+            mids = list(loader.convert_unit_id_to_method_ids(unit_id) or ())
+        except Exception:
+            mids = []
+        for mid in mids:
+            mname = str(loader.convert_method_id_to_method_name(int(mid)) or "")
+            if mname.startswith("%"):
+                continue
+            try:
+                sids = list(loader.convert_method_id_to_stmt_ids(int(mid)) or ())
+            except Exception:
+                sids = []
+            for sid in sids:
+                stmt = loader.get_stmt_gir(int(sid))
+                if stmt is None:
+                    continue
+                ln = safe_line(stmt)
+                code = _get_line(fp, ln)
+                classified = _classify_sink_stmt(
+                    stmt, code, lang=lang, has_db_context=unit_db.get(fp, False), sink_tables=sink_tables
+                )
+                if classified is None:
+                    continue
+                vtype, label = classified
+                pos = (rel, ln, label)
+                if pos in seen_pos:
+                    continue
+                seen_pos.add(pos)
+                guards_out = format_guards_rel(
+                    loader,
+                    extract_cfg_guards_for_stmt(
+                        loader,
+                        int(sid),
+                        dom_cache=dom_cache,
+                        line_cache=line_cache,
+                        callee_guard_cache=callee_guard_cache,
+                        vuln_type=vtype,
+                    ),
+                    root_dir,
+                )
+                rule_meta_map = sink_tables[3]
+                meta = rule_meta_map.get((lang.lower(), label)) or rule_meta_map.get((lang.lower(), f"%anyname.{label.rsplit('.', 1)[-1]}")) or {}
+                inline_flag = _has_inline_safe_flag(code, meta.get("safe_flags") or [])
+                if inline_flag:
+                    guards_out.append({
+                        "file": rel,
+                        "line": ln,
+                        "kind": "inline_safe_flag",
+                        "branch": "call",
+                        "is_security_guard": True,
+                        "code": inline_flag,
+                    })
+                raw_hits.append({
+                    "vuln_type": vtype, "file": rel, "line": ln, "method": mname,
+                    "call": label, "code": code[:160], "guards_on_path": guards_out,
+                    "unguarded": not any(g["is_security_guard"] for g in guards_out),
+                })
+    raw_hits.sort(
+        key=lambda h: (
+            not h["unguarded"],
+            5 if h["call"] == "os.path.join" else _VULN_RANK.get(h["vuln_type"], 9),
+            h["file"],
+            h["line"] or 0,
+        )
+    )
+    return raw_hits[:max_sinks]
