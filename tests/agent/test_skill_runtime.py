@@ -1541,6 +1541,20 @@ class TestSkillEndToEnd(unittest.TestCase):
             flows = json.loads(taint_json.read_text(encoding="utf-8"))
             self.assertEqual(flows[0]["guards_on_path"][0]["file_path"], orig)
 
+            # _restore_original_paths SQLite metadata.db branch
+            import sqlite3
+            db_res = root / "results_sqlite"
+            (db_res / "taint").mkdir(parents=True)
+            db_file = db_res / "metadata.db"
+            with sqlite3.connect(str(db_file)) as sconn:
+                sconn.execute("CREATE TABLE module_symbols (module_id INTEGER, original_path TEXT, unit_path TEXT)")
+                sconn.execute("INSERT INTO module_symbols VALUES (1, ?, ?)", (staged, staged))
+                sconn.commit()
+            _restore_original_paths(db_res, {staged: orig})
+            with sqlite3.connect(str(db_file)) as sconn:
+                row = sconn.execute("SELECT original_path, unit_path FROM module_symbols WHERE module_id = 1").fetchone()
+            self.assertEqual(row, (orig, orig))
+
             # analyze_async with scope_files uses scoped run_key and _compute_snapshot
             proj = root / "proj"
             proj.mkdir()

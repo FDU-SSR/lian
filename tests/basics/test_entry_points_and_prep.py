@@ -856,9 +856,9 @@ class TestEntryPointsAndPreparation(unittest.TestCase):
             gen_prune.prune_auto_entries(fake_loader)
             self.assertEqual(gen_prune.entry_point_results, {10})
 
-            # Pinned explicit entries count toward max_auto_entries budget
+            # Pinned explicit entries stay monotonic and do NOT evict auto_kept entries within max_auto_entries
             saved2 = {}
-            names = {1: "pub1", 2: "pub2", 3: "pub3", 4: "pub4"}
+            names = {1: "pub1", 2: "pub2", 3: "pub3", 4: "pub4", 5: "pub5", 6: "pub6"}
             loader2 = SimpleNamespace(
                 convert_stmt_id_to_unit_id=lambda _mid: 1,
                 get_method_internal_callees=lambda _mid: [],
@@ -871,11 +871,12 @@ class TestEntryPointsAndPreparation(unittest.TestCase):
             gen_cap = EntryPointGenerator.__new__(EntryPointGenerator)
             gen_cap.options = SimpleNamespace(scope_files=["pkg/a.py"], auto_entry_on_scope=True, max_auto_entries=3)
             gen_cap.loader = loader2
-            gen_cap.entry_point_results = {1, 2, 3, 4}
+            gen_cap.entry_point_results = {1, 2, 3, 4, 5, 6}
             gen_cap._auto_entry_meta = {i: (n, "") for i, n in names.items()}
             gen_cap._explicit_entry_ids = {1, 2}
             gen_cap.prune_auto_entries(loader2)
-            self.assertEqual(len(gen_cap.entry_point_results), 3)
+            # 2 pinned + top 3 auto_kept = 5 total (adding pinned entries never evicts Stage-0 auto entries)
+            self.assertEqual(len(gen_cap.entry_point_results), 5)
             self.assertTrue({1, 2}.issubset(gen_cap.entry_point_results))
 
 

@@ -43,7 +43,7 @@ _DB_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _DB_RECEIVER_RE = re.compile(
-    r"(cursor|^cur$|conn|connection|^db$|_db$|sql|engine|session|queryset|objects|tx|transaction)",
+    r"(cursor|^cur$|_cur$|conn|connection|^db$|_db$|sql|engine|session|queryset|objects|tx|transaction)",
     re.IGNORECASE,
 )
 _DYN_STR_RE = re.compile(r"""(f["']|\.format\(|%\s*[\(\w"']|\+\s*[\w(]|" ".join\(|' '.join\()""")
@@ -62,7 +62,7 @@ _GUARD_CALL_PREFIXES = (
     "sanitize", "authorize", "require_", "ensure_", "assert_",
     "is_safe", "is_valid", "is_allowed",
 )
-_GUARD_CALL_EXACT = frozenset({"escape", "quote", "commonpath", "fullmatch", "is_relative_to", "relative_to"})
+_GUARD_CALL_EXACT = frozenset({"commonpath", "fullmatch", "is_relative_to", "relative_to"})
 _AMBIGUOUS_SANITIZER_SHORT_NAMES = frozenset({"realpath", "resolve", "clean", "canonicalize"})
 _ACCESS_CONTROL_VULN_TYPES = frozenset({
     "access_control", "broken_access_control", "auth_bypass", "missing_auth",
@@ -101,7 +101,25 @@ def _split_method_attrs(raw_attrs: Any) -> list[str]:
     if isinstance(raw_attrs, (list, tuple, set, frozenset)):
         return [str(x).strip() for x in raw_attrs if str(x).strip()]
     text = str(raw_attrs).strip().strip("[]()")
-    return [p.strip().strip("'\"") for p in text.replace(";", ",").split(",") if p.strip().strip("'\"")]
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth > 0:
+            depth -= 1
+        if ch == ";" or (ch == "," and depth == 0):
+            tok = "".join(buf).strip().strip("'\"")
+            if tok:
+                parts.append(tok)
+            buf = []
+        else:
+            buf.append(ch)
+    tok = "".join(buf).strip().strip("'\"")
+    if tok:
+        parts.append(tok)
+    return parts
 
 
 def safe_line(stmt: Any) -> int | None:
@@ -366,18 +384,18 @@ def _callee_contains_security_guard(
     loader: Any,
     stmt_id: int,
     *,
-    guard_cache: dict[int, bool] | None = None,
+    guard_cache: dict[int, str] | None = None,
     line_cache: dict[str, list[str]] | None = None,
     _depth: int = 0,
     _visiting: set[int] | None = None,
-) -> bool:
-    """Lightweight interprocedural check: does a dominating call invoke a helper with a guard/check?"""
+) -> str:
+    """Lightweight interprocedural check returning '', 'access_control', or 'general'."""
     if _depth > 1 or not hasattr(loader, "convert_stmt_id_to_method_id"):
-        return False
+        return ""
     try:
         caller_mid = int(loader.convert_stmt_id_to_method_id(stmt_id))
     except Exception:
-        return False
+        return ""
     callee_mids: list[int] = []
     if hasattr(loader, "get_call_sites_by_caller_in_p3"):
         try:
@@ -391,7 +409,7 @@ def _callee_contains_security_guard(
     if not callee_mids:
         callee_mids = _resolve_fallback_callee_mids(loader, int(stmt_id), caller_mid)
     if not callee_mids:
-        return False
+        return ""
 
     visiting = set() if _visiting is None else _visiting
     for cmid in callee_mids:
@@ -399,10 +417,11 @@ def _callee_contains_security_guard(
             continue
         if guard_cache is not None and cmid in guard_cache:
             if guard_cache[cmid]:
-                return True
+                return guard_cache[cmid]
             continue
         visiting.add(cmid)
-        found = False
+        found_scope = ""
+        saw_auth = False
         try:
             try:
                 csids = list(loader.convert_method_id_to_stmt_ids(cmid) or ())
@@ -422,28 +441,46 @@ def _callee_contains_security_guard(
                 code = _cached_source_line(fp, safe_line(st), line_cache) if fp else ""
                 if op in ("call_stmt", "object_call_stmt"):
                     if _is_guard_call_stmt(st, code):
-                        found = True
-                        break
-                    if _depth == 0 and _callee_contains_security_guard(
-                        loader,
-                        int(csid),
-                        guard_cache=guard_cache,
-                        line_cache=line_cache,
-                        _depth=1,
-                        _visiting=visiting,
-                    ):
-                        found = True
-                        break
-                elif op in ("if_stmt", "switch_stmt") and _SECURITY_GUARD_RE.search(code or get_gir_str(st)):
-                    found = True
-                    break
+                        if _guard_call_scope(st, code) == "access_control":
+                            saw_auth = True
+                        else:
+                            found_scope = "general"
+                            break
+                    elif _depth == 0:
+                        nested = _callee_contains_security_guard(
+                            loader,
+                            int(csid),
+                            guard_cache=guard_cache,
+                            line_cache=line_cache,
+                            _depth=1,
+                            _visiting=visiting,
+                        )
+                        if nested == "general":
+                            found_scope = "general"
+                            break
+                        if nested == "access_control":
+                            saw_auth = True
+                elif op in ("if_stmt", "switch_stmt"):
+                    text = code or get_gir_str(st)
+                    if _SECURITY_GUARD_RE.search(text):
+                        if _AUTH_GUARD_RE.search(text) and not re.search(
+                            r"\b(?:startswith|commonpath|is_relative_to|relative_to|normpath|allowlist|whitelist|match|fullmatch|isinstance|escape|sanitize|quote|validate|verify|check_path|safe_join)\b",
+                            text,
+                            re.IGNORECASE,
+                        ):
+                            saw_auth = True
+                        else:
+                            found_scope = "general"
+                            break
+            if not found_scope and saw_auth:
+                found_scope = "access_control"
         finally:
             visiting.discard(cmid)
         if guard_cache is not None:
-            guard_cache[cmid] = found
-        if found:
-            return True
-    return False
+            guard_cache[cmid] = found_scope
+        if found_scope:
+            return found_scope
+    return ""
 
 
 def extract_cfg_guards_for_stmt(
@@ -576,24 +613,40 @@ def extract_cfg_guards_for_stmt(
             if is_auth and not has_non_auth_sec:
                 guard_entry["guard_scope"] = "access_control"
             guards.append(guard_entry)
-        elif _is_guard_call_stmt(d_stmt, _cached_source_line(fp, ln, line_cache)) or _callee_contains_security_guard(
-            loader, int(d), guard_cache=callee_guard_cache, line_cache=line_cache
-        ):
-            key = (fp, ln, "dominating_check_call", "all")
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
+        else:
             call_code = _cached_source_line(fp, ln, line_cache)
-            call_entry: dict[str, Any] = {
-                "file_path": fp, "line": ln, "stmt_id": int(d),
-                "kind": "dominating_check_call", "branch": "all",
-                "is_security_guard": True,
-                "condition": get_gir_str(d_stmt), "code": call_code,
-            }
-            call_scope = _guard_call_scope(d_stmt, call_code)
-            if call_scope:
-                call_entry["guard_scope"] = call_scope
-            guards.append(call_entry)
+            direct_guard = _is_guard_call_stmt(d_stmt, call_code)
+            callee_scope = ""
+            if not direct_guard:
+                callee_scope = _callee_contains_security_guard(
+                    loader, int(d), guard_cache=callee_guard_cache, line_cache=line_cache
+                )
+            if direct_guard or callee_scope:
+                call_scope = _guard_call_scope(d_stmt, call_code) or (
+                    "access_control" if callee_scope == "access_control" else ""
+                )
+                is_auth_call = call_scope == "access_control"
+                relevant_call = (
+                    is_auth_call
+                    or not target_idents
+                    or not call_code
+                    or bool(_extract_idents(call_code) & target_idents)
+                )
+                if not relevant_call:
+                    continue
+                key = (fp, ln, "dominating_check_call", "all")
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                call_entry: dict[str, Any] = {
+                    "file_path": fp, "line": ln, "stmt_id": int(d),
+                    "kind": "dominating_check_call", "branch": "all",
+                    "is_security_guard": True,
+                    "condition": get_gir_str(d_stmt), "code": call_code,
+                }
+                if call_scope:
+                    call_entry["guard_scope"] = call_scope
+                guards.append(call_entry)
     return guards
 
 
@@ -715,20 +768,7 @@ def _load_sink_tables_cached(
             else:
                 obj_full_rules.setdefault(lang, {})[name] = vtype
                 rule_meta[(lang, name)] = meta_entry
-    sanitizers: set[str] = set()
-    for prule in rm.all_propagations:
-        if not getattr(prule, "unset", False):
-            continue
-        pname = str(getattr(prule, "name", "") or "").strip().lower()
-        if pname:
-            short = pname.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
-            if short and len(short) >= 3 and short not in _AMBIGUOUS_SANITIZER_SHORT_NAMES:
-                sanitizers.add(short)
-    return call_rules, obj_full_rules, obj_method_rules, rule_meta, frozenset(sanitizers)
-
-
-def _get_yaml_sanitizer_short_names(default_settings: str = "", additional_settings: str = "") -> frozenset[str]:
-    return _load_sink_tables(default_settings, additional_settings)[4]
+    return call_rules, obj_full_rules, obj_method_rules, rule_meta
 
 
 def _load_sink_tables(
@@ -739,7 +779,6 @@ def _load_sink_tables(
     dict[str, dict[str, str]],
     dict[str, dict[str, str]],
     dict[tuple[str, str], dict[str, list[str]]],
-    frozenset[str],
 ]:
     return _load_sink_tables_cached(
         default_settings,
@@ -775,6 +814,9 @@ def _is_const_sql_call(code_line: str) -> bool:
     if not m_arg:
         return False
     quote_ch, sql_body = m_arg.group(1), m_arg.group(2)
+    after = code_line[m_arg.end():]
+    if re.match(r"^\s*(?:%|\+|\.format\s*\()", after):
+        return False
     if quote_ch == "`" and "${" in sql_body:
         return False
     if quote_ch == '"' and (re.search(r"""(?<!\\)\$[A-Za-z_]""", sql_body) or "#{" in sql_body):
@@ -783,7 +825,7 @@ def _is_const_sql_call(code_line: str) -> bool:
 
 
 _SHELL_INTERP_EXEC_RE = re.compile(
-    r"""(?:^|[/\\'"\s])(?:sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|powershell|pwsh|python3?|perl|ruby|node)['"]?\s*,\s*['"](?:-[a-z]*[ce][a-z]*|/c)['"]""",
+    r"""(?:^|[/\\'"\s])(?:sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|powershell|pwsh|python3?|perl|ruby|node)['"]?\s*,[^)\]]*['"](?:-[a-z]*[ce][a-z]*|/c)['"]""",
     re.IGNORECASE,
 )
 
@@ -1002,4 +1044,4 @@ def extract_unguarded_sinks(
             h["line"] or 0,
         )
     )
-    return raw_hits[:max_sinks]
+    return raw_hits if max_sinks <= 0 else raw_hits[:max_sinks]

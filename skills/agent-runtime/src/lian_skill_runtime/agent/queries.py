@@ -208,6 +208,8 @@ class QueryService:
             methods = []
             for unit_id in loader.get_all_unit_ids():
                 mod = loader.convert_module_id_to_module_info(unit_id)
+                if mod is not None and getattr(mod, "is_extern", False):
+                    continue
                 unit_file = mod.original_path if mod is not None else ""
                 if file and not self.file_matches(unit_file, file):
                     continue
@@ -330,7 +332,16 @@ class QueryService:
         ):
             run = self._run
         elif language:
-            run = runs.get(run_key(path, language))
+            current_key = data.get("current")
+            cur_run = runs.get(current_key) if current_key else None
+            if (
+                cur_run is not None
+                and os.path.abspath(cur_run.get("path", "")) == path
+                and cur_run.get("language") == language
+            ):
+                run = cur_run
+            else:
+                run = runs.get(run_key(path, language))
             if run is None:
                 matches = [
                     (key, r) for key, r in runs.items()
@@ -498,6 +509,9 @@ class QueryService:
             attrs_by_mid: dict[int, list[str]] = {}
             class_methods_by_name: dict[str, list[int]] = {}
             for uid in loader.get_all_unit_ids():
+                mod = loader.convert_module_id_to_module_info(uid)
+                if mod is not None and getattr(mod, "is_extern", False):
+                    continue
                 fp = resolve_file_path(loader, uid)
                 in_target_file = (not file) or self.file_matches(fp, file)
                 try:
@@ -505,11 +519,13 @@ class QueryService:
                 except Exception:
                     sh = []
                 sh_by_uid[uid] = sh
-                cls_names = {
-                    int(r.stmt_id): str(getattr(r, "name", "") or "")
-                    for r in sh
-                    if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND
-                }
+                cls_names = {}
+                cls_attrs_by_cid = {}
+                for r in sh:
+                    if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND:
+                        cid_i = int(r.stmt_id)
+                        cls_names[cid_i] = str(getattr(r, "name", "") or "")
+                        cls_attrs_by_cid[cid_i] = _split_method_attrs(getattr(r, "attrs", ""))
                 for r in sh:
                     if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.METHOD_KIND:
                         mid_i = int(r.stmt_id)
@@ -521,7 +537,9 @@ class QueryService:
                                 mname = str(getattr(r, "name", "") or "")
                                 if mname and not mname.startswith("%") and not (mname.startswith("__") and mname.endswith("__")):
                                     class_methods_by_name.setdefault(cname, []).append(mid_i)
-                        attrs_by_mid[mid_i] = _split_method_attrs(getattr(r, "attrs", ""))
+                        m_attrs = _split_method_attrs(getattr(r, "attrs", ""))
+                        c_attrs = cls_attrs_by_cid.get(sc_id, [])
+                        attrs_by_mid[mid_i] = list(dict.fromkeys([*m_attrs, *c_attrs]))
 
             if cls_hint and cand_ids:
                 narrowed = [m for m in cand_ids if cls_of_mid.get(m) == cls_hint]
@@ -598,7 +616,8 @@ class QueryService:
                 })
             if not reachable_eps:
                 # GIR reverse-caller fallback (up to 2 hops) when P3 call_paths has no route to target
-                rev_edges: dict[str, list[tuple[int, int]]] = {}
+                rev_edges: dict[str, list[tuple[int, int, str, str]]] = {}
+                target_cls = cls_of_mid.get(primary_id, "")
                 for uid, sh in sh_by_uid.items():
                     for r in sh:
                         if getattr(r, "scope_kind", None) != LIAN_SYMBOL_KIND.METHOD_KIND:
@@ -608,25 +627,55 @@ class QueryService:
                             sids = list(loader.convert_method_id_to_stmt_ids(cmid) or ())
                         except Exception:
                             sids = []
+                        var_types: dict[str, str] = {}
                         for sid in sids:
                             st = loader.get_stmt_gir(int(sid))
                             if st is None:
                                 continue
-                            if str(getattr(st, "operation", "") or "") in ("call_stmt", "object_call_stmt"):
+                            sop = str(getattr(st, "operation", "") or "")
+                            if sop in ("new_object", "new_instance"):
+                                tgt = str(getattr(st, "target", "") or "").strip()
+                                dt = str(getattr(st, "data_type", "") or "").strip()
+                                if tgt and dt:
+                                    var_types[tgt] = dt.rsplit(".", 1)[-1]
+                            elif sop == "call_stmt":
+                                tgt = str(getattr(st, "target", "") or "").strip()
+                                cname_new = str(getattr(st, "name", "") or "").strip().rsplit(".", 1)[-1]
+                                if tgt and cname_new and cname_new[:1].isupper():
+                                    var_types[tgt] = cname_new
+                            elif sop == "assign_stmt":
+                                tgt = str(getattr(st, "target", "") or "").strip()
+                                src = str(getattr(st, "operand", "") or "").strip()
+                                if tgt and src in var_types:
+                                    var_types[tgt] = var_types[src]
+                        for sid in sids:
+                            st = loader.get_stmt_gir(int(sid))
+                            if st is None:
+                                continue
+                            sop = str(getattr(st, "operation", "") or "")
+                            if sop in ("call_stmt", "object_call_stmt"):
                                 cname = str(getattr(st, "name", "") or "").rsplit(".", 1)[-1]
                                 if cname:
-                                    rev_edges.setdefault(cname, []).append((cmid, int(sid)))
-                frontier = [(target_name, [])]
+                                    recv = str(getattr(st, "receiver", "") or "").strip()
+                                    recv_type = var_types.get(recv, "") if recv else ""
+                                    rev_edges.setdefault(cname, []).append((cmid, int(sid), recv, recv_type))
+                frontier = [(target_name, target_cls, [])]
                 seen_ep: set[int] = set()
-                seen_names: set[str] = {target_name}
+                seen_names: set[tuple[str, str]] = {(target_cls, target_name)}
                 for _hop in range(2):
-                    next_frontier: list[tuple[str, list[dict]]] = []
-                    for cur_callee, trail in frontier:
-                        for cmid, csid in rev_edges.get(cur_callee, ()):
+                    next_frontier: list[tuple[str, str, list[dict]]] = []
+                    for cur_callee, cur_cls, trail in frontier:
+                        for cmid, csid, recv, recv_type in rev_edges.get(cur_callee, ()):
                             if cmid in cand_set or cmid in seen_ep:
                                 continue
+                            if cur_cls:
+                                if recv in ("self", "cls", "this", "%this") and cls_of_mid.get(cmid, "") != cur_cls:
+                                    continue
+                                if recv_type and recv_type != cur_cls:
+                                    continue
                             seen_ep.add(cmid)
                             ep_info = self.method_info(loader, cmid)
+                            ep_cls = cls_of_mid.get(cmid, "")
                             step = {
                                 "caller": ep_info["name"],
                                 "callee": cur_callee,
@@ -643,9 +692,10 @@ class QueryService:
                             })
                             if len(reachable_eps) >= 8:
                                 break
-                            if ep_info["name"] not in seen_names:
-                                seen_names.add(ep_info["name"])
-                                next_frontier.append((ep_info["name"], chain))
+                            name_key = (ep_cls, ep_info["name"])
+                            if name_key not in seen_names:
+                                seen_names.add(name_key)
+                                next_frontier.append((ep_info["name"], ep_cls, chain))
                         if len(reachable_eps) >= 8:
                             break
                     if len(reachable_eps) >= 8 or not next_frontier:
@@ -749,6 +799,7 @@ class QueryService:
                 max_sibling_diffs=max_sibling_diffs,
                 default_settings=str(opts.get("default_settings") or ""),
                 additional_settings=str(opts.get("additional_settings") or ""),
+                run_meta=run,
             )
 
     def annotate_flows(self, flow: int = 0, file: str = "", context: int = 1) -> str:

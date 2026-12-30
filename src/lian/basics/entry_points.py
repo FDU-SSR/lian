@@ -152,6 +152,12 @@ class EntryPointGenerator:
                 util.error_and_quit(f"Failed to parse entry point file ({file_path}), error: {e}")
 
     @staticmethod
+    def _strip_dot_slash(path: str) -> str:
+        while path.startswith("./"):
+            path = path[2:]
+        return path
+
+    @staticmethod
     def _normalize_list_option(value):
         if not value:
             return []
@@ -193,7 +199,7 @@ class EntryPointGenerator:
                 method_name = method_name.strip().split(".")[-1]
                 unit_path = raw_path.strip().replace("\\", "/")
                 if not unit_path.startswith("/"):
-                    unit_path = unit_path.lstrip("./")
+                    unit_path = self._strip_dot_slash(unit_path)
                 if method_name:
                     self.entry_point_rules.append(
                         EntryPointRule(
@@ -215,7 +221,7 @@ class EntryPointGenerator:
             for sf in (*scope_files, *inbound_scope):
                 norm_sf = sf.replace("\\", "/")
                 if not norm_sf.startswith("/"):
-                    norm_sf = norm_sf.lstrip("./")
+                    norm_sf = self._strip_dot_slash(norm_sf)
                 if norm_sf:
                     self.entry_point_rules.append(
                         EntryPointRule(
@@ -231,7 +237,7 @@ class EntryPointGenerator:
         if not rp:
             return False
         is_abs = rp.startswith("/")
-        rp_clean = rp if is_abs else rp.lstrip("./")
+        rp_clean = rp if is_abs else EntryPointGenerator._strip_dot_slash(rp)
         for raw in candidates:
             cp = (raw or "").replace("\\", "/")
             if not cp:
@@ -372,6 +378,8 @@ class EntryPointGenerator:
                         attrs = scope.attrs if util.is_available(scope.attrs) else ""
                         self.entry_point_results.add(sid)
                         self._auto_entry_meta[sid] = (name, attrs)
+                        if cur in self._explicit_entry_ids:
+                            self._explicit_entry_ids.add(sid)
                         break
                     seen.add(cur)
                     cur = scope_parent.get(cur, -1)
@@ -397,8 +405,10 @@ class EntryPointGenerator:
         explicit_ids = set(getattr(self, "_explicit_entry_ids", ()) or ())
         callers_for_name = {}
         unit_by_mid = {}
+        cls_by_mid = {}
         fanout = {}
         body_size = {}
+        sh_loaded_uids = set()
         for mid in self.entry_point_results:
             imid = int(mid)
             try:
@@ -406,6 +416,25 @@ class EntryPointGenerator:
             except Exception:
                 uid = -1
             unit_by_mid[imid] = uid
+            if uid >= 0 and uid not in sh_loaded_uids and hasattr(loader, "get_unit_scope_hierarchy"):
+                sh_loaded_uids.add(uid)
+                try:
+                    sh = loader.get_unit_scope_hierarchy(uid) or ()
+                    cids = {
+                        int(r.stmt_id)
+                        for r in sh
+                        if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND
+                    }
+                    for r in sh:
+                        if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.METHOD_KIND:
+                            sc_id = int(getattr(r, "scope_id", -1))
+                            cls_by_mid[int(r.stmt_id)] = sc_id if sc_id in cids else -1
+                except Exception:
+                    pass
+        for mid in self.entry_point_results:
+            imid = int(mid)
+            uid = unit_by_mid.get(imid, -1)
+            caller_cls = cls_by_mid.get(imid, -1)
             try:
                 callees = loader.get_method_internal_callees(mid) or ()
             except Exception:
@@ -418,7 +447,7 @@ class EntryPointGenerator:
                 stmt = loader.get_stmt_gir(int(sid))
                 raw_name = str(getattr(stmt, "name", "") or "").strip() if stmt is not None else ""
                 if raw_name:
-                    callers_for_name.setdefault((uid, raw_name.rsplit(".", 1)[-1]), set()).add(imid)
+                    callers_for_name.setdefault((uid, caller_cls, raw_name.rsplit(".", 1)[-1]), set()).add(imid)
             try:
                 body_size[imid] = len(loader.convert_method_id_to_stmt_ids(mid) or ())
             except Exception:
@@ -435,8 +464,9 @@ class EntryPointGenerator:
                 pinned.append((imid, mname, attrs))
                 continue
             uid = unit_by_mid.get(imid, -1)
+            mcls = cls_by_mid.get(imid, -1)
             is_private = mname.startswith("_") and not (mname.startswith("__") and mname.endswith("__"))
-            other_callers = callers_for_name.get((uid, mname), set()) - {imid}
+            other_callers = callers_for_name.get((uid, mcls, mname), set()) - {imid}
             if is_private and other_callers:
                 continue
             auto_kept.append((imid, mname, attrs))
@@ -447,22 +477,18 @@ class EntryPointGenerator:
             ]
 
         max_entries = int(getattr(self.options, "max_auto_entries", 40) or 0)
-        if max_entries > 0:
-            remaining = max(0, max_entries - len(pinned))
-            if remaining == 0:
-                auto_kept = []
-            elif len(auto_kept) > remaining:
-                def _rank(item):
-                    mid, mname, attrs = item
-                    is_dunder = mname.startswith("__") and mname.endswith("__")
-                    is_private = mname.startswith("_") and not is_dunder
-                    has_dec = bool(attrs and str(attrs).strip() and str(attrs).strip() != "[]")
-                    # Public/decorated orchestrators with calls first, then larger bodies, then private helpers.
-                    tier = 0 if (not is_private and not is_dunder) else (1 if is_dunder and mname == "__init__" else 2)
-                    return (tier, 0 if has_dec else 1, -fanout.get(mid, 0), -body_size.get(mid, 0), mid)
+        if max_entries > 0 and len(auto_kept) > max_entries:
+            def _rank(item):
+                mid, mname, attrs = item
+                is_dunder = mname.startswith("__") and mname.endswith("__")
+                is_private = mname.startswith("_") and not is_dunder
+                has_dec = bool(attrs and str(attrs).strip() and str(attrs).strip() != "[]")
+                # Public/decorated orchestrators with calls first, then larger bodies, then private helpers.
+                tier = 0 if (not is_private and not is_dunder) else (1 if is_dunder and mname == "__init__" else 2)
+                return (tier, 0 if has_dec else 1, -fanout.get(mid, 0), -body_size.get(mid, 0), mid)
 
-                auto_kept.sort(key=_rank)
-                auto_kept = auto_kept[:remaining]
+            auto_kept.sort(key=_rank)
+            auto_kept = auto_kept[:max_entries]
 
         new_results = {mid for mid, _, _ in pinned} | {mid for mid, _, _ in auto_kept}
         if new_results != self.entry_point_results:

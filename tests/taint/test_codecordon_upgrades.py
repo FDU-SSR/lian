@@ -399,6 +399,7 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
         self.assertTrue(resolve_only_flows, f"Expected Path.resolve()-only taint flow, got {flows}")
         self.assertTrue(all(f.get("unguarded") is True for f in resolve_only_flows), resolve_only_flows)
         guarded_flows = [f for f in flows if ":5" not in str(f.get("sink"))]
+        self.assertTrue(guarded_flows, f"Expected guarded path_traversal taint flows, got {flows}")
         self.assertTrue(all(f.get("unguarded") is False for f in guarded_flows), guarded_flows)
 
         # Direct unit check for short identifier relevance on `if p.is_relative_to(base):` -> `open(p)`
@@ -526,8 +527,154 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
         data_rec = res_rec.get("data") or res_rec
         self.assertEqual(data_rec.get("recursion_cycles"), [], data_rec.get("recursion_cycles"))
 
-        # 7. normalize_options preserves max_global_seconds
+        # 7. normalize_options & DEFAULT_OPTIONS preserve max_global_seconds and enable_extern_mocks
+        from lian_skill_runtime.agent.workspace import DEFAULT_OPTIONS, _scope_run_suffix
         self.assertEqual(normalize_options({"max_global_seconds": 30})["max_global_seconds"], 30)
+        self.assertIn("max_global_seconds", DEFAULT_OPTIONS)
+        self.assertIn('"gs": 30', _scope_run_suffix({"scope_files": ["a.py"], "max_global_seconds": 30}))
+        self.assertFalse(DEFAULT_OPTIONS["enable_extern_mocks"])
+
+    def test_round3_nomock_delegate_recursion_write_session_execute_and_decorators(self):
+        import threading
+        import sqlite3
+        from lian.taint.guard_analysis import _is_const_sql_call, _has_inline_safe_flag, _split_method_attrs
+        from lian.util.loader.metadata_store import MetadataStore
+        from lian.basics.entry_points import EntryPointGenerator
+        from lian_skill_runtime import api as lian_api
+        from lian_skill_runtime.agent.sibling_parity import _split_attrs
+
+        # 1. Default --nomock keeps HarmonyOS abc.py & pybuiltin.py out of Python analysis & ws.root
+        res_clean = self._run_slice(
+            {"app.py": "def run(items, x):\n    items.append(x)\n    return items\n"},
+            "python",
+            ["app.py"],
+        )
+        data_c = res_clean.get("data") or res_clean
+        self.assertFalse(data_c["summary"]["coverage"]["extern_mocks_active"])
+        self.assertNotIn("abc.py", str(data_c.get("analyzed_files")))
+        self.assertNotIn("pybuiltin.py", str(data_c.get("analyzed_files")))
+
+        # 2. Delegate call `client.parse_args(argv)` and `p = self.parser; p.parse_args(argv)` are NOT self-recursion
+        res_del = self._run_slice(
+            {
+                "deleg.py": (
+                    "class Wrapper:\n"
+                    "    def __init__(self, parser):\n"
+                    "        self.parser = parser\n"
+                    "    def parse_args(self, client, argv):\n"
+                    "        p = self.parser\n"
+                    "        p.parse_args(argv)\n"
+                    "        return client.parse_args(argv)\n"
+                )
+            },
+            "python",
+            ["deleg.py"],
+        )
+        self.assertEqual((res_del.get("data") or res_del).get("recursion_cycles"), [])
+
+        # 3. `SELECT ... WHERE x = '%s' % user` and `python3 -I -c` must NOT be suppressed
+        self.assertFalse(_is_const_sql_call("""cursor.execute("SELECT * FROM t WHERE x = '%s'" % user)"""))
+        self.assertEqual(_has_inline_safe_flag('subprocess.run(["python3", "-I", "-c", user], shell=False)', ["shell=False"]), "")
+
+        # 4. Non-DB `.execute(user)` in a non-DB module must NOT produce sql_injection taint flow
+        res_nondb = self._run_slice(
+            {
+                "runner.py": (
+                    "class JobRunner:\n"
+                    "    def execute(self, cmd):\n"
+                    "        return cmd\n\n"
+                    "def run_job(runner, user_input):\n"
+                    "    return runner.execute(user_input)\n"
+                )
+            },
+            "python",
+            ["runner.py"],
+        )
+        nondb_sqli = [
+            f for f in (res_nondb.get("data") or res_nondb).get("taint_flows", [])
+            if f.get("vuln_type") == "sql_injection"
+        ]
+        self.assertEqual(nondb_sqli, [], nondb_sqli)
+
+        # 5. Multi-arg decorator preserves `dependencies=[Depends(...)]` & `_split_attrs` keeps it intact
+        self.assertEqual(
+            _split_method_attrs(["permission_classes:IsAdmin|IsOwner", "login_required"]),
+            ["permission_classes:IsAdmin|IsOwner", "login_required"],
+        )
+        self.assertEqual(
+            _split_attrs('["permission_classes:IsAdmin|IsOwner", "login_required"]'),
+            {"permission_classes:IsAdmin|IsOwner", "login_required"},
+        )
+        self.assertEqual(EntryPointGenerator._strip_dot_slash("./.config/app.py"), ".config/app.py")
+
+        # 6. MetadataStore.write_session rejects re-entry from a non-owner thread safely via _write_lock
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "meta.db")
+            store = MetadataStore(db_path)
+            events: list[str] = []
+            def _worker(tag: str):
+                with store.write_session() as ws:
+                    conn = ws.conn()
+                    conn.execute("CREATE TABLE IF NOT EXISTS t (v TEXT)")
+                    conn.execute("INSERT INTO t (v) VALUES (?)", (tag,))
+                    events.append(tag)
+            t1 = threading.Thread(target=_worker, args=("a",))
+            t2 = threading.Thread(target=_worker, args=("b",))
+            t1.start(); t2.start(); t1.join(); t2.join()
+            self.assertEqual(sorted(events), ["a", "b"])
+            with sqlite3.connect(db_path) as check_conn:
+                rows = sorted(r[0] for r in check_conn.execute("SELECT v FROM t").fetchall())
+            self.assertEqual(rows, ["a", "b"])
+
+        # 7. Class-level decorator inheritance in reach_boundary
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "proj"
+            proj.mkdir()
+            ws = Path(tmp) / "ws"
+            (proj / "views.py").write_text(
+                "def login_required(cls):\n    return cls\n\n"
+                "@login_required\n"
+                "class UserView:\n"
+                "    def get(self, req):\n"
+                "        return req\n",
+                encoding="utf-8",
+            )
+            res = lian_api.extract_security_slice(
+                str(proj), "python", workspace=ws, target_files=["views.py"], max_global_seconds=30, timeout=60
+            )
+            self.assertEqual(res.get("status"), "ok", res)
+            qs = lian_api.QuerySession(ws, run_id=res["analysis"]["run_id"], language="python")
+            try:
+                rb = qs.query("reach-boundary", symbol="UserView.get", file="views.py")
+            finally:
+                qs.close()
+            self.assertEqual(rb.get("status"), "ok", rb)
+            self.assertIn("login_required", (rb.get("data") or rb)["target"]["decorators"])
+
+        # 8. Auth-only helper `ensure_admin()` does NOT suppress SQLi
+        from lian.taint.guard_analysis import _guard_applies_to_vuln
+        self.assertFalse(_guard_applies_to_vuln({"is_security_guard": True, "guard_scope": "access_control"}, "sql_injection"))
+        self.assertTrue(_guard_applies_to_vuln({"is_security_guard": True, "guard_scope": "access_control"}, "access_control"))
+
+        # 9. `api.extract_security_slice` with explicit `entry_methods` keeps auto entries (monotonic)
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "proj"
+            proj.mkdir()
+            ws = Path(tmp) / "ws"
+            (proj / "app.py").write_text(
+                "def alpha(x):\n    return x\n"
+                "def beta(x):\n    return x\n"
+                "def gamma(x):\n    return x\n",
+                encoding="utf-8",
+            )
+            r = lian_api.extract_security_slice(
+                str(proj), "python", workspace=ws, target_files=["app.py"],
+                entry_methods=["app.py:alpha"], auto_entry_on_scope=True, max_auto_entries=2, timeout=60,
+            )
+            self.assertEqual(r.get("status"), "ok", r)
+            ep_names = {e["name"] for e in (r.get("data") or r).get("entry_points", [])}
+            self.assertIn("alpha", ep_names)
+            self.assertGreaterEqual(len(ep_names), 2)
 
 
 if __name__ == "__main__":

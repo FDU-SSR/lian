@@ -64,8 +64,10 @@ def analyze(path: str, language: str | None = None, *, workspace: str | os.PathL
             max_auto_entries: int = 40,
             max_entry_seconds: int = 0,
             max_total_context: int = 0,
+            max_global_seconds: int = 0,
             taint_entry_params: bool = False,
-            incremental: bool = False) -> dict[str, Any]:
+            incremental: bool = False,
+            enable_extern_mocks: bool = False) -> dict[str, Any]:
     """Analyze a file or project. Mirrors ``lian analyze <path> --json``."""
     command = "analyze"
     ws: Workspace | None = None
@@ -101,8 +103,10 @@ def analyze(path: str, language: str | None = None, *, workspace: str | os.PathL
             "max_auto_entries": max_auto_entries,
             "max_entry_seconds": max_entry_seconds,
             "max_total_context": max_total_context,
+            "max_global_seconds": max_global_seconds,
             "taint_entry_params": taint_entry_params,
             "incremental": incremental,
+            "enable_extern_mocks": enable_extern_mocks,
         })
         if async_mode:
             with ws.lock(exclusive=True):
@@ -265,9 +269,10 @@ class QuerySession:
         self._runs_mtime_ns: int | None = None
         self._lock = threading.RLock()
 
-    def _current_runs_mtime_ns(self) -> int | None:
+    def _current_runs_fingerprint(self) -> tuple[int, int, int] | None:
         try:
-            return self.ws.runs_file.stat().st_mtime_ns
+            st = self.ws.runs_file.stat()
+            return (st.st_ino, st.st_mtime_ns, st.st_size)
         except OSError:
             return None
 
@@ -277,14 +282,14 @@ class QuerySession:
         try:
             with self._lock:
                 with self.ws.lock(exclusive=False):
-                    cur_mtime = self._current_runs_mtime_ns()
-                    if self._service is not None and cur_mtime != self._runs_mtime_ns:
+                    cur_fp = self._current_runs_fingerprint()
+                    if self._service is not None and cur_fp != self._runs_mtime_ns:
                         self._service = None
                         self.ws.clear_loader_cache()
                     if self._service is None:
                         run = self.ws.select_run(self.run_id, self.project, self.language) if (self.run_id or self.project) else None
                         self._service = QueryService(self.ws, run)
-                        self._runs_mtime_ns = cur_mtime
+                        self._runs_mtime_ns = cur_fp
                     if self.language and "language" not in params:
                         params = {**params, "language": self.language}
                     return _dispatch_query(self.ws, self._service, what, params)
@@ -343,9 +348,11 @@ def extract_security_slice(
     max_auto_entries: int = 40,
     max_entry_seconds: int = 0,
     max_total_context: int = 0,
+    max_global_seconds: int = 0,
     taint_entry_params: bool = True,
     enable_context_budget: bool = True,
     incremental: bool = True,
+    enable_extern_mocks: bool = False,
     cores: int = 1,
     timeout: int = 60,
     force: bool = False,
@@ -375,8 +382,10 @@ def extract_security_slice(
         max_auto_entries=max_auto_entries,
         max_entry_seconds=max_entry_seconds,
         max_total_context=max_total_context,
+        max_global_seconds=max_global_seconds,
         taint_entry_params=taint_entry_params,
         incremental=incremental,
+        enable_extern_mocks=enable_extern_mocks,
     )
     if analysis.get("status") not in ("analyzed", "reused"):
         return analysis

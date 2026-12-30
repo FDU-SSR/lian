@@ -647,7 +647,14 @@ class WorkspaceBuilder:
 
         if not self.options.nomock:
             externs_dir_path = os.path.join(workspace_path, config.EXTERNS_DIR)
-            self.copytree_with_extension(config.EXTERNS_MOCK_CODE_DIR, externs_dir_path, apply_scope=False)
+            for lang in (self.options.lang or ()):
+                lang_mock_dir = os.path.join(config.EXTERNS_MOCK_CODE_DIR, str(lang))
+                if os.path.isdir(lang_mock_dir):
+                    self.copytree_with_extension(
+                        lang_mock_dir,
+                        os.path.join(externs_dir_path, str(lang)),
+                        apply_scope=False,
+                    )
 
         return self.dst_file_to_src_file
 

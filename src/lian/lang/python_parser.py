@@ -178,34 +178,34 @@ class Parser(common_parser.Parser):
                     fn_node = self.find_child_by_field(expr, "function")
                     fn_name = "".join(self.read_node_text(fn_node).split()) if fn_node is not None else ""
                     args_node = self.find_child_by_field(expr, "arguments")
-                    arg_hint = ""
+                    arg_parts: list[str] = []
                     if args_node is not None:
                         for arg_ch in args_node.named_children:
                             if arg_ch.type == "comment":
                                 continue
                             if arg_ch.type in ("identifier", "attribute"):
-                                arg_hint = "".join(self.read_node_text(arg_ch).split())
-                                break
-                            if arg_ch.type in ("list", "tuple"):
+                                val = "".join(self.read_node_text(arg_ch).split()).replace(",", "|")
+                                if val:
+                                    arg_parts.append(val)
+                            elif arg_ch.type in ("list", "tuple"):
                                 elems = [
-                                    "".join(self.read_node_text(el).split())
+                                    "".join(self.read_node_text(el).split()).replace(",", "|")
                                     for el in arg_ch.named_children
-                                    if el.type in ("identifier", "attribute")
+                                    if el.type in ("identifier", "attribute", "call")
                                 ]
                                 if elems:
-                                    arg_hint = ",".join(elems[:3])
-                                    break
-                            if arg_ch.type == "keyword_argument":
+                                    arg_parts.append("|".join(elems[:4]))
+                            elif arg_ch.type == "keyword_argument":
                                 kw_name_node = self.find_child_by_field(arg_ch, "name")
                                 kw_val_node = self.find_child_by_field(arg_ch, "value")
                                 kw_name = self.read_node_text(kw_name_node).strip() if kw_name_node is not None else ""
                                 if kw_name in sec_kw_keys and kw_val_node is not None:
-                                    kw_val = "".join(self.read_node_text(kw_val_node).split())
-                                    arg_hint = f"{kw_name}={kw_val}"
-                                    break
-                    label = f"{fn_name}:{arg_hint}"[:60] if arg_hint else fn_name
+                                    kw_val = "".join(self.read_node_text(kw_val_node).split()).replace(",", "|")
+                                    arg_parts.append(f"{kw_name}={kw_val}")
+                    arg_hint = "|".join(arg_parts[:4])
+                    label = f"{fn_name}:{arg_hint}"[:160] if arg_hint else fn_name
                 else:
-                    label = " ".join(self.read_node_text(expr).replace("@", "").replace(",", " ").split())[:60]
+                    label = " ".join(self.read_node_text(expr).replace("@", "").replace(",", " ").split())[:160]
                 if label and label not in seen:
                     seen.add(label)
                     modifiers.append(label)

@@ -43,8 +43,10 @@ DEFAULT_OPTIONS = {
     "max_auto_entries": 40,
     "max_entry_seconds": 0,
     "max_total_context": 0,
+    "max_global_seconds": 0,
     "taint_entry_params": False,
     "incremental": False,
+    "enable_extern_mocks": False,
 }
 
 
@@ -91,6 +93,8 @@ def _scope_run_suffix(options: dict) -> str:
         "cb": bool(options.get("enable_context_budget", False)),
         "es": int(options.get("max_entry_seconds", 0) or 0),
         "tc": int(options.get("max_total_context", 0) or 0),
+        "gs": int(options.get("max_global_seconds", 0) or 0),
+        "emock": bool(options.get("enable_extern_mocks", False)),
         "ds": str(options.get("default_settings") or ""),
         "as": str(options.get("additional_settings") or ""),
     }, sort_keys=True)
@@ -157,6 +161,7 @@ def normalize_options(options: dict | None) -> dict:
         "max_global_seconds": max_global_seconds,
         "taint_entry_params": bool(options.get("taint_entry_params", False)),
         "incremental": bool(options.get("incremental", False)),
+        "enable_extern_mocks": bool(options.get("enable_extern_mocks", False)),
     }
 
 
@@ -393,8 +398,12 @@ class Workspace:
                 opts.lang_extensions = extensions_for(run["language"]) or [".py"]
                 loader = Loader(opts)
                 loader.restore()
-                files = [loader.convert_module_id_to_module_info(u).original_path
-                         for u in loader.get_all_unit_ids()]
+                all_mods = [loader.convert_module_id_to_module_info(u) for u in loader.get_all_unit_ids()]
+                non_ext_files = [
+                    m.original_path for m in all_mods
+                    if m is not None and m.original_path and not getattr(m, "is_extern", False)
+                ]
+                files = non_ext_files or [m.original_path for m in all_mods if m is not None and m.original_path]
             root = os.path.commonpath(files) if files else ""
             if len(files) == 1:
                 root = os.path.dirname(files[0])
@@ -416,7 +425,19 @@ class Workspace:
         exts = extensions_for(run.get("language", "python")) or [".py"]
         opts = run.get("options") or {}
         saved_stats = run.get("file_stats")
-        if isinstance(saved_stats, dict) and saved_stats:
+        saved_rels = run.get("scoped_rel_files")
+        if isinstance(saved_stats, dict) and saved_stats and isinstance(saved_rels, list) and saved_rels:
+            root = Path(run["path"]).resolve()
+            try:
+                cur_stats: dict[str, list[int]] = {}
+                for rel in saved_rels:
+                    st = (root / rel).stat()
+                    cur_stats[rel] = [st.st_mtime_ns, st.st_size]
+                if cur_stats == saved_stats:
+                    return True
+            except OSError:
+                return False
+        elif isinstance(saved_stats, dict) and saved_stats:
             cur_stats = _compute_file_stats(run["path"], exts, opts, scan)
             if cur_stats is not None and cur_stats == saved_stats:
                 return True
@@ -489,17 +510,24 @@ class Workspace:
                 finally:
                     conn.close()
         total_files = len(scoped) if scoped is not None else parsed_count
+        norm_opts = normalize_options(meta.get("options"))
+        scoped_rel_files = sorted(file_stats.keys()) if (scoped is not None and isinstance(file_stats, dict)) else None
         info = {
             "key": key, "path": path, "language": language, "results": results,
             "snapshot": snapshot, "file_stats": file_stats, "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
             "files": total_files, "parsed_files": parsed_count, "taint_flows": flows,
             "seconds": round(seconds if seconds is not None else time.time() - started, 1),
             "engine_version": __version__, "engine_layout": "stock-checkout",
-            "options": normalize_options(meta.get("options")),
+            "options": norm_opts,
             "settings_snapshot": settings_snapshot(meta.get("options")),
             "scan": {"include": list(meta.get("scan", {}).get("include") or []),
                      "respect_gitignore": bool(meta.get("scan", {}).get("respect_gitignore", True))},
+            "global_budget_exhausted": "[GlobalCap]" in log,
+            "extern_mocks_active": bool(norm_opts.get("enable_extern_mocks", False)),
+            "scope_truncated": bool(scoped is not None and len(scoped) >= int(norm_opts.get("max_scope_files", 60))),
         }
+        if scoped_rel_files is not None:
+            info["scoped_rel_files"] = scoped_rel_files
         previous = data["runs"].get(key)
         data["runs"][key] = info
         data["current"] = key

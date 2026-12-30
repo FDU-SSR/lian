@@ -251,6 +251,7 @@ class MetadataStore:
         self._lazy_read_pid = None
         self._conn_lock = threading.Lock()
         self._session_lock = threading.RLock()
+        self._write_lock = threading.RLock()
 
     def __del__(self):
         try:
@@ -293,6 +294,7 @@ class MetadataStore:
             self._lazy_read_pid = None
             self._conn_lock = threading.Lock()
             self._session_lock = threading.RLock()
+            self._write_lock = threading.RLock()
 
     def _ensure_schema(self, conn: sqlite3.Connection):
         conn.executescript(_SCHEMA_SQL)
@@ -321,56 +323,73 @@ class MetadataStore:
 
     def get_write_conn(self) -> sqlite3.Connection:
         self._reset_if_forked()
-        if self._active_conn is not None and not self._active_readonly:
-            return self._active_conn
-        return self._open_write_conn()
+        cur_pid = os.getpid()
+        tid = threading.get_ident()
+        with self._session_lock:
+            is_owner = (
+                self._active_conn is not None
+                and self._active_pid == cur_pid
+                and self._active_tid == tid
+            )
+            if is_owner and not self._active_readonly:
+                return self._active_conn
+            return self._open_write_conn()
 
     @contextmanager
     def write_session(self):
         self._reset_if_forked()
-        with self._session_lock:
-            if self._session_depth > 0 and not self._active_readonly:
-                self._session_depth += 1
-                reentered = True
-            else:
-                if self._active_conn is not None and self._active_readonly:
-                    raise RuntimeError("Cannot start write_session inside an active read_session")
-                self._active_pid = os.getpid()
-                self._active_tid = threading.get_ident()
-                self._active_readonly = False
-                self._session_depth = 1
-                reentered = False
-        if reentered:
+        cur_pid = os.getpid()
+        tid = threading.get_ident()
+        with self._write_lock:
+            with self._session_lock:
+                is_owner = (
+                    self._active_pid == cur_pid
+                    and self._active_tid == tid
+                )
+                if self._session_depth > 0 and not self._active_readonly and is_owner:
+                    self._session_depth += 1
+                    reentered = True
+                else:
+                    if self._active_conn is not None and self._active_readonly and is_owner:
+                        raise RuntimeError("Cannot start write_session inside an active read_session")
+                    if self._session_depth > 0 and not is_owner:
+                        raise RuntimeError("Cannot start write_session while another thread owns an active session")
+                    self._active_pid = cur_pid
+                    self._active_tid = tid
+                    self._active_readonly = False
+                    self._session_depth = 1
+                    reentered = False
+            if reentered:
+                try:
+                    yield _WriteSession(self)
+                finally:
+                    with self._session_lock:
+                        self._session_depth -= 1
+                return
+
+            exc_occurred = False
             try:
                 yield _WriteSession(self)
+            except BaseException:
+                exc_occurred = True
+                raise
             finally:
                 with self._session_lock:
-                    self._session_depth -= 1
-            return
-
-        exc_occurred = False
-        try:
-            yield _WriteSession(self)
-        except BaseException:
-            exc_occurred = True
-            raise
-        finally:
-            with self._session_lock:
-                conn = self._active_conn
-                self._active_conn = None
-                self._active_pid = None
-                self._active_tid = None
-                self._active_readonly = False
-                self._session_depth = 0
-            if conn is not None:
-                try:
-                    if exc_occurred:
-                        if conn.in_transaction:
-                            conn.execute("ROLLBACK")
-                    elif conn.in_transaction:
-                        conn.execute("COMMIT")
-                finally:
-                    conn.close()
+                    conn = self._active_conn
+                    self._active_conn = None
+                    self._active_pid = None
+                    self._active_tid = None
+                    self._active_readonly = False
+                    self._session_depth = 0
+                if conn is not None:
+                    try:
+                        if exc_occurred:
+                            if conn.in_transaction:
+                                conn.execute("ROLLBACK")
+                        elif conn.in_transaction:
+                            conn.execute("COMMIT")
+                    finally:
+                        conn.close()
 
     @contextmanager
     def read_session(self):

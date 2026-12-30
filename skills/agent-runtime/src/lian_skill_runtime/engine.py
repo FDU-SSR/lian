@@ -48,6 +48,13 @@ def engine_main_path(root: Path = ENGINE_ROOT) -> Path:
     return root / "src" / "lian" / "main.py"
 
 
+def _engine_python(root: Path = ENGINE_ROOT) -> str:
+    venv_py = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if venv_py.is_file() and os.access(venv_py, os.X_OK):
+        return str(venv_py)
+    return sys.executable
+
+
 def engine_environment(root: Path = ENGINE_ROOT) -> dict[str, str]:
     # Use the selected checkout even when the caller has a different Lian on PYTHONPATH.
     env = dict(os.environ, PYTHONPATH=str(root / "src"), PYTHONUTF8="1")
@@ -258,7 +265,9 @@ def run_analysis(path: str, language: str, results: str, options: dict, scan: di
         use_incremental = bool(
             options.get("incremental") and (Path(results) / "frontend").is_dir()
         )
-        command = [sys.executable, str(engine_main_path(root)), "run", "-l", language]
+        command = [_engine_python(root), str(engine_main_path(root)), "run", "-l", language]
+        if not options.get("enable_extern_mocks"):
+            command.append("--nomock")
         if log_stream is None:
             command.append("-q")
         command.extend(["--incremental", "-w", results] if use_incremental else ["-f", "-w", results])

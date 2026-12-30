@@ -10,6 +10,13 @@ import networkx as nx
 from lian.util import util
 from lian.util.readable_gir import get_gir_str
 from lian.taint.rule_manager import RuleManager, Rule
+from lian.taint.guard_analysis import (
+    _AMBIGUOUS_SQL_METHODS,
+    _DB_CONTEXT_RE,
+    _DB_RECEIVER_RE,
+    _SHELL_INTERP_EXEC_RE,
+    _SQL_FRAGMENT_RE,
+)
 from lian.core.sfg_dumper import SFGDumper
 from lian.config.constants import (
     ANALYSIS_PHASE_ID,
@@ -873,11 +880,7 @@ class TaintRuleApplier:
                 # Safe only when shell=True is absent and command is not an explicit shell/interpreter wrapper (-c/-e)
                 if re.search(r"""\bshell\s*=\s*True\b""", line):
                     continue
-                if re.search(
-                    r"""(?:^|[/\\'"\s])(?:sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|powershell|pwsh|python3?|perl|ruby|node)['"]?\s*,\s*['"](?:-[a-z]*[ce][a-z]*|/c)['"]""",
-                    line,
-                    re.IGNORECASE,
-                ):
+                if _SHELL_INTERP_EXEC_RE.search(line):
                     continue
                 if re.search(r"""\bshell\s*=\s*False\b""", line):
                     return True
@@ -891,11 +894,47 @@ class TaintRuleApplier:
                 return True
         return False
 
+    def _unit_has_db_context(self, stmt_id):
+        unit_path, _unit_name = self._get_unit_path_and_name(stmt_id)
+        if not unit_path:
+            return False
+        cache = getattr(self, "_unit_db_context_cache", None)
+        if cache is None:
+            cache = {}
+            self._unit_db_context_cache = cache
+        if unit_path not in cache:
+            try:
+                with open(unit_path, "r", encoding="utf-8", errors="replace") as fh:
+                    cache[unit_path] = bool(_DB_CONTEXT_RE.search(fh.read()))
+            except OSError:
+                cache[unit_path] = False
+        return cache[unit_path]
+
     def _is_sink_rule_suppressed(self, node, rule):
         if self._receiver_excluded(node, rule):
             return True
         if self._has_safe_flag(node, rule):
             return True
+        rule_name = str(getattr(rule, "name", "") or "")
+        if getattr(rule, "vuln_type", "") == "sql_injection" and rule_name.startswith("%anyname."):
+            short = rule_name.split(".", 1)[1]
+            if short in _AMBIGUOUS_SQL_METHODS:
+                stmt = node.stmt
+                recv = str(getattr(stmt, "receiver", "") or "").strip()
+                line = (self._get_source_line(node.def_stmt_id) or "") if hasattr(self.loader, "get_stmt_gir") else ""
+                self_call = bool(line and re.search(rf"\bself\.{re.escape(short)}\s*\(", line))
+                is_db_recv = bool(
+                    recv and recv not in ("self", "cls", "this", "%this")
+                    and not recv.startswith("%") and _DB_RECEIVER_RE.search(recv)
+                )
+                ctx_ok = bool(
+                    self._unit_has_db_context(node.def_stmt_id) and not self_call and (
+                        not recv or recv.startswith("%") or _DB_RECEIVER_RE.search(recv)
+                        or _SQL_FRAGMENT_RE.search(line)
+                    )
+                )
+                if not is_db_recv and not ctx_ok:
+                    return True
         const_args = list(getattr(rule, "safe_if_const_args", None) or ())
         if const_args and all(self._is_arg_pure_constant(node, a) for a in const_args):
             if getattr(rule, "vuln_type", "") == "command_injection":
@@ -903,7 +942,7 @@ class TaintRuleApplier:
                 if line and (
                     re.search(r"""\bshell\s*[:=]\s*[Tt]rue\b""", line)
                     or re.search(
-                        r"""['"](?:(?:/(?:usr/)?bin/)?(?:sh|bash|dash|zsh|ksh|python3?|perl|ruby|node)|cmd(?:\.exe)?|powershell|pwsh)['"]""",
+                        r"""['"](?:(?:/[^\s'"]*/)?(?:sh|bash|dash|zsh|ksh|python3?|perl|ruby|node)|cmd(?:\.exe)?|powershell|pwsh)['"]""",
                         line,
                     )
                 ):

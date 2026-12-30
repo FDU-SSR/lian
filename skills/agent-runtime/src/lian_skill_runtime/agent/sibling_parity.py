@@ -26,6 +26,7 @@ _BOILERPLATE_ATTRS = frozenset({
     "property", "staticmethod", "classmethod", "cached_property", "abstractmethod",
     "override", "dataclass", "deprecated", "experimental", "lru_cache",
     "contextmanager", "functools.lru_cache", "functools.wraps",
+    "clean", "clean_fields", "to_python", "dispatch",
 })
 _GENERIC_CALL_NOISE = frozenset({
     "", "__init__", "len", "str", "int", "float", "bool", "list", "dict", "set", "tuple",
@@ -39,7 +40,7 @@ _GENERIC_CALL_NOISE = frozenset({
     "flush", "debug", "info", "warning", "warn", "error", "exception", "read", "write",
 })
 _SECURITY_PARITY_RE = re.compile(
-    r"(auth|login|perm|admin|staff|csrf|role|policy|valid|check|verify|clean|"
+    r"(auth|login|perm|admin|staff|csrf|role|policy|valid|check|verify|"
     r"sanitiz|escap|quote|safe|guard|allow|forbid|deny|throttle|limit|rate|"
     r"acl|chown|chmod|umask|owner|token|secret|secur|protect|priv|access|restrict|expose|"
     r"max_length|min_length|validator|header|xframe|frame|csp|cors|origin|cookie|samesite|httponly)",
@@ -59,6 +60,9 @@ _PERSIST_HARDEN_CALLS = frozenset({
 
 
 def _is_sec_trait(name: str) -> bool:
+    low = str(name or "").strip().lower()
+    if low in ("clean", "clean_fields", "to_python", "dispatch") or low.startswith("_check_db_"):
+        return False
     return bool(_SECURITY_PARITY_RE.search(name) or _DECORATOR_SEC_RE.search(name))
 
 
@@ -69,7 +73,20 @@ def _split_attrs(raw_attrs: Any) -> set[str]:
         items = [str(x).strip() for x in raw_attrs]
     else:
         text = str(raw_attrs).strip().strip("[]()")
-        items = [p.strip().strip("'\"") for p in text.replace(";", ",").split(",")]
+        items = []
+        buf: list[str] = []
+        depth = 0
+        for ch in text:
+            if ch in "([":
+                depth += 1
+            elif ch in ")]" and depth > 0:
+                depth -= 1
+            if ch == ";" or (ch == "," and depth == 0):
+                items.append("".join(buf).strip().strip("'\""))
+                buf = []
+            else:
+                buf.append(ch)
+        items.append("".join(buf).strip().strip("'\""))
     return {it for it in items if it and it.lower() not in _BOILERPLATE_ATTRS}
 
 
@@ -129,7 +146,7 @@ def _collect_class_security_fields(loader: Any, class_id: int, method_list: list
 
 
 def _extract_persistence_security_parity(
-    loader: Any, targets_norm: set[str], root_dir: str, *, max_diffs: int = 4
+    loader: Any, targets_norm: set[str], root_dir: str, *, min_siblings: int = 2, max_diffs: int = 4
 ) -> list[dict[str, Any]]:
     if not targets_norm:
         return []
@@ -182,23 +199,33 @@ def _extract_persistence_security_parity(
     for fp, rel, dpath, pdir, t_create, t_harden in unit_info:
         if not t_create or not matches_target_file(fp, targets_norm, root_dir):
             continue
+        req_sibs = max(1, int(min_siblings))
+        by_shared_missing: dict[tuple[str, str], list[str]] = {}
         for _ofp, orel, odpath, opdir, o_create, o_harden in unit_info:
             if orel == rel or not o_harden:
                 continue
             if odpath != dpath and (not pdir or opdir != pdir):
                 continue
-            shared, missing = sorted(t_create & o_create), sorted(o_harden - t_harden)
+            shared = sorted(t_create & o_create)
+            missing = sorted(o_harden - t_harden)
             if not shared or not missing:
                 continue
-            key = (rel, shared[0], missing[0])
+            for sh_call in shared[:2]:
+                for ms_call in missing[:4]:
+                    by_shared_missing.setdefault((sh_call, ms_call), []).append(orel)
+        for (sh_call, ms_call), peers in sorted(by_shared_missing.items()):
+            uniq_peers = sorted(set(peers))
+            if len(uniq_peers) < req_sibs:
+                continue
+            key = (rel, sh_call, ms_call)
             if key in seen:
                 continue
             seen.add(key)
             out.append({
-                "file": rel, "target_class": "<persistence>", "base_class": f"<shared_call:{shared[0]}>",
-                "sibling_count": 1, "sample_siblings": [orel],
+                "file": rel, "target_class": "<persistence>", "base_class": f"<shared_call:{sh_call}>",
+                "sibling_count": len(uniq_peers), "sample_siblings": uniq_peers[:4],
                 "missing_common_attrs": [], "missing_common_methods": [],
-                "missing_common_calls": missing[:4], "has_security_trait": True,
+                "missing_common_calls": [ms_call], "has_security_trait": True,
             })
             if len(out) >= max_diffs:
                 return out
@@ -384,7 +411,7 @@ def extract_gir_sibling_parity(
             if cid in class_meta:
                 class_methods[cid] = mlist
 
-    persist_diffs = _extract_persistence_security_parity(loader, targets_norm, root_dir)
+    persist_diffs = _extract_persistence_security_parity(loader, targets_norm, root_dir, min_siblings=min_siblings)
     route_diffs = _extract_function_route_parity(loader, targets_norm, root_dir)
     if not class_meta:
         return (persist_diffs + route_diffs)[:max_diffs]
@@ -568,7 +595,7 @@ def extract_gir_sibling_parity(
                 continue
             thr = max(min_siblings, math.ceil(len(peers) * min_ratio))
             psigs = [_sig(s) for s in peers]
-            m_attrs = _missing(set(), [s["attrs"] for s in psigs], thr)
+            m_attrs = _missing(set(), [s["attrs"] for s in psigs], thr, sec_only=True)
             m_meths = _missing(set(), [s["methods"] for s in psigs], thr, sec_only=True)
             m_calls = _missing(set(), [s["calls"] for s in psigs], thr, sec_only=True)
             if m_attrs or m_meths or m_calls:

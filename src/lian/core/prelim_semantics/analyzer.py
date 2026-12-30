@@ -957,7 +957,9 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         du_records = du_loader.method_summary_records
         for ldr in (tmpl_loader, du_loader):
             cache = getattr(ldr, "_normalized_summary_cache", None)
-            if isinstance(cache, dict):
+            if hasattr(cache, "clean"):
+                cache.clean()
+            elif isinstance(cache, dict):
                 cache.clear()
 
         written_class_ids_so_far = set()
