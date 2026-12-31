@@ -22,7 +22,6 @@ from lian.config.constants import EVENT_KIND
 from lian.events.handler_template import EventData
 from lian.util.loader import Loader
 from lian.incremental.unit_level_incremental_checker import UnitLevelIncrementalChecker
-from lian.lang.code_preprocessor import prepare_code
 
 EXTENSIONS_LANG = lang_config.EXTENSIONS_LANG
 
@@ -344,10 +343,13 @@ class GIRParser:
         if self.options.debug and self.options.print_stmts:
             pprint.pprint(gir_statements, compact=True, sort_dicts=False)
 
-        event = EventData(lang_option, EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED, gir_statements)
+        event = EventData(
+            lang_option,
+            EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED,
+            gir_statements,
+            context={"anonymous_func_to_scope": self.anonymous_func_to_scope},
+        )
         self.event_manager.notify(event)
-        if lang_option == "abc":
-            event.out_data = prepare_code(self.anonymous_func_to_scope).run(event.out_data)
         return event.out_data
 
     def flatten_unit_gir(self, current_node_id, lang_option, unflattened_gir):
@@ -359,8 +361,6 @@ class GIRParser:
 
         event = EventData(lang_option, EVENT_KIND.GIR_LIST_GENERATED, flatten_nodes)
         self.event_manager.notify(event)
-        if lang_option == "abc":
-            event.out_data = prepare_code().find_lex_var(event.out_data)
         if self.options.debug and self.options.print_stmts:
             pprint.pprint(event.out_data, compact=True, sort_dicts=False)
 
@@ -376,7 +376,7 @@ class GIRParser:
         """
         lang_option = determine_lang_by_path(file_unit)
 
-        if not self.options.quiet:
+        if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
             print("GIR-Parsing:", file_unit)
 
         unflattened_gir = self.parse_unit_to_unflattened_gir(
@@ -465,7 +465,7 @@ class LangAnalysis:
             return 1
         if (
             requested <= 1
-            or unit_count < 4
+            or unit_count < 24
             or (self.options.debug and self.options.print_stmts)
             or getattr(self.options, "event_handlers", None)
             or type(self.event_manager) is not EventManager
@@ -503,10 +503,10 @@ class LangAnalysis:
             for unit_info in all_units:
                 returned_id, previous_results = unit_level_checker.previous_lang_analysis_results(unit_info, current_node_id)
                 current_node_id = max(current_node_id, returned_id)
-                if previous_results:
-                    gir_parser.add_unit_gir(unit_info, previous_results)
-                    current_node_id = self.adjust_node_id(current_node_id)
-
+                if previous_results is not None:
+                    if previous_results:
+                        gir_parser.add_unit_gir(unit_info, previous_results)
+                        current_node_id = self.adjust_node_id(current_node_id)
                 else:
                     units_to_analyze.append(unit_info)
 
@@ -556,7 +556,7 @@ class LangAnalysis:
             def _drain_one():
                 nonlocal current_node_id
                 unit_info, unit_path, lang_option, future = pending.popleft()
-                if not self.options.quiet:
+                if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                     print("GIR-Parsing:", unit_path)
                 unflattened_gir = future.result() if future is not None else None
                 current_node_id, gir = gir_parser.flatten_unit_gir(

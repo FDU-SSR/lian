@@ -155,9 +155,6 @@ class TestSearchGraph(unittest.TestCase):
         search.graph = self.graph
         self.assertEqual(search.backward_search(3, Test().test), {11, 12, 211, 212})
 
-    def test_pre_process_graph(self):
-        pass
-
 
 class TestLoaderCachingAndIsolation(unittest.TestCase):
     def test_general_loader_cache_on_export_false_does_not_retain_bundle(self):
@@ -689,11 +686,11 @@ class TestLoadersAndSFG(unittest.TestCase):
 
             rows = loader.flatten_item_when_saving(42, sfg.graph)
             self.assertEqual(len(rows), sfg.graph.number_of_nodes() + sfg.graph.number_of_edges())
-            node_rows = [r for r in rows if r["node_idx"] >= 0]
-            edge_rows = [r for r in rows if r["node_idx"] < 0]
+            node_rows = [r for r in rows if r[1] >= 0]
+            edge_rows = [r for r in rows if r[1] < 0]
             self.assertEqual(len(node_rows), 6)
             self.assertEqual(len(edge_rows), 5)
-            self.assertEqual(set(rows[0].keys()), set(schema.state_flow_graph_schema_p2))
+            self.assertEqual(len(rows[0]), len(schema.state_flow_graph_schema_p2))
 
             loader.save(42, sfg.graph)
             loader.export()
@@ -1279,8 +1276,8 @@ class TestLoadersAndSFG(unittest.TestCase):
         g.add_edge(n1, n2, weight=edge)
         sfg_rows = sfg_loader.flatten_item_when_saving(42, g)
         self.assertEqual(len(sfg_rows), 3)
-        self.assertEqual(sum(1 for r in sfg_rows if r["node_idx"] >= 0), 2)
-        self.assertEqual(sum(1 for r in sfg_rows if r["node_idx"] < 0), 1)
+        self.assertEqual(sum(1 for r in sfg_rows if r[1] >= 0), 2)
+        self.assertEqual(sum(1 for r in sfg_rows if r[1] < 0), 1)
         g2 = sfg_loader.unflatten_item_dataframe_when_loading(42, DataModel(sfg_rows))
         self.assertEqual(len(g2.edges), 1)
 
@@ -1444,6 +1441,815 @@ class TestLoadersAndSFG(unittest.TestCase):
         st_ns = st_loader.unflatten_item_dataframe_when_loading(1, [SimpleNamespace(**r) for r in st_rows])
         self.assertEqual(st_dm[10].used_symbols, st_ns[10].used_symbols)
 
+
+class TestBatch1StorageAuditFixes(unittest.TestCase):
+    def test_summary_loaders_lazy_read_then_export_preserves_unread_rows(self):
+        from lian.common_structs import MethodDefUseSummary, MethodInternalCallee, MethodSummaryTemplate
+        from lian.util.loader.semantic_loaders import (
+            MethodDefUseSummaryLoader,
+            MethodInternalCalleesLoader,
+            MethodSummaryLoader,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+
+            du = MethodDefUseSummaryLoader(os.path.join(tmp, "du"), metadata_store=store)
+            du.save(10, MethodDefUseSummary(10, {(1, 2)}, {3}, {4}, {5}, {6}, 7))
+            du.save(20, MethodDefUseSummary(20, {(8, 9)}, {10}, {11}, {12}, {13}, 14))
+            du.export()
+
+            du2 = MethodDefUseSummaryLoader(os.path.join(tmp, "du"), metadata_store=store)
+            du2.mark_lazy_restore()
+            self.assertIsNotNone(du2.get(10))
+            du2.export()
+            du3 = MethodDefUseSummaryLoader(os.path.join(tmp, "du"), metadata_store=store)
+            du3.restore()
+            self.assertEqual(set(du3.method_summary_records.keys()), {10, 20})
+
+            ms = MethodSummaryLoader(
+                os.path.join(tmp, "ms"),
+                metadata_store=store,
+                kind=config.METHOD_SUMMARY_TEMPLATE_PATH,
+            )
+            ms.save(10, MethodSummaryTemplate(10, {}, {}, {}, {}, {}, set(), {}, {}))
+            ms.save(20, MethodSummaryTemplate(20, {}, {}, {}, {}, {}, set(), {}, {}))
+            ms.export()
+
+            ms2 = MethodSummaryLoader(
+                os.path.join(tmp, "ms"),
+                metadata_store=store,
+                kind=config.METHOD_SUMMARY_TEMPLATE_PATH,
+            )
+            ms2.mark_lazy_restore()
+            self.assertIsNotNone(ms2.get(10))
+            ms2.export()
+            ms3 = MethodSummaryLoader(
+                os.path.join(tmp, "ms"),
+                metadata_store=store,
+                kind=config.METHOD_SUMMARY_TEMPLATE_PATH,
+            )
+            ms3.restore()
+            self.assertEqual(set(ms3.method_summary_records.keys()), {10, 20})
+
+            mic = MethodInternalCalleesLoader(os.path.join(tmp, "mic"), metadata_store=store)
+            mic.save(10, {MethodInternalCallee(10, 1, 100, 5, 0)})
+            mic.save(20, {MethodInternalCallee(20, 1, 200, 6, 0)})
+            mic.export()
+
+            mic2 = MethodInternalCalleesLoader(os.path.join(tmp, "mic"), metadata_store=store)
+            mic2.mark_lazy_restore()
+            self.assertIsNotNone(mic2.get(10))
+            mic2.export()
+            mic3 = MethodInternalCalleesLoader(os.path.join(tmp, "mic"), metadata_store=store)
+            mic3.restore()
+            self.assertEqual(set(mic3.method_internal_callees_records.keys()), {10, 20})
+            store.close()
+
+    def test_general_loader_merge_worker_shard_preserves_lazy_sqlite_index(self):
+        class DummyLoader(GeneralLoader):
+            def flatten_item_when_saving(self, _id, item_content):
+                return [{"method_id": _id, "val": item_content}]
+
+            def query_flattened_item_when_loading(self, _id, bundle_data):
+                return bundle_data.query_index_column_value("method_id", _id)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            summary_path = os.path.join(tmp, "dummy")
+            gl = DummyLoader(
+                options=SimpleNamespace(),
+                item_schema=["method_id", "val"],
+                bundle_path_summary=summary_path,
+                item_cache_capacity=4,
+                bundle_cache_capacity=4,
+                metadata_store=store,
+                loader_name="dummy_idx",
+            )
+            gl.save(100, "a")
+            gl.save(101, "b")
+            gl.export()
+            gl.export_indexing()
+
+            gl2 = DummyLoader(
+                options=SimpleNamespace(),
+                item_schema=["method_id", "val"],
+                bundle_path_summary=summary_path,
+                item_cache_capacity=4,
+                bundle_cache_capacity=4,
+                metadata_store=store,
+                loader_name="dummy_idx",
+            )
+            gl2.mark_lazy_restore_indexing()
+            gl2.merge_worker_shard({200: 1}, 2)
+            gl2.export_indexing()
+
+            gl3 = DummyLoader(
+                options=SimpleNamespace(),
+                item_schema=["method_id", "val"],
+                bundle_path_summary=summary_path,
+                item_cache_capacity=4,
+                bundle_cache_capacity=4,
+                metadata_store=store,
+                loader_name="dummy_idx",
+            )
+            gl3.restore_indexing()
+            self.assertEqual(set(gl3.item_id_to_bundle_id.keys()), {100, 101, 200})
+            store.close()
+
+    def test_one_to_many_and_class_methods_restore_no_duplication_and_none_str_key(self):
+        from lian.common_structs import MethodInClass
+        from lian.util.loader.base import OneToManyMapLoader
+        from lian.util.loader.basic_loaders import ClassIDToMethodsLoader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            m = OneToManyMapLoader(
+                os.path.join(tmp, "u2m"),
+                schema.unit_id_to_method_id_schema,
+                metadata_store=store,
+                map_name="u2m",
+            )
+            m.save(1, [10, 20])
+            m.export()
+
+            m2 = OneToManyMapLoader(
+                os.path.join(tmp, "u2m"),
+                schema.unit_id_to_method_id_schema,
+                metadata_store=store,
+                map_name="u2m",
+            )
+            m2.mark_lazy_restore()
+            self.assertEqual(m2.convert_one_to_many(1), [10, 20])
+            m2.restore()
+            self.assertEqual(m2.convert_one_to_many(1), [10, 20])
+
+            sm = OneToManyMapLoader(
+                os.path.join(tmp, "name2id"),
+                schema.method_id_to_method_name_schema,
+                metadata_store=store,
+                map_name="name2id",
+                key_is_str=True,
+            )
+            sm.save("None", [99])
+            sm.export()
+
+            sm2 = OneToManyMapLoader(
+                os.path.join(tmp, "name2id"),
+                schema.method_id_to_method_name_schema,
+                metadata_store=store,
+                map_name="name2id",
+                key_is_str=True,
+            )
+            sm2.mark_lazy_restore()
+            self.assertEqual(sm2.convert_one_to_many(None), [])
+            self.assertEqual(sm2.convert_one_to_many(123), [])
+            self.assertEqual(sm2.convert_one_to_many("None"), [99])
+
+            cm = ClassIDToMethodsLoader(os.path.join(tmp, "cm"), metadata_store=store)
+            cm.save(5, [MethodInClass(1, 5, "foo", 50), MethodInClass(1, 5, "bar", 51)])
+            cm.export()
+
+            cm2 = ClassIDToMethodsLoader(os.path.join(tmp, "cm"), metadata_store=store)
+            cm2.mark_lazy_restore()
+            self.assertEqual([x.stmt_id for x in cm2.convert_one_to_many(5)], [50, 51])
+            cm2.restore()
+            self.assertEqual([x.stmt_id for x in cm2.convert_one_to_many(5)], [50, 51])
+            store.close()
+
+    def test_import_and_call_graph_empty_restore_and_lazy_save_preserve_nodes_deps(self):
+        from lian.common_structs import CallGraph, SymbolNodeInImportGraph
+        from lian.util.loader.graph_loaders import CallGraphLoader, ImportGraphLoader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            with store.write_session() as sess:
+                sess.conn()
+
+            cg_empty = CallGraphLoader(os.path.join(tmp, "cg"), metadata_store=store, phase="p1")
+            cg_empty.restore()
+            self.assertIsNotNone(cg_empty.call_graph)
+            self.assertEqual(cg_empty.get_callee_ids(1), set())
+
+            ig_empty = ImportGraphLoader(os.path.join(tmp, "ig"), metadata_store=store)
+            ig_empty.restore()
+            self.assertIsNotNone(ig_empty.import_graph)
+            self.assertIsNotNone(ig_empty.import_deps)
+            self.assertIsNone(ig_empty.get_import_node_with_name(100, "foo"))
+
+            ig = ImportGraphLoader(os.path.join(tmp, "ig"), metadata_store=store)
+            g = nx.DiGraph()
+            g.add_edge(100, 200, weight=1, real_name="foo", site=10, symbol_type=2)
+            node = SymbolNodeInImportGraph(scope_id=1, symbol_type=2, symbol_id=200, symbol_name="foo", unit_id=100)
+            deps = nx.DiGraph()
+            deps.add_edge(100, 101)
+            ig.save(g)
+            ig.save_nodes({200: node})
+            ig.save_deps(deps)
+            ig.export()
+
+            ig2 = ImportGraphLoader(os.path.join(tmp, "ig"), metadata_store=store)
+            ig2.mark_lazy_restore()
+            g_new = nx.DiGraph()
+            g_new.add_edge(100, 200, weight=1, real_name="foo", site=11, symbol_type=2)
+            ig2.save(g_new)
+            ig2.export()
+
+            ig3 = ImportGraphLoader(os.path.join(tmp, "ig"), metadata_store=store)
+            ig3.restore()
+            self.assertEqual(len(ig3.import_graph_nodes), 1)
+            self.assertEqual(list(ig3.import_deps.edges()), [(100, 101)])
+
+            cg = CallGraphLoader(os.path.join(tmp, "cg"), metadata_store=store, phase="p1")
+            c = CallGraph()
+            c.add_edge(1, 2, 10)
+            cg.save(c)
+            cg.export()
+            store.close()
+
+    def test_unit_stmt_loader_get_all_after_save_and_strict_int_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            u2s = UnitIDToStmtIDLoader(os.path.join(tmp, "u2s"), metadata_store=store)
+            u2s.save(100, [100, 101, 102])
+            u2s.export()
+
+            u2s2 = UnitIDToStmtIDLoader(os.path.join(tmp, "u2s"), metadata_store=store)
+            u2s2.restore()
+            self.assertEqual(u2s2.get("not_an_int"), -1)
+            self.assertEqual(u2s2.get(100.5), -1)
+            self.assertEqual(u2s2.get(100.0), 100)
+            self.assertEqual(u2s2.get(np.int64(101)), 100)
+            u2s2.save(101, [200, 201])
+            self.assertEqual(set(u2s2.get_all_stmt_ids()), {100, 101, 102, 200, 201})
+            store.close()
+
+    def test_metadata_store_clean_val_empty_str_and_missing_kv_and_conn_leak_guard(self):
+        from unittest.mock import MagicMock, patch
+        from lian.util.loader.basic_loaders import ModuleSymbolsLoader, UniqueSymbolIDAssignerLoader
+        from lian.util.loader.metadata_store import clean_val, to_int
+
+        self.assertEqual(clean_val(""), "")
+        self.assertEqual(to_int("", default=-7), -7)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            ms = ModuleSymbolsLoader(SimpleNamespace(), os.path.join(tmp, "ms"), metadata_store=store)
+            ms.save(
+                DataModel(
+                    [{
+                        "module_id": 100,
+                        "unit_id": 100,
+                        "symbol_name": "m",
+                        "unit_ext": "",
+                        "lang": "c",
+                        "parent_module_id": -1,
+                        "symbol_type": 1,
+                        "original_path": "",
+                        "unit_path": "/tmp/m.i",
+                        "exported_name": "",
+                        "hash": "",
+                        "is_extern": False,
+                    }]
+                )
+            )
+            ms.export()
+
+            ms2 = ModuleSymbolsLoader(SimpleNamespace(), os.path.join(tmp, "ms"), metadata_store=store)
+            ms2.restore()
+            info = ms2.convert_module_id_to_module_info(100)
+            self.assertEqual(info.original_path, "")
+            self.assertEqual(info.unit_ext, "")
+            self.assertEqual(info.hash, "")
+
+            uniq = UniqueSymbolIDAssignerLoader(os.path.join(tmp, "missing_uniq"), metadata_store=store)
+            uniq.mark_lazy_restore()
+            uniq.restore()
+            self.assertFalse(uniq._lazy_db)
+            store.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_conn = MagicMock()
+            fake_conn.execute.side_effect = RuntimeError("pragma boom")
+            store = MetadataStore(os.path.join(tmp, "metadata.db"))
+            with patch("lian.util.loader.metadata_store.sqlite3.connect", return_value=fake_conn):
+                with self.assertRaises(RuntimeError):
+                    store._open_write_conn()
+            fake_conn.close.assert_called()
+
+            fake_qconn = MagicMock()
+            fake_qconn.execute.side_effect = RuntimeError("query pragma boom")
+            store.exists = lambda: True
+            with patch("lian.util.loader.metadata_store.sqlite3.connect", return_value=fake_qconn):
+                with self.assertRaises(RuntimeError):
+                    store.query_conn()
+            fake_qconn.close.assert_called_once()
+
+    def test_sfg_loader_fast_numpy_roundtrip(self):
+        import networkx as nx
+        import pandas as pd
+        from lian.common_structs import AccessPoint, SFGEdge, SFGNode
+        from lian.config.constants import ACCESS_POINT_KIND, SFG_EDGE_KIND, SFG_NODE_KIND
+        from lian.util.data_model import DataModel, Row
+        from lian.util.loader.graph_loaders import StateFlowGraphLoader
+
+        loader = StateFlowGraphLoader(
+            options=SimpleNamespace(workspace=""),
+            item_schema=["method_id", "node_idx", "node_data", "src_idx", "dst_idx", "edge"],
+            bundle_path_summary="",
+            item_cache_capacity=4,
+            bundle_cache_capacity=4,
+        )
+        g = nx.DiGraph()
+        schema = {"stmt_id": 0, "start_row": 1, "operation": 2}
+        stmt1 = Row((101, 4, "noop"), schema, 0)
+        stmt2 = Row((102, 5, "noop"), schema, 1)
+        n1 = SFGNode(
+            node_type=SFG_NODE_KIND.SYMBOL, def_stmt_id=101, index=0, node_id=10,
+            name="x", stmt=stmt1,
+            access_path=[AccessPoint(kind=ACCESS_POINT_KIND.FIELD_ELEMENT, key="a", state_id=7)],
+        )
+        n2 = SFGNode(
+            node_type=SFG_NODE_KIND.STATE, def_stmt_id=102, index=1, node_id=20,
+            name="y", stmt=stmt2,
+            access_path=[AccessPoint(kind=ACCESS_POINT_KIND.FIELD_ELEMENT, key="a", state_id=7)],
+        )
+        edge = SFGEdge(edge_type=SFG_EDGE_KIND.SYMBOL_FLOW, stmt_id=102, round=1, pos=0, name="arg")
+        g.add_edge(n1, n2, weight=edge)
+
+        rows = loader.flatten_item_when_saving(99, g)
+        dm = DataModel(pd.DataFrame(rows))
+        loaded = loader.unflatten_item_dataframe_when_loading(99, dm)
+        self.assertEqual(loaded.number_of_nodes(), 2)
+        self.assertEqual(loaded.number_of_edges(), 1)
+        (src, dst, data), = loaded.edges(data=True)
+        self.assertEqual(src.name, "x")
+        self.assertEqual(dst.name, "y")
+        self.assertEqual(src.stmt.stmt_id, 101)
+        self.assertEqual(dst.stmt.start_row, 5)
+        self.assertIsInstance(src.access_path[0], AccessPoint)
+        self.assertEqual(src.access_path[0].key, "a")
+        self.assertIs(src.access_path[0], dst.access_path[0])
+        self.assertEqual(data["weight"], edge)
+
+    def test_import_graph_loader_real_name_index_and_invalidation(self):
+        from lian.common_structs import SymbolNodeInImportGraph
+        from lian.util.loader.graph_loaders import ImportGraphLoader
+
+        loader = ImportGraphLoader("/tmp/nonexistent_ig_index_test")
+        loader._lazy_db = False
+        loader._fully_restored = True
+        g = nx.DiGraph()
+        g.add_edge(1, 10, real_name="foo", weight=1, site=100)
+        g.add_edge(1, 11, real_name="bar", weight=2, site=101)
+        nodes = {
+            10: SymbolNodeInImportGraph(scope_id=0, symbol_type=1, symbol_id=10, symbol_name="foo", unit_id=2),
+            11: SymbolNodeInImportGraph(scope_id=0, symbol_type=1, symbol_id=11, symbol_name="bar", unit_id=2),
+            12: SymbolNodeInImportGraph(scope_id=0, symbol_type=1, symbol_id=12, symbol_name="baz", unit_id=3),
+        }
+        loader.save(g)
+        loader.save_nodes(nodes)
+
+        self.assertEqual(loader.get_import_node_with_name(1, "foo").symbol_id, 10)
+        self.assertIsNone(loader.get_import_node_with_name(1, "missing"))
+        pairs = loader.get_edges_and_nodes_with_edge_attrs(1, {"real_name": "bar", "weight": 2})
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0].node[0].symbol_id, 11)
+        self.assertEqual(loader.get_edges_and_nodes_with_edge_attrs(1, {"real_name": "bar", "weight": 99}), [])
+
+        # In-place add_edge updates edge_count and invalidates the lazy index automatically.
+        g.add_edge(1, 12, real_name="baz", weight=1, site=102)
+        self.assertEqual(loader.get_import_node_with_name(1, "baz").symbol_id, 12)
+
+        # Replacing graph via save() invalidates index as well.
+        g2 = nx.DiGraph()
+        g2.add_edge(1, 12, real_name="baz2", weight=1, site=200)
+        loader.save(g2)
+        self.assertIsNone(loader.get_import_node_with_name(1, "foo"))
+        self.assertEqual(loader.get_import_node_with_name(1, "baz2").symbol_id, 12)
+
+    def test_symbol_state_space_loader_compact_rows_round_trip(self):
+        from lian.common_structs import AccessPoint, State, Symbol, SymbolStateSpace
+        from lian.util.loader import SymbolStateSpaceLoader
+
+        with tempfile.TemporaryDirectory(prefix="lian_compact_sp_") as tmp_dir:
+            sp_path = os.path.join(tmp_dir, "sp")
+            loader = SymbolStateSpaceLoader(
+                SimpleNamespace(quiet=True), [], sp_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            space = SymbolStateSpace()
+            sym = Symbol(stmt_id=10, symbol_id=1, source_unit_id=2, name="x", default_data_type="int", states={1})
+            st = State(
+                stmt_id=11,
+                state_id=501,
+                value="hello",
+                data_type="str",
+                data_type_ids=frozenset({3, 7}),
+                fields={"f": {0}},
+                array=[{1}],
+                tangping_flag=True,
+                tangping_elements={2},
+                source_symbol_id=1,
+                source_state_id=500,
+                access_path=[AccessPoint(kind=1, key="x", state_id=501)],
+            )
+            space.add(sym)
+            space.add(st)
+
+            loader.save(42, space)
+            # Active bundle should store compact tuples (not dicts) and decode cleanly.
+            raw_tuple = loader.active_bundle[42].flattened_item
+            self.assertIsInstance(raw_tuple[0], tuple)
+            decoded_active = loader.get_item_by_id(42)
+            self.assertEqual(decoded_active[0].states, {1})
+            self.assertEqual(decoded_active[1].fields, {"f": {0}})
+            self.assertEqual(decoded_active[1].array, [{1}])
+            self.assertEqual(decoded_active[1].tangping_elements, {2})
+            self.assertEqual(decoded_active[1].data_type_ids, frozenset({3, 7}))
+            self.assertEqual(decoded_active[1].access_path, st.access_path)
+
+            # get_raw_item_by_id must materialize DataModel cleanly from compact tuples.
+            dm = loader.get_raw_item_by_id(42)
+            self.assertEqual(len(dm), 2)
+
+            # Export Feather and reload in a fresh loader.
+            loader.export()
+            reloaded = SymbolStateSpaceLoader(
+                SimpleNamespace(quiet=True), [], sp_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            reloaded.item_id_to_bundle_id = dict(loader.item_id_to_bundle_id)
+            decoded_disk = reloaded.get_item_by_id(42)
+            self.assertEqual(decoded_disk[0].states, {1})
+            self.assertEqual(decoded_disk[1].fields, {"f": {0}})
+            self.assertEqual(decoded_disk[1].array, [{1}])
+            self.assertEqual(decoded_disk[1].tangping_elements, {2})
+            self.assertEqual(decoded_disk[1].data_type_ids, frozenset({3, 7}))
+            self.assertEqual(decoded_disk[1].access_path, st.access_path)
+
+
+class TestFastDiGraphAndSymbolGraphLoader(unittest.TestCase):
+    def test_fast_digraph_contract_and_copy_isolation(self):
+        from lian.common_structs import FastDiGraph, StateFlowGraph, SymbolGraph, ControlFlowGraph
+
+        fg = FastDiGraph()
+        self.assertTrue(util.is_empty(fg))
+        self.assertEqual(len(fg), 0)
+        self.assertEqual(fg.number_of_edges(), 0)
+
+        fg.add_edge(1, 2, weight=5)
+        fg.add_edge(2, 3)
+        self.assertFalse(util.is_empty(fg))
+        self.assertEqual(len(fg), 3)
+        self.assertEqual(fg.number_of_edges(), 2)
+        self.assertTrue(fg.has_node(3))
+        self.assertIn(1, fg)
+        self.assertTrue(fg.has_edge(1, 2))
+        self.assertFalse(fg.has_edge(2, 1))
+        self.assertEqual(set(fg.nodes()), {1, 2, 3})
+        self.assertEqual(list(fg.successors(1)), [2])
+        self.assertEqual(util.graph_successors(fg, 1), [2])
+        self.assertEqual(util.graph_successors(fg, 99), [])
+
+        self.assertEqual(set(fg.edges()), {(1, 2), (2, 3)})
+        self.assertEqual(set(fg.edges(data="weight", default=0)), {(1, 2, 5), (2, 3, 0)})
+        self.assertEqual(
+            {(u, v, tuple(sorted(d.items()))) for u, v, d in fg.edges(data=True)},
+            {(1, 2, (("weight", 5),)), (2, 3, ())},
+        )
+        self.assertEqual(set(fg.edges(data="other", default=9)), {(1, 2, 9), (2, 3, 9)})
+
+        copied = fg.copy()
+        copied.add_edge(3, 4, weight=7)
+        self.assertFalse(fg.has_edge(3, 4))
+        self.assertFalse(fg.has_node(4))
+
+        nxg = fg.to_nx()
+        self.assertIsInstance(nxg, nx.DiGraph)
+        self.assertEqual(set(nxg.nodes()), set(fg.nodes()))
+        self.assertEqual(set(nxg.edges(data="weight", default=0)), set(fg.edges(data="weight", default=0)))
+
+        # Verify SymbolGraph uses FastDiGraph, StateFlowGraph stays nx.DiGraph, CFG uses nx.DiGraph.
+        sg = SymbolGraph(1)
+        self.assertIsInstance(sg.graph, FastDiGraph)
+        sg.add_edge(-1, 5, 1)
+        self.assertFalse(sg.graph.has_node(-1))
+        sg.add_edge(10, SymbolDefNode(index=0, symbol_id=20, stmt_id=10), 2)
+        self.assertEqual(sg.graph.number_of_edges(), 1)
+
+        sfg = StateFlowGraph(1)
+        self.assertIsInstance(sfg.graph, nx.DiGraph)
+        cfg = ControlFlowGraph(1)
+        self.assertIsInstance(cfg.graph, nx.DiGraph)
+        self.assertNotIsInstance(cfg.graph, nx.MultiDiGraph)
+
+    def test_symbol_graph_loader_roundtrip_fast_and_nx(self):
+        from lian.common_structs import FastDiGraph
+        from lian.config import schema
+        from lian.util.loader import SymbolGraphLoader
+
+        node_a = SymbolDefNode(index=0, symbol_id=10, stmt_id=5)
+        node_b = SymbolDefNode(index=1, symbol_id=11, stmt_id=6)
+        with tempfile.TemporaryDirectory(prefix="lian_sg_fast_") as tmp_dir:
+            sg_loader = SymbolGraphLoader(
+                SimpleNamespace(quiet=True),
+                schema.symbol_graph_schema_p2,
+                os.path.join(tmp_dir, "sg"),
+                8,
+                4,
+                max_rows=1000,
+                copy_on_hit=True,
+            )
+            fg = FastDiGraph()
+            fg.add_edge(5, node_a, weight=1)
+            fg.add_edge(node_a, 6, weight=2)
+            sg_loader.save(1, fg)
+            self.assertIsInstance(sg_loader.active_bundle[1].flattened_item[0], tuple)
+            self.assertEqual(len(sg_loader.active_bundle[1].flattened_item[0]), 9)
+            active_fg = sg_loader.get_item_by_id(1)
+            self.assertIsInstance(active_fg, FastDiGraph)
+            self.assertEqual(set(active_fg.edges(data="weight", default=0)), {(5, node_a, 1), (node_a, 6, 2)})
+
+            nxg = nx.DiGraph()
+            nxg.add_edge(7, node_b, weight=3)
+            sg_loader.save(2, nxg)
+            dm = sg_loader.get_raw_item_by_id(2)
+            self.assertEqual(len(dm), 1)
+
+            sg_loader.export()
+            reloaded = SymbolGraphLoader(
+                SimpleNamespace(quiet=True),
+                schema.symbol_graph_schema_p2,
+                os.path.join(tmp_dir, "sg"),
+                8,
+                4,
+                max_rows=1000,
+                copy_on_hit=True,
+            )
+            reloaded.item_id_to_bundle_id = dict(sg_loader.item_id_to_bundle_id)
+            disk_1 = reloaded.get_item_by_id(1)
+            disk_2 = reloaded.get_item_by_id(2)
+            self.assertIsInstance(disk_1, FastDiGraph)
+            self.assertEqual(set(disk_1.edges(data="weight", default=0)), {(5, node_a, 1), (node_a, 6, 2)})
+            self.assertEqual(set(disk_2.edges(data="weight", default=0)), {(7, node_b, 3)})
+
+    def test_cfg_analysis_produces_digraph_edges(self):
+        from lian.basics.control_flow import ControlFlowAnalysis
+        from lian.util.data_model import DataModel
+        from lian.util.gir_block import GIRBlockViewer
+
+        body = DataModel([
+            {"stmt_id": 10, "operation": "assign_stmt", "target": "a", "operand": "1"},
+            {"stmt_id": 11, "operation": "assign_stmt", "target": "b", "operand": "a"},
+        ])
+        empty_dm = DataModel([])
+        saved = {}
+        loader = SimpleNamespace(
+            get_method_cfg=lambda _mid: None,
+            save_method_cfg=lambda mid, g: saved.__setitem__(mid, g),
+        )
+        cfg = ControlFlowAnalysis(loader, 1, GIRBlockViewer(empty_dm), GIRBlockViewer(body)).analyze()
+        self.assertIsInstance(cfg, nx.DiGraph)
+        self.assertNotIsInstance(cfg, nx.MultiDiGraph)
+        self.assertEqual(set(cfg.edges()), {(10, 11), (11, -1)})
+
+
+class TestBatch2SerializationTarjanAndUtil(unittest.TestCase):
+    def test_tarjan_scc_ranks_matches_networkx_condensation(self):
+        from lian.core.prelim_semantics.reachability import _tarjan_scc_ranks
+
+        def _nx_ref(g):
+            sccs = list(nx.strongly_connected_components(g))
+            cond = nx.condensation(g, sccs)
+            mapping = cond.graph["mapping"]
+            scc_rank = {idx: r for r, idx in enumerate(nx.topological_sort(cond))}
+            node_rank = {n: scc_rank[mapping[n]] for n in g}
+            node_trivial = {n: (len(sccs[mapping[n]]) == 1 and not g.has_edge(n, n)) for n in g}
+            return node_rank, node_trivial
+
+        graphs = []
+        # Diamond
+        g1 = nx.DiGraph()
+        g1.add_edges_from([(1, 2), (1, 3), (2, 4), (3, 4)])
+        graphs.append(g1)
+        # Self-loop + loop
+        g2 = nx.DiGraph()
+        g2.add_edges_from([(1, 2), (2, 3), (3, 2), (3, 4), (4, 4), (4, 5)])
+        graphs.append(g2)
+        # Nested cycles + disconnected component
+        g3 = nx.DiGraph()
+        g3.add_edges_from([(1, 2), (2, 3), (3, 1), (3, 4), (4, 5), (5, 4), (5, 6), (10, 11), (11, 10)])
+        g3.add_node(99)
+        graphs.append(g3)
+
+        for g in graphs:
+            got_rank, got_trivial = _tarjan_scc_ranks(g)
+            ref_rank, ref_trivial = _nx_ref(g)
+            self.assertEqual(set(got_rank.keys()), set(ref_rank.keys()))
+            self.assertEqual(got_trivial, ref_trivial)
+            for u, v in g.edges():
+                if got_rank[u] != got_rank[v]:
+                    self.assertLess(got_rank[u], got_rank[v])
+                    self.assertLess(ref_rank[u], ref_rank[v])
+                else:
+                    self.assertEqual(ref_rank[u], ref_rank[v])
+
+    def test_stmt_status_and_s2space_uniform_tuple_roundtrip(self):
+        from lian.util.loader import StmtStatusLoader, SymbolStateSpaceLoader
+
+        with tempfile.TemporaryDirectory(prefix="lian_b2_ser_") as tmp_dir:
+            # StmtStatusLoader with delta bit sets (>=8 bits) and empty sets
+            ss_path = os.path.join(tmp_dir, "ss")
+            ss_loader = StmtStatusLoader(
+                SimpleNamespace(quiet=True), [], ss_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            sym_nodes = [SymbolDefNode(index=i, symbol_id=100 + i, stmt_id=i + 1) for i in range(10)]
+            st_nodes = [StateDefNode(index=i, state_id=200 + i, stmt_id=i + 1) for i in range(10)]
+            base_sym = set(sym_nodes[:9])
+            next_sym = set(sym_nodes[1:])
+            base_st = set(st_nodes[:9])
+            next_st = set(st_nodes[1:])
+            ss_map = {
+                1: StmtStatus(
+                    stmt_id=1, defined_symbol=0, used_symbols=[1, 2],
+                    implicitly_defined_symbols=[3], implicitly_used_symbols=[],
+                    in_symbol_bits=base_sym, out_symbol_bits=base_sym,
+                    defined_states={10, 11}, in_state_bits=base_st, out_state_bits=next_st,
+                    field_name="fld",
+                ),
+                2: StmtStatus(
+                    stmt_id=2, defined_symbol=-1, used_symbols=[],
+                    in_symbol_bits=next_sym, out_symbol_bits=set(),
+                    defined_states=set(), in_state_bits=set(), out_state_bits=next_st,
+                    field_name="",
+                ),
+            }
+            ss_loader.save(7, ss_map)
+            raw_ss = ss_loader.active_bundle[7].flattened_item
+            self.assertIsInstance(raw_ss[0], tuple)
+            self.assertEqual(len(raw_ss[0]), 12)
+            active_ss = ss_loader.get_item_by_id(7)
+            dm_ss = ss_loader.get_raw_item_by_id(7)
+            self.assertEqual(len(dm_ss), 2)
+            ss_loader.export()
+
+            ss_reloaded = StmtStatusLoader(
+                SimpleNamespace(quiet=True), [], ss_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            ss_reloaded.item_id_to_bundle_id = dict(ss_loader.item_id_to_bundle_id)
+            disk_ss = ss_reloaded.get_item_by_id(7)
+            for k in (1, 2):
+                self.assertEqual(active_ss[k], ss_map[k])
+                self.assertEqual(disk_ss[k], ss_map[k])
+
+            # SymbolStateSpaceLoader uniform 21-tuple check
+            sp_path = os.path.join(tmp_dir, "sp")
+            sp_loader = SymbolStateSpaceLoader(
+                SimpleNamespace(quiet=True), [], sp_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            sp = SymbolStateSpace()
+            sp.add(Symbol(stmt_id=1, symbol_id=50, source_unit_id=2, name="a", default_data_type="int", states={1}))
+            sp.add(State(
+                stmt_id=2, state_id=60, value="v", data_type="str",
+                data_type_ids=frozenset({4, 5}),
+                fields={"k": {1}}, array=[{1}], tangping_flag=True, tangping_elements={2},
+                source_symbol_id=50, source_state_id=59,
+                access_path=[AccessPoint(kind=1, key="p", state_id=61)],
+            ))
+            sp_loader.save(9, sp)
+            raw_sp = sp_loader.active_bundle[9].flattened_item
+            self.assertEqual(len(raw_sp[0]), 21)
+            self.assertEqual(len(raw_sp[1]), 21)
+            self.assertEqual(raw_sp[0][8], -1)
+            active_sp = sp_loader.get_item_by_id(9)
+            self.assertEqual(active_sp[0].states, {1})
+            self.assertEqual(active_sp[1].access_path, sp[1].access_path)
+            sp_loader.export()
+            sp_reloaded = SymbolStateSpaceLoader(
+                SimpleNamespace(quiet=True), [], sp_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            sp_reloaded.item_id_to_bundle_id = dict(sp_loader.item_id_to_bundle_id)
+            disk_sp = sp_reloaded.get_item_by_id(9)
+            self.assertEqual(disk_sp[0].states, {1})
+            self.assertEqual(disk_sp[1].data_type_ids, frozenset({4, 5}))
+            self.assertEqual(disk_sp[1].access_path, sp[1].access_path)
+
+    def test_util_is_empty_and_add_to_dict_edge_cases(self):
+        import numpy as np
+        import pandas as pd
+
+        for empty_val in (None, float("nan"), pd.NA, pd.NaT, np.nan, "", [], {}, set(), (), frozenset(), pd.DataFrame(), np.array([])):
+            self.assertTrue(util.is_empty(empty_val), f"expected empty: {empty_val!r}")
+        for non_empty_val in (0, False, True, -1, 1.5, np.int64(0), np.bool_(False), "x", [0], {0: 0}, {0}, (0,), np.array([1])):
+            self.assertFalse(util.is_empty(non_empty_val), f"expected non-empty: {non_empty_val!r}")
+
+        d = {"none_bucket": None}
+        util.add_to_dict_with_default_set(d, "a", 1)
+        util.add_to_dict_with_default_set(d, "a", [2, 3])
+        util.add_to_dict_with_default_set(d, "a", {3, 4})
+        util.add_to_dict_with_default_set(d, "none_bucket", 5)
+        self.assertEqual(d["a"], {1, 2, 3, 4})
+        self.assertEqual(d["none_bucket"], {5})
+
+
+class TestBatch3P2Optimizations(unittest.TestCase):
+    def test_state_copy_slots_isolation_and_auto_id(self):
+        from lian.config.constants import SYMBOL_OR_STATE
+
+        orig = State(
+            stmt_id=10, state_id=42, symbol_or_state=SYMBOL_OR_STATE.STATE,
+            state_type=3, data_type="obj", data_type_ids=frozenset({1, 2}),
+            value="v", fields={"f": {7}}, array=[{8}],
+            tangping_elements={9}, tangping_flag=True,
+            source_symbol_id=11, source_state_id=41,
+            access_path=[AccessPoint(kind=1, key="k", state_id=42)],
+        )
+        cp = orig.copy(stmt_id=20)
+        self.assertEqual(cp.stmt_id, 20)
+        self.assertEqual(cp.state_id, 42)
+        self.assertEqual(cp.source_state_id, 41)
+        self.assertEqual(cp.data_type_ids, frozenset({1, 2}))
+        self.assertEqual(cp.fields, {"f": {7}})
+        self.assertEqual(cp.array, [{8}])
+        self.assertEqual(cp.tangping_elements, {9})
+        self.assertEqual(cp.tangping_flag, True)
+        self.assertEqual(cp.access_path, orig.access_path)
+        cp.fields["f"].add(99)
+        cp.array[0].add(88)
+        cp.tangping_elements.add(77)
+        cp.access_path.append(AccessPoint(kind=1, key="k2", state_id=43))
+        self.assertEqual(orig.fields, {"f": {7}})
+        self.assertEqual(orig.array, [{8}])
+        self.assertEqual(orig.tangping_elements, {9})
+        self.assertEqual(len(orig.access_path), 1)
+
+        # Unallocated state_id == -1 must allocate a fresh id on copy.
+        raw_st = object.__new__(State)
+        raw_st.stmt_id = 1
+        raw_st.state_id = -1
+        raw_st.symbol_or_state = SYMBOL_OR_STATE.STATE
+        raw_st.state_type = 0
+        raw_st.data_type = ""
+        raw_st.data_type_ids = frozenset()
+        raw_st.value = ""
+        raw_st.fields = {}
+        raw_st.array = []
+        raw_st.tangping_elements = set()
+        raw_st.tangping_flag = False
+        raw_st.source_symbol_id = -1
+        raw_st.source_state_id = -1
+        raw_st.access_path = []
+        raw_cp = raw_st.copy()
+        self.assertGreater(raw_cp.state_id, 0)
+        self.assertEqual(raw_cp.source_state_id, raw_cp.state_id)
+
+    def test_extract_related_elements_single_pass_remap(self):
+        sp = SymbolStateSpace()
+        unused = State(stmt_id=1, state_id=100, value="drop")
+        leaf = State(stmt_id=2, state_id=101, value="leaf")
+        root = State(
+            stmt_id=3, state_id=102, value="root",
+            fields={"f": {1}}, array=[{1}], tangping_elements={1}, tangping_flag=True,
+        )
+        sym = Symbol(stmt_id=4, symbol_id=50, name="s", states={2})
+        sp.add(unused)  # 0
+        sp.add(leaf)    # 1
+        sp.add(root)    # 2
+        sp.add(sym)     # 3
+
+        sub = sp.extract_related_elements_to_new_space([3])
+        self.assertEqual(len(sub), 3)
+        self.assertEqual(sub.old_index_to_new_index, {1: 0, 2: 1, 3: 2})
+        self.assertEqual(sub.new_index_to_old_index, {0: 1, 1: 2, 2: 3})
+        self.assertEqual(sub.state_index_to_id, {0: 101, 1: 102})
+        self.assertEqual(sub[2].states, {1})
+        self.assertEqual(sub[1].fields, {"f": {0}})
+        self.assertEqual(sub[1].array, [{0}])
+        self.assertEqual(sub[1].tangping_elements, {0})
+        # Source must stay unmutated.
+        self.assertEqual(sp[2].fields, {"f": {1}})
+        self.assertEqual(sp[3].states, {2})
+
+    def test_state_to_compact_row_empty_fast_path_matches_to_dict(self):
+        st = State(stmt_id=5, state_id=55, value="abc", data_type="str", state_type=1, source_symbol_id=9, source_state_id=54)
+        row = st.to_compact_row(3, 77)
+        d = st.to_dict(3, 77)
+        self.assertEqual(len(row), 21)
+        self.assertEqual(row[0], d["index"])
+        self.assertEqual(row[1], d["symbol_or_state"])
+        self.assertEqual(row[2], d["stmt_id"])
+        self.assertEqual(row[8], d["state_id"])
+        self.assertEqual(row[9], d["data_type"])
+        self.assertEqual(row[10], d["data_type_ids"])
+        self.assertEqual(row[11], d["value"])
+        self.assertEqual(row[12], d["fields"])
+        self.assertEqual(row[13], d["array"])
+        self.assertEqual(row[14], d["method_id"])
+        self.assertEqual(row[15], d["state_type"])
+        self.assertEqual(row[16], d["tangping_flag"])
+        self.assertEqual(row[17], d["tangping_elements"])
+        self.assertEqual(row[18], d["source_symbol_id"])
+        self.assertEqual(row[19], d["source_state_id"])
+        self.assertEqual(row[20], d["access_path"])
 
 
 if __name__ == "__main__":

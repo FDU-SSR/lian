@@ -72,6 +72,13 @@ def run_lian(
     force: bool = False,
     enable_context_budget: bool = False,
     cores: int = 1,
+    scope_files: list[str] | None = None,
+    scope_hops: int = 1,
+    max_scope_files: int = 80,
+    entry_methods: list[str] | None = None,
+    auto_entry_on_scope: bool = False,
+    taint_entry_params: bool = False,
+    incremental: bool = False,
 ) -> dict:
     """Run Lian on a file or folder and make it the current run for subsequent queries.
     Reuses an existing valid snapshot unless force=True or source/rules changed."""
@@ -83,6 +90,13 @@ def run_lian(
             "additional_settings": additional_settings,
             "enable_context_budget": enable_context_budget,
             "cores": cores,
+            "scope_files": scope_files or [],
+            "scope_hops": scope_hops,
+            "max_scope_files": max_scope_files,
+            "entry_methods": entry_methods or [],
+            "auto_entry_on_scope": auto_entry_on_scope,
+            "taint_entry_params": taint_entry_params,
+            "incremental": incremental,
         })
         return WORKSPACE.analyze(path, language, options=options, force=force)
     return _run(call)
@@ -175,7 +189,7 @@ def call_path(from_function: str, to_function: str, from_file: str = "", to_file
 
 @mcp.tool(annotations=_READ_ONLY)
 def trace_value(path: str, source_file: str, source_line: int, source_symbol: str,
-                use_file: str, use_line: int, use_symbol: str) -> dict:
+                use_file: str, use_line: int, use_symbol: str, language: str = "") -> dict:
     """Trace a named Python value from a definition to a use in a saved analysis.
 
     `path` is the full file or project path passed to run_lian. The endpoint files
@@ -186,12 +200,14 @@ def trace_value(path: str, source_file: str, source_line: int, source_symbol: st
     def call():
         with WORKSPACE.lock(exclusive=False):
             return QueryService(WORKSPACE).trace_value(
-                path, source_file, source_line, source_symbol, use_file, use_line, use_symbol)
+                path, source_file, source_line, source_symbol, use_file, use_line, use_symbol,
+                language=language or None)
     return _run(call)
 
 
 @mcp.tool(annotations=_READ_ONLY)
-def flows_from(path: str, source_file: str, source_line: int, source_symbol: str) -> dict:
+def flows_from(path: str, source_file: str, source_line: int, source_symbol: str,
+               language: str = "") -> dict:
     """List every read site reachable from a named Python value definition in a saved analysis.
 
     `path` is the full file or project path passed to run_lian; files are absolute or
@@ -200,12 +216,14 @@ def flows_from(path: str, source_file: str, source_line: int, source_symbol: str
     """
     def call():
         with WORKSPACE.lock(exclusive=False):
-            return QueryService(WORKSPACE).flows_from(path, source_file, source_line, source_symbol)
+            return QueryService(WORKSPACE).flows_from(
+                path, source_file, source_line, source_symbol, language=language or None)
     return _run(call)
 
 
 @mcp.tool(annotations=_READ_ONLY)
-def flows_to(path: str, use_file: str, use_line: int, use_symbol: str) -> dict:
+def flows_to(path: str, use_file: str, use_line: int, use_symbol: str,
+             language: str = "") -> dict:
     """List definition sites that can reach a named Python value use in a saved analysis.
 
     `path` is the full file or project path passed to run_lian; files are absolute or
@@ -215,7 +233,8 @@ def flows_to(path: str, use_file: str, use_line: int, use_symbol: str) -> dict:
     """
     def call():
         with WORKSPACE.lock(exclusive=False):
-            return QueryService(WORKSPACE).flows_to(path, use_file, use_line, use_symbol)
+            return QueryService(WORKSPACE).flows_to(
+                path, use_file, use_line, use_symbol, language=language or None)
     return _run(call)
 
 
@@ -262,6 +281,24 @@ def annotate_all(file: str = "") -> str:
     def call():
         with WORKSPACE.lock(exclusive=False):
             return QueryService(WORKSPACE).annotate_all(file)
+    return _run(call)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def security_slice(target_files: list[str] | None = None) -> dict:
+    """export deps, cross-file calls, guard-enriched taint flows, and sibling class parity diffs."""
+    def call():
+        with WORKSPACE.lock(exclusive=False):
+            return QueryService(WORKSPACE).security_slice(target_files)
+    return _run(call)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def sibling_parity(target_files: list[str] | None = None, min_siblings: int = 2) -> dict:
+    """compare sibling subclasses inheriting the same base class for missing common attrs, methods, or calls."""
+    def call():
+        with WORKSPACE.lock(exclusive=False):
+            return QueryService(WORKSPACE).sibling_parity(target_files, min_siblings=min_siblings)
     return _run(call)
 
 

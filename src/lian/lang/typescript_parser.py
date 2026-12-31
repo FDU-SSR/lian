@@ -539,6 +539,9 @@ class Parser(common_parser.Parser):
                     shadow_key = ""
                 elif key_node.type == "property_identifier":
                     shadow_key = self.read_node_text(key_node)
+                elif key_node.type == "computed_property_name":
+                    inner = next((c for c in key_node.named_children if not self.is_comment(c)), None)
+                    shadow_key = self.parse(inner, statements) if inner is not None else self.read_node_text(key_node)
                 else:
                     shadow_key = self.property_name(key_node, statements)
                 shadow_value = self.parse(val_node, statements) if val_node else ""
@@ -548,8 +551,14 @@ class Parser(common_parser.Parser):
                 self.append_stmts(statements, node, {"field_write": {"receiver_object": tmp_var, "field": name, "source": name}})
             elif child.type == "method_definition":
                 name_node = self.find_child_by_field(child, "name")
-                shadow_key = self.property_name(name_node, statements) if name_node else ""
-                shadow_val = self.method_declaration(child, statements)
+                if name_node is None:
+                    shadow_key = ""
+                elif name_node.type == "computed_property_name":
+                    inner = next((c for c in name_node.named_children if not self.is_comment(c)), None)
+                    shadow_key = self.parse(inner, statements) if inner is not None else self.read_node_text(name_node)
+                else:
+                    shadow_key = self.property_name(name_node, statements)
+                shadow_val = self.method_declaration(child, statements, override_name=self.tmp_method())
                 self.append_stmts(statements, node, {"field_write": {"receiver_object": tmp_var, "field": shadow_key, "source": shadow_val}})
             elif child.type == "spread_element":
                 inner = next((c for c in child.named_children if not self.is_comment(c)), None)
@@ -583,9 +592,9 @@ class Parser(common_parser.Parser):
         shadow_index = self.parse(index, statements)
         return (shadow_object, shadow_index)
 
-    def method_declaration(self, node: Node, statements: list):
+    def method_declaration(self, node: Node, statements: list, override_name=None):
         child = self.find_child_by_field(node, "name")
-        name = self.read_node_text(child) if child else self.tmp_method()
+        name = override_name or (self.read_node_text(child) if child else self.tmp_method())
 
         modifiers = []
         child = self.find_child_by_type(node, "accessibility_modifier")
@@ -667,6 +676,17 @@ class Parser(common_parser.Parser):
 
             has_init = False
             name = self.find_child_by_field(child, "name")
+            if name is None:
+                continue
+            type_node = self.find_child_by_field(child, "type")
+            data_type = ""
+            if type_node is not None:
+                named_types = [c for c in type_node.named_children if not self.is_comment(c)]
+                data_type = (
+                    self.read_node_text(named_types[0])
+                    if named_types
+                    else self.read_node_text(type_node).lstrip(":").strip()
+                )
             value = self.find_child_by_field(child, "value")
             shadow_value = ""
             if value:
@@ -678,7 +698,10 @@ class Parser(common_parser.Parser):
 
                 return_vals.append(shadow_name)
 
-                self.append_stmts(statements, node, {"variable_decl": {"attrs": attrs, "name": shadow_name}})
+                decl = {"attrs": attrs, "name": shadow_name}
+                if data_type:
+                    decl["data_type"] = data_type
+                self.append_stmts(statements, node, {"variable_decl": decl})
 
                 if has_init:
                     self.append_stmts(statements, node, {"assign_stmt": {"target": shadow_name, "operand": shadow_value}})
@@ -765,7 +788,7 @@ class Parser(common_parser.Parser):
             gir_node["attrs"].append(self.CLASS_TYPE_MAP[node.type])
 
         for child in self.find_children_by_type(node, "decorator"):
-            m = self.parse(child, statements)
+            m = self.read_node_text(child)
             if m:
                 gir_node["attrs"].append(m)
 
@@ -822,10 +845,17 @@ class Parser(common_parser.Parser):
                 if 'static' in self.read_node_text(child).split():
                     extra = gir_node["static_init"]
                 self.parse(child, statements)
+                declared_fields = {
+                    s["variable_decl"]["name"] for s in statements if "variable_decl" in s
+                }
                 for stmt in statements:
                     if "variable_decl" in stmt:
                         gir_node["fields"].append(stmt)
-                    elif "assign_stmt" in stmt and "operator" not in stmt["assign_stmt"]:
+                    elif (
+                        "assign_stmt" in stmt
+                        and "operator" not in stmt["assign_stmt"]
+                        and stmt["assign_stmt"].get("target") in declared_fields
+                    ):
                         field = stmt["assign_stmt"]
                         extra.append({"field_write": {"receiver_object": self.global_this(),
                                                             "field": field["target"], "source": field["operand"]}})
@@ -840,10 +870,18 @@ class Parser(common_parser.Parser):
                 body_node = self.find_child_by_field(child, "body") or next((c for c in child.named_children if not self.is_comment(c)), None)
                 if body_node:
                     self.statement_block(body_node, statements)
+                declared_fields = {
+                    s["variable_decl"]["name"] for s in statements if "variable_decl" in s
+                }
                 for stmt in statements:
                     if 'variable_decl' in stmt:
                         gir_node["fields"].append(stmt)
-                    elif 'assign_stmt' in stmt and "operator" not in stmt["assign_stmt"]:
+                    elif (
+                        'assign_stmt' in stmt
+                        and "operator" not in stmt["assign_stmt"]
+                        and stmt["assign_stmt"].get("target") in declared_fields
+                        and not str(stmt["assign_stmt"].get("target", "")).startswith("%")
+                    ):
                         field = stmt["assign_stmt"]
                         extra.append({"field_write": {"receiver_object": self.global_this(),
                                                             "field": field["target"], "source": field["operand"]}})

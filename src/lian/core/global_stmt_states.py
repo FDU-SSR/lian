@@ -6,6 +6,7 @@ from lian.util import util
 from lian.config import config
 from lian.util.loader import Loader
 from lian.config.constants import (
+    CALLEE_TYPE,
     LIAN_INTERNAL,
     STATE_TYPE_KIND,
 )
@@ -30,6 +31,7 @@ class GlobalStmtStates(StmtStates):
         self, analysis_phase_id, event_manager, loader: Loader, resolver: Resolver, compute_frame: ComputeFrame,
         path_manager: PathManager, caller_unknown_callee_edge: dict, analyzed_method_list=None, complete_graph=None,
         entry_summary_instances=None, entry_last_summary=None, entry_context_memo=None,
+        mutable_external_symbol_ids=None, callee_memo_safe_cache=None,
     ):
         super().__init__(
             analysis_phase_id=analysis_phase_id,
@@ -46,6 +48,98 @@ class GlobalStmtStates(StmtStates):
         self.entry_summary_instances = entry_summary_instances
         self.entry_last_summary = entry_last_summary
         self.entry_context_memo = entry_context_memo
+        self.mutable_external_symbol_ids = mutable_external_symbol_ids if mutable_external_symbol_ids is not None else set()
+        self.callee_memo_safe_cache = callee_memo_safe_cache if callee_memo_safe_cache is not None else {}
+
+    def _is_callee_memo_safe(self, callee_id, _depth: int = 0, _visiting: set | None = None) -> bool:
+        safe, _hit_cycle = self._check_callee_memo_safe(callee_id, _depth, _visiting)
+        return safe
+
+    def _check_callee_memo_safe(self, callee_id, depth: int = 0, visiting: set | None = None) -> tuple[bool, bool]:
+        cached = self.callee_memo_safe_cache.get(callee_id)
+        if cached is not None:
+            return cached, False
+        if visiting is not None and callee_id in visiting:
+            return False, True
+        if depth > 4:
+            return False, False
+
+        active = set() if visiting is None else visiting
+        active.add(callee_id)
+        hit_cycle = False
+        safe = True
+        try:
+            get_du = getattr(self.loader, "get_method_def_use_summary", None)
+            get_stmt = getattr(self.loader, "get_stmt_gir", None)
+            get_stmt_ids = getattr(self.loader, "convert_method_id_to_stmt_ids", None)
+            get_callees = getattr(self.loader, "get_method_internal_callees", None)
+            is_mdecl = getattr(self.loader, "is_method_decl", None)
+            if not (callable(get_du) and callable(get_stmt_ids) and callable(get_callees) and callable(is_mdecl)):
+                safe = False
+                return safe, hit_cycle
+
+            callee_du = get_du(callee_id)
+            if callee_du is not None:
+                if callee_du.defined_external_symbol_ids:
+                    safe = False
+                elif callee_du.used_external_symbol_ids:
+                    this_id = callee_du.this_symbol_id
+                    mutable_ext = self.mutable_external_symbol_ids
+                    for sid in callee_du.used_external_symbol_ids:
+                        if sid == this_id:
+                            continue
+                        if sid < 0 or sid in mutable_ext or not callable(get_stmt):
+                            safe = False
+                            break
+                        stmt = get_stmt(sid)
+                        op = getattr(stmt, "operation", None) if stmt is not None else None
+                        if op not in ("method_decl", "class_decl", "import_stmt", "from_import_stmt"):
+                            safe = False
+                            break
+            if safe:
+                stmt_ids = get_stmt_ids(callee_id) or ()
+                if stmt_ids and not callable(get_stmt):
+                    safe = False
+                else:
+                    for sid in stmt_ids:
+                        stmt = get_stmt(sid)
+                        op = getattr(stmt, "operation", None) if stmt is not None else None
+                        if op in (
+                            "field_write", "array_write", "record_write", "mem_write",
+                            "array_insert", "array_append", "array_extend", "record_extend",
+                            "slice_write", "del_stmt", "unset_stmt",
+                        ):
+                            safe = False
+                            break
+            if safe:
+                callees = get_callees(callee_id)
+                if callees is None:
+                    safe = False
+                elif callees:
+                    if depth >= 4:
+                        safe = False
+                    else:
+                        for item in callees:
+                            ctype = getattr(item, "callee_type", None)
+                            target_id = getattr(item, "callee_symbol_id", -1)
+                            if (
+                                ctype != CALLEE_TYPE.DIRECT_CALLEE
+                                or not isinstance(target_id, int)
+                                or target_id <= 0
+                                or not is_mdecl(target_id)
+                            ):
+                                safe = False
+                                break
+                            sub_safe, sub_cycle = self._check_callee_memo_safe(target_id, depth + 1, active)
+                            hit_cycle |= sub_cycle
+                            if not sub_safe:
+                                safe = False
+                                break
+        finally:
+            active.discard(callee_id)
+        if not hit_cycle:
+            self.callee_memo_safe_cache[callee_id] = safe
+        return safe, hit_cycle
 
     def _is_callable_state_index(self, idx):
         if not hasattr(idx, "__index__") or isinstance(idx, bool):
@@ -68,89 +162,129 @@ class GlobalStmtStates(StmtStates):
             return any(self._contains_callable_arg(item) for item in obj)
         return False
 
-    def _summarize_state_sig(self, idx, _depth=0, _visited=None):
+    def _summarize_state_sig(self, idx, _depth=0, _visited=None, _memo=None):
         if not hasattr(idx, "__index__") or isinstance(idx, bool):
             return None
         i = int(idx)
         space = self.frame.symbol_state_space
         if i < 0 or i >= len(space):
             return (i,)
-        st = space[i]
-        if not isinstance(st, State):
-            return ("nonstate", i)
-        val = st.value
-        try:
-            hash(val)
-        except TypeError:
-            val = repr(val)
-        base = (
-            st.state_id,
-            st.state_type,
-            st.data_type,
-            val,
-            len(st.fields),
-            len(st.array),
-            bool(st.tangping_flag),
-        )
-        if _depth >= 2:
-            return base
         visited = set() if _visited is None else _visited
-        if i in visited:
-            return base
-        visited.add(i)
-        try:
-            fields_sig = (
-                tuple(
-                    sorted(
-                        (str(k), frozenset(self._summarize_state_sig(ci, _depth + 1, visited) for ci in v))
-                        for k, v in st.fields.items()
-                    )
-                )
-                if st.fields
-                else ()
-            )
-            array_sig = (
-                tuple(
-                    frozenset(self._summarize_state_sig(ci, _depth + 1, visited) for ci in slot)
-                    for slot in st.array
-                )
-                if st.array
-                else ()
-            )
-            tp_sig = (
-                frozenset(self._summarize_state_sig(ci, _depth + 1, visited) for ci in st.tangping_elements)
-                if st.tangping_elements
-                else ()
-            )
-            return base + (fields_sig, array_sig, tp_sig)
-        finally:
-            visited.discard(i)
 
-    def _summarize_arg_sig(self, arg):
+        def _walk(cur_i, depth):
+            if _memo is not None:
+                memo_key = (cur_i, depth)
+                cached = _memo.get(memo_key)
+                if cached is not None:
+                    return cached, False
+            if cur_i < 0 or cur_i >= len(space):
+                return (cur_i,), False
+            st = space[cur_i]
+            if not isinstance(st, State):
+                return ("nonstate", cur_i), False
+            val = st.value
+            try:
+                hash(val)
+            except TypeError:
+                val = repr(val)
+            base = (
+                st.state_id,
+                st.state_type,
+                st.data_type,
+                val,
+                len(st.fields),
+                len(st.array),
+                bool(st.tangping_flag),
+            )
+            if depth >= 4:
+                deep_sig = (*base, "truncated", cur_i)
+                if _memo is not None:
+                    _memo[(cur_i, depth)] = deep_sig
+                return deep_sig, False
+            if cur_i in visited:
+                return base, True
+            visited.add(cur_i)
+            hit_cycle = False
+            try:
+                if st.fields:
+                    f_items = []
+                    for k, v in st.fields.items():
+                        sub = []
+                        for ci in v:
+                            if not hasattr(ci, "__index__") or isinstance(ci, bool):
+                                sub.append(None)
+                            else:
+                                csig, cyc = _walk(int(ci), depth + 1)
+                                hit_cycle |= cyc
+                                sub.append(csig)
+                        f_items.append((str(k), frozenset(sub)))
+                    f_items.sort()
+                    fields_sig = tuple(f_items)
+                else:
+                    fields_sig = ()
+                if st.array:
+                    a_items = []
+                    for slot in st.array:
+                        sub = []
+                        for ci in slot:
+                            if not hasattr(ci, "__index__") or isinstance(ci, bool):
+                                sub.append(None)
+                            else:
+                                csig, cyc = _walk(int(ci), depth + 1)
+                                hit_cycle |= cyc
+                                sub.append(csig)
+                        a_items.append(frozenset(sub))
+                    array_sig = tuple(a_items)
+                else:
+                    array_sig = ()
+                if st.tangping_elements:
+                    sub = []
+                    for ci in st.tangping_elements:
+                        if not hasattr(ci, "__index__") or isinstance(ci, bool):
+                            sub.append(None)
+                        else:
+                            csig, cyc = _walk(int(ci), depth + 1)
+                            hit_cycle |= cyc
+                            sub.append(csig)
+                    tp_sig = frozenset(sub)
+                else:
+                    tp_sig = ()
+                res = base + (fields_sig, array_sig, tp_sig)
+                if _memo is not None and not hit_cycle:
+                    _memo[(cur_i, depth)] = res
+                return res, hit_cycle
+            finally:
+                visited.discard(cur_i)
+
+        sig, _ = _walk(i, _depth)
+        return sig
+
+    def _summarize_arg_sig(self, arg, _memo=None):
         if not isinstance(arg, Argument):
             return None
         sigs = set()
         if arg.states:
             for s in arg.states:
-                sig = self._summarize_state_sig(s)
+                sig = self._summarize_state_sig(s, _memo=_memo)
                 if sig is not None:
                     sigs.add(sig)
         elif arg.index_in_space >= 0:
-            sig = self._summarize_state_sig(arg.index_in_space)
+            sig = self._summarize_state_sig(arg.index_in_space, _memo=_memo)
             if sig is not None:
                 sigs.add(sig)
         return frozenset(sigs) if sigs else (arg.state_id, arg.index_in_space)
 
     def _build_call_input_signature(self, callee_id, args, this_state_set):
+        sig_memo = {}
         pos_sig = tuple(
-            frozenset(self._summarize_arg_sig(a) for a in arg_set)
+            frozenset(self._summarize_arg_sig(a, _memo=sig_memo) for a in arg_set)
             for arg_set in (getattr(args, "positional_args", None) or ())
         )
         named = getattr(args, "named_args", None)
         named_sig = (
             tuple(
                 sorted(
-                    ((k, frozenset(self._summarize_arg_sig(a) for a in v))
+                    ((k, frozenset(self._summarize_arg_sig(a, _memo=sig_memo) for a in v))
                     for k, v in named.items()),
                     key=lambda kv: (type(kv[0]).__name__, str(kv[0])),
                 )
@@ -158,7 +292,7 @@ class GlobalStmtStates(StmtStates):
             if isinstance(named, dict) and named
             else ()
         )
-        this_sig = frozenset(self._summarize_state_sig(i) for i in (this_state_set or ()))
+        this_sig = frozenset(self._summarize_state_sig(i, _memo=sig_memo) for i in (this_state_set or ()))
         return (callee_id, pos_sig, named_sig, this_sig)
 
     def _has_callable_argument(self, args):
@@ -228,16 +362,12 @@ class GlobalStmtStates(StmtStates):
                 continue
 
             memo_sig = None
-            callee_reads_globals = False
-            if self.entry_context_memo is not None and not has_callable_arg:
-                callee_du = self.loader.get_method_def_use_summary(each_callee_id)
-                if callee_du is not None:
-                    ext_used = callee_du.used_external_symbol_ids
-                    if ext_used:
-                        this_id = callee_du.this_symbol_id
-                        non_this_ext = ext_used - ({this_id} if this_id != -1 else set())
-                        callee_reads_globals = bool(non_this_ext)
-            if self.entry_context_memo is not None and not has_callable_arg and not callee_reads_globals:
+            memo_safe = (
+                self.entry_context_memo is not None
+                and not has_callable_arg
+                and self._is_callee_memo_safe(each_callee_id)
+            )
+            if memo_safe:
                 memo_sig = self._build_call_input_signature(each_callee_id, args, this_state_set)
                 memo_hit = self.entry_context_memo.get(memo_sig) if memo_sig is not None else None
                 if memo_hit is not None:

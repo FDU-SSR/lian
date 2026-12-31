@@ -11,10 +11,18 @@ from lian.util import util
 
 
 def _dict_rows_to_columns(rows, columns=None, missing=np.nan):
-    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+    if not isinstance(rows, list) or not rows:
         return None
     n = len(rows)
     first = rows[0]
+    if isinstance(first, tuple) and columns is not None and len(columns) != 0:
+        cols = list(columns.keys()) if isinstance(columns, dict) else list(columns)
+        width = len(cols)
+        if len(first) == width and all(type(r) is tuple and len(r) == width for r in rows):
+            return dict(zip(cols, zip(*rows)))
+        return None
+    if not isinstance(first, dict):
+        return None
     kv = first.keys()
     if columns is not None and len(columns) != 0:
         cols = list(columns.keys()) if isinstance(columns, dict) else list(columns)

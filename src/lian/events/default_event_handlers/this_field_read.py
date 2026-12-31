@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-from lian.common_structs import AccessPoint, State, ComputeFrame, Symbol
+from lian.common_structs import AccessPoint, State, ComputeFrame, Symbol, SourceSymbolScopeInfo
 from lian.core.stmt_states import StmtStates
 from lian.events.handler_template import EventData
 from lian.config.constants import (
@@ -14,16 +14,26 @@ from lian.util import util
 from lian.util.loader import Loader
 
 def is_this_receiver(receiver_symbol, receiver_states, frame):
-    this_flag = False
-    if len(receiver_states) != 0:
+    if getattr(receiver_symbol, "name", None) == LIAN_INTERNAL.THIS:
+        return True
+    if receiver_states:
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
+        state_cls = State
+        this_type = LIAN_INTERNAL.THIS
         for each_receiver_state_index in receiver_states:
-            each_receiver_state : State = frame.symbol_state_space[each_receiver_state_index]
-            if hasattr(each_receiver_state, "data_type") and each_receiver_state.data_type == LIAN_INTERNAL.THIS:
-                this_flag = True
-                break
-    if getattr(receiver_symbol, "name", None) != LIAN_INTERNAL.THIS and not this_flag:
-        return False
-    return True
+            each_receiver_state = (
+                space_list[each_receiver_state_index]
+                if (type(each_receiver_state_index) is int and 0 <= each_receiver_state_index < space_len)
+                else space[each_receiver_state_index]
+            )
+            if type(each_receiver_state) is state_cls:
+                if each_receiver_state.data_type == this_type:
+                    return True
+            elif hasattr(each_receiver_state, "data_type") and each_receiver_state.data_type == this_type:
+                return True
+    return False
 
 check_this_read = is_this_receiver
 
@@ -203,7 +213,7 @@ def read_from_this_class(data: EventData):
     if class_id is None or class_id <= 0:
         data.out_data.receiver_states = receiver_states
         return er.config_continue_event_processing(app_return)
-    class_members = loader.convert_class_id_to_members(class_id)
+    class_members = None
     rebuilt_by_snap = {}
     for each_field_state_index in field_states:
         each_field_state = space[each_field_state_index]
@@ -215,6 +225,13 @@ def read_from_this_class(data: EventData):
         if entry_members is not None and (class_id, field_name) in entry_members:
             result.update(entry_members[(class_id, field_name)])
             continue
+        read_fields = getattr(space, "_read_class_fields", None)
+        if read_fields is None:
+            read_fields = set()
+            space._read_class_fields = read_fields
+        read_fields.add((class_id, field_name))
+        if class_members is None:
+            class_members = loader.convert_class_id_to_members(class_id)
         if field_name in class_members:
             stored = class_members.get(field_name)
             if isinstance(stored, dict) and "__snapshots__" in stored:
@@ -239,3 +256,56 @@ def read_from_this_class(data: EventData):
     data.out_data.receiver_states = receiver_states
     app_return = er.config_continue_event_processing(app_return)
     return app_return
+
+
+def resolve_enclosing_class_member_method(data: EventData):
+    """Reusable OOP fallback: resolve bare calls to enclosing class methods."""
+    in_data = data.in_data
+    if in_data.source_symbol_must_be_global or in_data.stmt_id <= 0:
+        return er.config_event_unprocessed()
+    loader: Loader = in_data.loader
+    enclosing_mid = loader.convert_stmt_id_to_method_id(in_data.stmt_id)
+    enclosing_cid = (
+        loader.convert_method_id_to_class_id(enclosing_mid)
+        if enclosing_mid and enclosing_mid > 0
+        else -1
+    )
+    if not enclosing_cid or enclosing_cid <= 0:
+        return er.config_event_unprocessed()
+    symbol_name = in_data.symbol_name
+    methods = loader.get_methods_in_class(enclosing_cid)
+    if not methods:
+        return er.config_event_unprocessed()
+    cache = getattr(loader, "_enclosing_class_method_name_cache", None)
+    if cache is None:
+        cache = {}
+        try:
+            loader._enclosing_class_method_name_cache = cache
+        except AttributeError:
+            cache = None
+    m = None
+    if cache is not None:
+        cache_entry = cache.get(enclosing_cid)
+        methods_sig = (id(methods), len(methods))
+        if cache_entry is not None and cache_entry[0] == methods_sig:
+            by_name = cache_entry[1]
+        else:
+            by_name = {}
+            for item in methods:
+                by_name.setdefault(item.name, item)
+            cache[enclosing_cid] = (methods_sig, by_name)
+        m = by_name.get(symbol_name)
+    else:
+        for item in methods:
+            if item.name == symbol_name:
+                m = item
+                break
+    if m is not None:
+        in_data.result = SourceSymbolScopeInfo(
+            m.unit_id,
+            m.stmt_id,
+            loader.convert_stmt_id_to_scope_id(m.stmt_id),
+        )
+        data.out_data = in_data
+        return er.EventHandlerReturnKind.SUCCESS | er.EventHandlerReturnKind.STOP_OTHER_EVENT_HANDLERS
+    return er.config_event_unprocessed()

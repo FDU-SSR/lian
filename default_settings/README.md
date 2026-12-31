@@ -1,6 +1,6 @@
 # Default Security Rules
 
-`default_settings/` contains lightweight, ready-to-use taint and entry-point rules for mainstream languages (`python`, `javascript`, `typescript`, `java`, `go`, `php`, `c`, `cpp`).
+`default_settings/` contains lightweight, ready-to-use taint and entry-point rules for mainstream languages (`python`, `javascript`, `typescript`, `java`, `go`, `php`, `ruby`, `rust`, `c`, `cpp`).
 
 Historical CVE benchmark rules (including `source_from_code.yaml` and `sink_from_code.yaml`) have been moved to `benchmark_settings/cve_benchmarks/` and can still be used via:
 

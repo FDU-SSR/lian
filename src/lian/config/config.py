@@ -1,5 +1,7 @@
 
 import os
+import site
+import sys
 
 EMPTY                                                        = 0
 START_INDEX                                                  = 100
@@ -26,6 +28,8 @@ MAX_TOTAL_CONTEXT                                           = 12000
 
 # 单入口分析墙钟超时上限（秒），<= 0 关闭
 MAX_ENTRY_SECONDS                                            = 300
+# 全局 Phase III 分析墙钟超时上限（秒），<= 0 关闭
+MAX_GLOBAL_ANALYSIS_SECONDS                                  = 0
 
 FIRST_ROUND                                                  = 0
 SECOND_ROUND                                                 = 1
@@ -48,19 +52,29 @@ ROOT_DIR = (
     if os.path.basename(os.path.dirname(SRC_LIAN_DIR)) == "src"
     else SRC_LIAN_DIR
 )
-LANG_SO_DIR = os.environ.get("LIAN_LIB_DIR") or (
-    os.path.join(ROOT_DIR, "lib")
-    if os.path.isdir(os.path.join(ROOT_DIR, "lib"))
-    else os.path.join(SRC_LIAN_DIR, "lib")
-)
+def _resolve_asset_dir(env_var: str, rel_name: str) -> str:
+    env_val = os.environ.get(env_var)
+    if env_val:
+        return env_val
+    candidates = [
+        os.path.join(ROOT_DIR, rel_name),
+        os.path.join(SRC_LIAN_DIR, rel_name),
+        os.path.join(sys.prefix, "share", "lian", rel_name),
+    ]
+    user_base = getattr(site, "USER_BASE", None)
+    if user_base:
+        candidates.append(os.path.join(user_base, "share", "lian", rel_name))
+    for path in candidates:
+        if os.path.isdir(path):
+            return path
+    return os.path.join(SRC_LIAN_DIR, rel_name)
+
+
+LANG_SO_DIR = _resolve_asset_dir("LIAN_LIB_DIR", "lib")
 EXTERNS_MOCK_CODE_DIR = os.path.join(SRC_LIAN_DIR, "externs", "mock")
 EXTERN_RULES_DIR = os.path.join(SRC_LIAN_DIR, "externs", "rules")
 MOCK_METHOD_NAME_SEPARATOR = "_1_"
-DEFAULT_SETTINGS = os.environ.get("LIAN_DEFAULT_SETTINGS") or (
-    os.path.join(ROOT_DIR, "default_settings")
-    if os.path.isdir(os.path.join(ROOT_DIR, "default_settings"))
-    else os.path.join(SRC_LIAN_DIR, "default_settings")
-)
+DEFAULT_SETTINGS = _resolve_asset_dir("LIAN_DEFAULT_SETTINGS", "default_settings")
 DEFAULT_SETTINGS_PATH = DEFAULT_SETTINGS
 
 BUNDLE_CACHE_CAPACITY                                        = 256
@@ -95,6 +109,8 @@ MAX_STATE_FIELDS                                             = 256
 MAX_FIELD_STATES                                             = 64
 MAX_TANGPING_ELEMENTS                                        = 128
 MAX_ACCESS_PATH_LEN                                          = 32
+MAX_FIELD_MERGE_DEPTH                                        = 8
+MAX_FUSE_WORKLIST_STEPS                                      = 1024
 MAX_BINARY_RESULT_STATES                                     = 16
 MAX_BINARY_OPERAND_PAIRS                                     = 256
 MAX_BINARY_STRING_LEN                                        = 4096

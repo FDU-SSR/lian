@@ -27,7 +27,9 @@ from lian_skill_runtime.agent.languages import (
 )
 from lian_skill_runtime.agent.queries import QueryService
 from lian_skill_runtime.agent.workspace import DEFAULT_TIMEOUT, Workspace, normalize_options, run_key
-from lian_skill_runtime.engine import ENGINE_ROOT, engine_environment, engine_main_path, load_engine
+from lian_skill_runtime.engine import (
+    ENGINE_ROOT, engine_environment, engine_main_path, is_parser_available, load_engine,
+)
 
 COMMANDS = {"doctor", "capabilities", "analyze", "status", "query", "runs", "workspace", "mcp"}
 
@@ -66,13 +68,6 @@ def fail(args, command: str, error: LianError) -> int:
 
 def workspace_for(args) -> Workspace:
     return Workspace(getattr(args, "workspace", None))
-
-
-def parser_for(language: str) -> Path:
-    load_engine()
-    from lian.config import config
-    from lian_skill_runtime.platform_rules import parser_path
-    return parser_path(Path(config.LANG_SO_DIR), language)
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +254,7 @@ def run_analyze(args) -> int:
     if not os.path.exists(path):
         raise LianError(f"{path} does not exist", code=EXIT_USAGE)
     language = choose_language(path, args.language, include, respect)
-    if not parser_for(language).is_file():
+    if not is_parser_available(language):
         from lian_skill_runtime.platform_rules import platform_label
         raise LianError(f"Lian has no compiled {language} parser on this computer.",
                         code=EXIT_ENV,
@@ -279,6 +274,13 @@ def run_analyze(args) -> int:
         "enable_p2": args.enable_p2,
         "enable_context_budget": args.enable_context_budget,
         "cores": args.cores,
+        "scope_files": args.scope_files,
+        "scope_hops": args.scope_hops,
+        "max_scope_files": args.max_scope_files,
+        "entry_methods": args.entry_methods,
+        "auto_entry_on_scope": args.auto_entry_on_scope,
+        "taint_entry_params": args.taint_entry_params,
+        "incremental": args.incremental,
     })
     if args.async_mode:
         with ws.lock(exclusive=True):
@@ -325,8 +327,8 @@ def run_status(args) -> int:
 # query
 # ---------------------------------------------------------------------------
 
-def _service(args) -> QueryService:
-    ws = workspace_for(args)
+def _service(args, ws: Workspace | None = None) -> QueryService:
+    ws = ws if ws is not None else workspace_for(args)
     run = None
     if getattr(args, "run_id", None) or getattr(args, "project", None):
         run = ws.select_run(getattr(args, "run_id", None), getattr(args, "project", None),
@@ -336,12 +338,15 @@ def _service(args) -> QueryService:
 
 def run_query(args) -> int:
     command = f"query {args.query_command}"
+    ws = workspace_for(args)
     try:
-        service = _service(args)
-        with service.ws.lock(exclusive=False):
+        with ws.lock(exclusive=False):
+            service = _service(args, ws)
             return _dispatch_query(args, service, command)
     except LianError as error:
         return fail(args, command, error)
+    finally:
+        ws.clear_loader_cache()
 
 
 def _dispatch_query(args, service: QueryService, command: str) -> int:
@@ -407,7 +412,8 @@ def _dispatch_query(args, service: QueryService, command: str) -> int:
         return EXIT_OK
     if kind == "trace-value":
         result = service.trace_value(args.path, args.source_file, args.source_line, args.source_symbol,
-                                     args.use_file, args.use_line, args.use_symbol)
+                                     args.use_file, args.use_line, args.use_symbol,
+                                     language=getattr(args, "language", None))
         payload = envelope(command, result)
         lines = [f"status: {result['status']}",
                  f"source: {result['source']['file']}:{result['source']['line']}  {result['source']['symbol']}",
@@ -421,7 +427,8 @@ def _dispatch_query(args, service: QueryService, command: str) -> int:
         emit(args, payload, "\n".join(lines))
         return EXIT_OK
     if kind == "flows-from":
-        result = service.flows_from(args.path, args.source_file, args.source_line, args.source_symbol)
+        result = service.flows_from(args.path, args.source_file, args.source_line, args.source_symbol,
+                                    language=getattr(args, "language", None))
         payload = envelope(command, result)
         lines = [f"status: {result['status']}",
                  f"source: {result['source']['file']}:{result['source']['line']}  {result['source']['symbol']}",
@@ -434,7 +441,8 @@ def _dispatch_query(args, service: QueryService, command: str) -> int:
         emit(args, payload, "\n".join(lines))
         return EXIT_OK
     if kind == "flows-to":
-        result = service.flows_to(args.path, args.use_file, args.use_line, args.use_symbol)
+        result = service.flows_to(args.path, args.use_file, args.use_line, args.use_symbol,
+                                  language=getattr(args, "language", None))
         payload = envelope(command, result)
         lines = [f"status: {result['status']}",
                  f"use: {result['use']['file']}:{result['use']['line']}  {result['use']['symbol']}",
@@ -453,12 +461,41 @@ def _dispatch_query(args, service: QueryService, command: str) -> int:
                                      "language": run.get("language"), **result})
         lines = [f"{result['total_flows']} taint flow(s), {result['shown']} shown"]
         for flow in result["flows"]:
-            lines.append(f"flow {flow['flow']}: {flow['source']} -> {flow['sink']}")
+            tag = "UNGUARDED" if flow.get("unguarded") else f"guarded({len(flow.get('guards_on_path') or [])})"
+            lines.append(f"flow {flow['flow']} [{tag}]: {flow['source']} -> {flow['sink']}")
             lines.append(f"  source: {flow['source_code']}")
             lines.append(f"  sink:   {flow['sink_code']}")
             if flow["steps"]:
                 lines.append("  steps:  " + ", ".join(flow["steps"]))
         emit(args, payload, "\n".join(lines))
+        return EXIT_OK
+    if kind == "sibling-parity":
+        result = service.sibling_parity(args.target_files or None, min_siblings=args.min_siblings)
+        run = service.active_run()
+        payload = envelope(command, {"run_id": run.get("key"), "project": run.get("path"),
+                                     "language": run.get("language"), **result})
+        lines = [f"{result['total']} sibling parity diff(s)"]
+        for d in result["diffs"]:
+            lines.append(f"  {d['file']} :: {d['target_class']} (base={d['base_class']}, sibs={d['sibling_count']})")
+        emit(args, payload, "\n".join(lines))
+        return EXIT_OK
+    if kind == "security-slice":
+        result = service.security_slice(
+            args.target_files or None,
+            max_call_chains=args.max_call_chains,
+            max_taint_flows=args.max_taint_flows,
+            max_sibling_diffs=args.max_sibling_diffs,
+        )
+        run = service.active_run()
+        payload = envelope(command, {"run_id": run.get("key"), "project": run.get("path"),
+                                     "language": run.get("language"), **result})
+        s = result["summary"]
+        human = (
+            f"security slice: files={s['analyzed_files']} entries={s['entry_points']} "
+            f"cross_calls={s['cross_file_calls']} flows={s['taint_flows']} "
+            f"unguarded={s['unguarded_flows']} sibling_diffs={s['sibling_diffs']}"
+        )
+        emit(args, payload, human)
         return EXIT_OK
     if kind == "annotate":
         run = service.active_run()
@@ -593,6 +630,13 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--enable-p2", action="store_true")
     analyze.add_argument("--enable-context-budget", action="store_true")
     analyze.add_argument("--cores", "-c", type=int, default=1)
+    analyze.add_argument("--scope-files", action="append", default=[], help="limit analysis to target file(s) and their local import neighborhood")
+    analyze.add_argument("--scope-hops", type=int, default=1, help="import-expansion hop depth from --scope-files")
+    analyze.add_argument("--max-scope-files", type=int, default=80, help="maximum files in a scoped slice")
+    analyze.add_argument("--entry-methods", action="append", default=[], help="extra entry method(s) as method or path:method")
+    analyze.add_argument("--auto-entry-on-scope", action="store_true", help="register methods in seed --scope-files as entries")
+    analyze.add_argument("--taint-entry-params", action="store_true", help="treat entry-point formal parameters as taint sources")
+    analyze.add_argument("-inc", "--incremental", action="store_true", help="reuse prior analysis results incrementally")
     _add_common(analyze)
 
     status = sub.add_parser("status", help="check whether a project's saved analysis is reusable")
@@ -651,6 +695,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--use-symbol", required=True)
     p = qparser("taint-flows", "list taint flows found by the analysis")
     p.add_argument("--file")
+    p = qparser("sibling-parity", "compare sibling subclasses for missing common checks")
+    p.add_argument("--target-file", dest="target_files", action="append", default=[])
+    p.add_argument("--min-siblings", type=int, default=2)
+    p = qparser("security-slice", "export deps, cross-file calls, guarded flows, and sibling parity")
+    p.add_argument("--target-file", dest="target_files", action="append", default=[])
+    p.add_argument("--max-call-chains", type=int, default=30)
+    p.add_argument("--max-taint-flows", type=int, default=100)
+    p.add_argument("--max-sibling-diffs", type=int, default=40)
     p = qparser("annotate", "annotate source code with definitions, calls and taint flows")
     p.add_argument("--kind", choices=["flows", "calls", "all"], default="flows")
     p.add_argument("--flow", type=int, default=0)

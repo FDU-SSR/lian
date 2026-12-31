@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sqlite3
+import threading
 
 import numpy
 
@@ -177,6 +178,8 @@ CREATE TABLE IF NOT EXISTS loader_bundle_index (
 def clean_val(v):
     if v is None:
         return None
+    if isinstance(v, str):
+        return v
     if isinstance(v, (bool, numpy.bool_)):
         return bool(v)
     if isinstance(v, (int, numpy.integer)):
@@ -193,7 +196,7 @@ def clean_val(v):
 
 def to_int(v, default=-1):
     cv = clean_val(v)
-    if cv is None:
+    if cv is None or cv == "":
         return default
     return int(cv)
 
@@ -238,25 +241,40 @@ class MetadataStore:
         self.db_path = db_path
         self._active_conn = None
         self._active_pid = None
+        self._active_tid = None
         self._active_readonly = False
         self._session_depth = 0
         self._schema_ready = False
-        self._lazy_read_conn = None
+        self._local = threading.local()
+        self._conn_list: list[sqlite3.Connection] = []
+        self._conn_gen = 0
         self._lazy_read_pid = None
+        self._conn_lock = threading.Lock()
+        self._session_lock = threading.RLock()
+        self._write_lock = threading.RLock()
 
     def __del__(self):
         try:
             self.close()
-        except Exception:
+        except (sqlite3.Error, AttributeError, TypeError):
             pass
 
     def close(self):
-        conn = self._lazy_read_conn
-        pid = self._lazy_read_pid
-        self._lazy_read_conn = None
-        self._lazy_read_pid = None
-        if conn is not None and pid == os.getpid():
-            conn.close()
+        lock = getattr(self, "_conn_lock", None)
+        if lock is None:
+            return
+        with lock:
+            conns = list(self._conn_list)
+            pid = self._lazy_read_pid
+            self._conn_list.clear()
+            self._conn_gen += 1
+            self._lazy_read_pid = None
+        if pid == os.getpid():
+            for conn in conns:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
 
     def exists(self) -> bool:
         return os.path.isfile(self.db_path)
@@ -266,11 +284,17 @@ class MetadataStore:
         if self._active_pid is not None and self._active_pid != cur_pid:
             self._active_conn = None
             self._active_pid = None
+            self._active_tid = None
             self._active_readonly = False
             self._session_depth = 0
         if self._lazy_read_pid is not None and self._lazy_read_pid != cur_pid:
-            self._lazy_read_conn = None
+            self._local = threading.local()
+            self._conn_list = []
+            self._conn_gen += 1
             self._lazy_read_pid = None
+            self._conn_lock = threading.Lock()
+            self._session_lock = threading.RLock()
+            self._write_lock = threading.RLock()
 
     def _ensure_schema(self, conn: sqlite3.Connection):
         conn.executescript(_SCHEMA_SQL)
@@ -282,113 +306,181 @@ class MetadataStore:
         if parent:
             os.makedirs(parent, exist_ok=True)
         conn = sqlite3.connect(self.db_path, timeout=30.0, isolation_level=None)
-        conn.execute("PRAGMA journal_mode=DELETE")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA temp_store=MEMORY")
-        self._ensure_schema(conn)
-        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            self._ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            conn.close()
+            raise
         self._active_conn = conn
         self._active_pid = os.getpid()
+        self._active_tid = threading.get_ident()
         self._active_readonly = False
         return conn
 
     def get_write_conn(self) -> sqlite3.Connection:
         self._reset_if_forked()
-        if self._active_conn is not None and not self._active_readonly:
-            return self._active_conn
-        return self._open_write_conn()
+        cur_pid = os.getpid()
+        tid = threading.get_ident()
+        with self._session_lock:
+            is_owner = (
+                self._active_conn is not None
+                and self._active_pid == cur_pid
+                and self._active_tid == tid
+            )
+            if is_owner and not self._active_readonly:
+                return self._active_conn
+            return self._open_write_conn()
 
     @contextmanager
     def write_session(self):
         self._reset_if_forked()
-        if self._session_depth > 0 and not self._active_readonly:
-            self._session_depth += 1
+        cur_pid = os.getpid()
+        tid = threading.get_ident()
+        with self._write_lock:
+            with self._session_lock:
+                is_owner = (
+                    self._active_pid == cur_pid
+                    and self._active_tid == tid
+                )
+                if self._session_depth > 0 and not self._active_readonly and is_owner:
+                    self._session_depth += 1
+                    reentered = True
+                else:
+                    if self._active_conn is not None and self._active_readonly and is_owner:
+                        raise RuntimeError("Cannot start write_session inside an active read_session")
+                    if self._session_depth > 0 and not is_owner:
+                        raise RuntimeError("Cannot start write_session while another thread owns an active session")
+                    self._active_pid = cur_pid
+                    self._active_tid = tid
+                    self._active_readonly = False
+                    self._session_depth = 1
+                    reentered = False
+            if reentered:
+                try:
+                    yield _WriteSession(self)
+                finally:
+                    with self._session_lock:
+                        self._session_depth -= 1
+                return
+
+            exc_occurred = False
             try:
                 yield _WriteSession(self)
+            except BaseException:
+                exc_occurred = True
+                raise
             finally:
-                self._session_depth -= 1
-            return
-
-        if self._active_conn is not None and self._active_readonly:
-            raise RuntimeError("Cannot start write_session inside an active read_session")
-
-        self._active_pid = os.getpid()
-        self._active_readonly = False
-        self._session_depth = 1
-        exc_occurred = False
-        try:
-            yield _WriteSession(self)
-        except BaseException:
-            exc_occurred = True
-            raise
-        finally:
-            conn = self._active_conn
-            self._active_conn = None
-            self._active_pid = None
-            self._active_readonly = False
-            self._session_depth = 0
-            if conn is not None:
-                try:
-                    if exc_occurred:
-                        if conn.in_transaction:
-                            conn.execute("ROLLBACK")
-                    elif conn.in_transaction:
-                        conn.execute("COMMIT")
-                finally:
-                    conn.close()
+                with self._session_lock:
+                    conn = self._active_conn
+                    self._active_conn = None
+                    self._active_pid = None
+                    self._active_tid = None
+                    self._active_readonly = False
+                    self._session_depth = 0
+                if conn is not None:
+                    try:
+                        if exc_occurred:
+                            if conn.in_transaction:
+                                conn.execute("ROLLBACK")
+                        elif conn.in_transaction:
+                            conn.execute("COMMIT")
+                    finally:
+                        conn.close()
 
     @contextmanager
     def read_session(self):
         self._reset_if_forked()
-        if self._session_depth > 0:
-            self._session_depth += 1
-            try:
-                if self._active_conn is not None:
-                    yield self._active_conn
-                elif self.exists():
-                    conn = sqlite3.connect(self.db_path, timeout=30.0)
-                    try:
-                        yield conn
-                    finally:
-                        conn.close()
-                else:
-                    yield None
-            finally:
-                self._session_depth -= 1
-            return
+        cur_pid = os.getpid()
+        tid = threading.get_ident()
+        isolated_conn = None
+        conn = None
+        with self._session_lock:
+            is_owner = (
+                self._active_conn is not None
+                and self._active_pid == cur_pid
+                and self._active_tid == tid
+            )
+            if self._session_depth > 0 and is_owner:
+                self._session_depth += 1
+                mode = "reenter"
+                conn = self._active_conn
+            elif not self.exists():
+                mode = "none"
+            elif self._session_depth > 0 or self._active_conn is not None:
+                mode = "isolated"
+            else:
+                mode = "primary"
+                conn = sqlite3.connect(self.db_path, timeout=30.0)
+                self._active_conn = conn
+                self._active_pid = cur_pid
+                self._active_tid = tid
+                self._active_readonly = True
+                self._session_depth = 1
 
-        if not self.exists():
+        if mode == "reenter":
+            try:
+                yield conn
+            finally:
+                with self._session_lock:
+                    self._session_depth -= 1
+            return
+        if mode == "none":
             yield None
             return
-
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        self._active_conn = conn
-        self._active_pid = os.getpid()
-        self._active_readonly = True
-        self._session_depth = 1
+        if mode == "isolated":
+            isolated_conn = sqlite3.connect(self.db_path, timeout=30.0)
+            try:
+                isolated_conn.execute("PRAGMA query_only=ON")
+                yield isolated_conn
+            finally:
+                isolated_conn.close()
+            return
         try:
             yield conn
         finally:
-            self._active_conn = None
-            self._active_pid = None
-            self._active_readonly = False
-            self._session_depth = 0
+            with self._session_lock:
+                self._active_conn = None
+                self._active_pid = None
+                self._active_tid = None
+                self._active_readonly = False
+                self._session_depth = 0
             conn.close()
 
     def query_conn(self):
-        """Return a fork-safe cached read-only SQLite connection for lazy point queries."""
+        """Return a fork- and thread-safe cached read-only SQLite connection for lazy point queries."""
         self._reset_if_forked()
-        if self._active_conn is not None:
-            return self._active_conn
-        if self._lazy_read_conn is not None:
-            return self._lazy_read_conn
-        if not self.exists():
-            return None
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.execute("PRAGMA query_only=ON")
-        self._lazy_read_conn = conn
-        self._lazy_read_pid = os.getpid()
-        return conn
+        cur_pid = os.getpid()
+        tid = threading.get_ident()
+        with self._session_lock:
+            if (
+                self._active_conn is not None
+                and self._active_pid == cur_pid
+                and self._active_tid == tid
+            ):
+                return self._active_conn
+        local = self._local
+        with self._conn_lock:
+            gen = self._conn_gen
+            existing = getattr(local, "conn", None)
+            if existing is not None and getattr(local, "gen", -1) == gen:
+                return existing
+            if not self.exists():
+                return None
+            conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
+            try:
+                conn.execute("PRAGMA query_only=ON")
+            except BaseException:
+                conn.close()
+                raise
+            local.conn = conn
+            local.gen = gen
+            self._conn_list.append(conn)
+            self._lazy_read_pid = cur_pid
+            return conn
 
     def get_read_conn(self):
         return self.query_conn()

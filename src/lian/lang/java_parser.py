@@ -229,10 +229,17 @@ class Parser(common_parser.Parser):
                 #self.sync_tmp_variable(statements, target_body)
 
                 self.parse(child, statements)
+                declared_fields = {
+                    s["variable_decl"]["name"] for s in statements if "variable_decl" in s
+                }
                 for stmt in statements:
                     if "variable_decl" in stmt:
                         gir_node["fields"].append(stmt)
-                    elif "assign_stmt" in stmt and "operator" not in stmt["assign_stmt"]:
+                    elif (
+                        "assign_stmt" in stmt
+                        and "operator" not in stmt["assign_stmt"]
+                        and stmt["assign_stmt"].get("target") in declared_fields
+                    ):
                         field = stmt["assign_stmt"]
                         target_body.append({
                             "field_write": {

@@ -48,7 +48,7 @@ from lian.core.prelim_semantics.reachability import ReachabilityMixin
 from lian.core.prelim_semantics.summary_builder import SummaryBuilderMixin
 
 
-_P2_PARALLEL_MIN_METHODS = 32
+_P2_PARALLEL_MIN_METHODS = 64
 _P2_SHARDED_LOADERS = (
     "_stmt_status_p2_loader",
     "_symbol_state_space_p2_loader",
@@ -207,10 +207,17 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
     def get_used_symbol_indexes(self, stmt_id, frame: ComputeFrame, status: StmtStatus):
         available_defs = frame.symbol_bit_vector_manager.explain(status.in_symbol_bits)
-        all_used_symbols = status.used_symbols + status.implicitly_used_symbols
+        all_used_symbols = status.used_symbols + status.implicitly_used_symbols if status.implicitly_used_symbols else status.used_symbols
         all_reachable_defs = set()
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
         for used_symbol_index in all_used_symbols:
-            used_symbol = frame.symbol_state_space[used_symbol_index]
+            used_symbol = (
+                space_list[used_symbol_index]
+                if (type(used_symbol_index) is int and 0 <= used_symbol_index < space_len)
+                else space[used_symbol_index]
+            )
             if not isinstance(used_symbol, Symbol):
                 continue
             all_reachable_defs.update(
@@ -229,8 +236,11 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
     def group_used_symbol_id_to_indexes(self, available_indexes, frame: ComputeFrame):
         result = {}
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
         for index in available_indexes:
-            used_symbol = frame.symbol_state_space[index]
+            used_symbol = space_list[index] if (type(index) is int and 0 <= index < space_len) else space[index]
             if not isinstance(used_symbol, Symbol):
                 continue
             symbol_id = used_symbol.symbol_id
@@ -240,7 +250,8 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         return result
 
     def collect_in_state_bits(self, stmt_id, stmt, frame: ComputeFrame):
-        parent_stmt_ids = util.graph_predecessors(frame.cfg, stmt_id)
+        pred = getattr(frame.cfg, "_pred", None)
+        parent_stmt_ids = pred.get(stmt_id, ()) if pred is not None else util.graph_predecessors(frame.cfg, stmt_id)
         if stmt.operation in LOOP_OPERATIONS:
             new_parent_stmt_ids = []
             for each_parent_stmt_id in parent_stmt_ids:
@@ -264,8 +275,15 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         # all_in_states -> align -> status.used_symbols
         symbol_id_to_state_index = {}
         available_state_defs = None
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
         for each_in_symbol_index in in_symbol_indexes:
-            each_in_symbol = frame.symbol_state_space[each_in_symbol_index]
+            each_in_symbol = (
+                space_list[each_in_symbol_index]
+                if (type(each_in_symbol_index) is int and 0 <= each_in_symbol_index < space_len)
+                else space[each_in_symbol_index]
+            )
             if not isinstance(each_in_symbol, Symbol):
                 continue
 
@@ -403,6 +421,15 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 value = symbol_id
             )
             new_state.access_path = [AccessPoint(key=used_symbol.name, state_id=new_state.state_id)]
+        elif callable(getattr(self.loader, "is_namespace_decl", None)) and self.loader.is_namespace_decl(symbol_id):
+            new_state = State(
+                stmt_id = stmt_id,
+                source_symbol_id = symbol_id,
+                data_type = LIAN_INTERNAL.NAMESPACE_DECL,
+                state_type = STATE_TYPE_KIND.REGULAR,
+                value = symbol_id,
+            )
+            new_state.access_path = [AccessPoint(key=used_symbol.name, state_id=new_state.state_id)]
         elif self.loader.is_unit_id(symbol_id):
             new_state = State(
                 stmt_id = stmt_id,
@@ -475,8 +502,16 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         if frame.is_first_round[stmt_id]:
             change_flag = True
 
-        for used_symbol_pos, used_symbol_index in enumerate(status.used_symbols + status.implicitly_used_symbols):
-            used_symbol = frame.symbol_state_space[used_symbol_index]
+        all_used = status.used_symbols + status.implicitly_used_symbols if status.implicitly_used_symbols else status.used_symbols
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
+        for used_symbol_pos, used_symbol_index in enumerate(all_used):
+            used_symbol = (
+                space_list[used_symbol_index]
+                if (type(used_symbol_index) is int and 0 <= used_symbol_index < space_len)
+                else space[used_symbol_index]
+            )
             if not isinstance(used_symbol, Symbol):
                 continue
 
@@ -559,6 +594,17 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         return change_flag
 
     def get_next_stmts_for_state_analysis(self, stmt_id, symbol_graph):
+        succ = getattr(symbol_graph, "_succ", None)
+        if succ is not None:
+            nbrs = succ.get(stmt_id)
+            if not nbrs:
+                return set()
+            results = set()
+            for tmp_id in nbrs:
+                tmp_nbrs = succ.get(tmp_id)
+                if tmp_nbrs:
+                    results.update(tmp_nbrs)
+            return results
         if not symbol_graph.has_node(stmt_id):
             return set()
 
@@ -586,8 +632,16 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
     def adjust_computation_results(self, stmt_id, frame, status: StmtStatus, old_index_ceiling):
         available_state_defs = frame.state_bit_vector_manager.explain(status.in_state_bits)
-        for defined_symbol_index in [status.defined_symbol, *status.implicitly_defined_symbols]:
-            defined_symbol = frame.symbol_state_space[defined_symbol_index]
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
+        def_syms = [status.defined_symbol, *status.implicitly_defined_symbols] if status.implicitly_defined_symbols else (status.defined_symbol,)
+        for defined_symbol_index in def_syms:
+            defined_symbol = (
+                space_list[defined_symbol_index]
+                if (type(defined_symbol_index) is int and 0 <= defined_symbol_index < space_len)
+                else space[defined_symbol_index]
+            )
             if not isinstance(defined_symbol, Symbol):
                 continue
             adjusted_states = self.resolver.collect_newest_states_by_state_indexes(
@@ -666,13 +720,17 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
             return P2ResultFlag()
 
         # collect in state bits
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
         old_defined_symbol_states = set()
-        defined_symbol = frame.symbol_state_space[status.defined_symbol]
+        def_idx = status.defined_symbol
+        defined_symbol = space_list[def_idx] if (type(def_idx) is int and 0 <= def_idx < space_len) else space[def_idx]
         if isinstance(defined_symbol, Symbol):
             old_defined_symbol_states = defined_symbol.states
         old_status_defined_states = status.defined_states
         old_in_state_bits = status.in_state_bits
-        old_index_ceiling = frame.symbol_state_space.get_length()
+        old_index_ceiling = space_len
         old_implicitly_defined_symbols = status.implicitly_defined_symbols.copy()
         old_implicitly_used_symbols = status.implicitly_used_symbols.copy()
         status.in_state_bits = self.collect_in_state_bits(stmt_id, stmt, frame)
@@ -706,7 +764,10 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         new_out_states = self.update_out_states(stmt_id, frame, status, old_index_ceiling)
 
         new_defined_symbol_states = set()
-        if isinstance(defined_symbol := frame.symbol_state_space[status.defined_symbol], Symbol):
+        cur_def_idx = status.defined_symbol
+        cur_len = len(space_list)
+        defined_symbol = space_list[cur_def_idx] if (type(cur_def_idx) is int and 0 <= cur_def_idx < cur_len) else space[cur_def_idx]
+        if isinstance(defined_symbol, Symbol):
             new_defined_symbol_states = defined_symbol.states
 
         if new_out_states:
@@ -743,7 +804,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         while len(frame.stmt_worklist) != 0:
             if check_budget:
                 step_counter += 1
-                if (step_counter & 0xFF) == 0 and self._entry_budget_exhausted(
+                if (step_counter & 0x0F) == 0 and self._entry_budget_exhausted(
                     frame.method_id, frame.symbol_state_space
                 ):
                     break
@@ -791,7 +852,13 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 self.update_method_def_use_summary(stmt_id, frame)
 
             frame.stmt_worklist.pop()
-            frame.stmt_worklist.add(util.graph_successors(frame.cfg, stmt_id))
+            succ = getattr(frame.cfg, "_succ", None)
+            if succ is not None:
+                nbrs = succ.get(stmt_id)
+                if nbrs:
+                    frame.stmt_worklist.add(nbrs)
+            else:
+                frame.stmt_worklist.add(util.graph_successors(frame.cfg, stmt_id))
             frame.stmt_counters[stmt_id] += 1
             frame.is_first_round[stmt_id] = False
 
@@ -814,7 +881,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
 
             if not frame.has_been_inited:
-                if not self.options.quiet:
+                if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                     print(f"Analyzing <method {frame.method_id}>")
                 if self.init_compute_frame(frame, frame_stack) is None:
                     self.analyzed_method_list.add(frame.method_id)
@@ -827,7 +894,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 # create a new frame and add it to the stack
                 frame.interruption_flag = True
                 data:InterruptionData = result.interruption_data
-                if not self.options.quiet:
+                if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                     print(f"Interrupt! Now handle unsolved_callee_ids: {data.callee_ids}")
                 if len(data.callee_ids) != 0:
                     frame.stmts_with_symbol_update.add(data.call_stmt_id)
@@ -929,7 +996,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 if uu in unit_to_methods and uv in unit_to_methods and uu != uv:
                     comb.add_edge(uu, uv)
             comb_levels, comb_max_scc = _condense_levels(comb)
-            if comb_max_scc <= max(512, len(methods) // (num_workers * 2)) and len(comb_levels) <= 16:
+            if comb_max_scc <= max(512, len(methods) // (num_workers * 2)) and len(comb_levels) <= 6:
                 chosen_levels = comb_levels
 
         split_limit = max(512, len(methods) // 2)
@@ -943,13 +1010,40 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                     expanded.append(scc_units)
             final_levels.append(expanded)
 
+        max_levels = 6
+        if len(final_levels) > max_levels:
+            lvl_counts = [
+                sum(len(unit_to_methods[u]) for scc in lvl for u in scc)
+                for lvl in final_levels
+            ]
+            while len(final_levels) > max_levels:
+                best_i = min(
+                    range(len(final_levels) - 1),
+                    key=lambda i: lvl_counts[i] + lvl_counts[i + 1],
+                )
+                final_levels[best_i] = final_levels[best_i] + final_levels[best_i + 1]
+                lvl_counts[best_i] += lvl_counts[best_i + 1]
+                del final_levels[best_i + 1]
+                del lvl_counts[best_i + 1]
+
         return orphan_methods, final_levels, unit_to_methods
 
     def _merge_p2_worker_results(self, results):
         members_loader = self.loader._class_id_to_members_loader
-        tmpl_records = self.loader._method_summary_template_loader.method_summary_records
+        tmpl_loader = self.loader._method_summary_template_loader
+        if hasattr(tmpl_loader, "_ensure_restored"):
+            tmpl_loader._ensure_restored()
+        tmpl_records = tmpl_loader.method_summary_records
         du_loader = self.loader._method_def_use_summary_loader
+        if hasattr(du_loader, "_ensure_restored"):
+            du_loader._ensure_restored()
         du_records = du_loader.method_summary_records
+        for ldr in (tmpl_loader, du_loader):
+            cache = getattr(ldr, "_normalized_summary_cache", None)
+            if hasattr(cache, "clean"):
+                cache.clean()
+            elif isinstance(cache, dict):
+                cache.clear()
 
         written_class_ids_so_far = set()
         merged_conflicts = {}
@@ -978,8 +1072,14 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
 
             self.analyzed_method_list.update(res["new_analyzed"])
             self._p2_total_methods_set.update(res["new_analyzed"])
-            tmpl_records.update(res["summary_templates"])
-            du_records.update(res["def_use_summaries"])
+            if res["summary_templates"]:
+                tmpl_records.update(res["summary_templates"])
+                tmpl_loader._missing_ids.difference_update(res["summary_templates"].keys())
+                tmpl_loader._dirty = True
+            if res["def_use_summaries"]:
+                du_records.update(res["def_use_summaries"])
+                du_loader._missing_ids.difference_update(res["def_use_summaries"].keys())
+                du_loader._dirty = True
             for u, v, w in res["call_graph_edges"]:
                 self.call_graph.add_edge(u, v, w)
             if res["next_state_id"] > max_next_state_id:

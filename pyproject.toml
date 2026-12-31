@@ -44,3 +44,18 @@ include = ["lian*"]
 
 [tool.setuptools.package-data]
 lian = ["externs/**/*", "events/**/*"]
+
+[tool.setuptools.data-files]
+"share/lian/default_settings" = [
+    "default_settings/entry.yaml",
+    "default_settings/icall.yaml",
+    "default_settings/propagation.yaml",
+    "default_settings/sink.yaml",
+    "default_settings/source.yaml",
+    "default_settings/README.md",
+]
+"share/lian/lib/linux_x86_64" = [
+    "lib/linux_x86_64/abc.so",
+    "lib/linux_x86_64/smali.so",
+    "lib/linux_x86_64/llvm.so",
+]

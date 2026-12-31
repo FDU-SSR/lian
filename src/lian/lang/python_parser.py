@@ -147,19 +147,72 @@ class Parser(common_parser.Parser):
             "none",
         ]
 
-    def function_definition(self, node: Node, statements: list):
+    def _extract_decorator_attrs(self, node: Node) -> tuple[list[str], tuple[int, int]]:
         modifiers = []
+        seen = set()
+        decorator_point = node.start_point
         parent = node.parent
-
-        decorator_point, start_col = node.start_point
-        if parent.type == "decorated_definition":
+        if parent is not None and parent.type == "decorated_definition":
             decorator_nodes = self.find_children_by_type(parent, "decorator")
-            first_decorator = decorator_nodes[0]
-            decorator_point, start_col = first_decorator.start_point
+            if decorator_nodes:
+                decorator_point = decorator_nodes[0].start_point
+            sec_kw_keys = {
+                "dependencies", "permission_classes", "permissions",
+                "roles", "methods", "login_url", "raise_exception",
+            }
             for decorator_node in decorator_nodes:
-                identifier_node = self.find_child_by_type(decorator_node, "identifier")
-                identifier = self.read_node_text(identifier_node)
-                modifiers.append(identifier)
+                expr = None
+                for ch in decorator_node.named_children:
+                    if ch.type == "comment":
+                        continue
+                    expr = ch
+                    break
+                if expr is None:
+                    continue
+                label = ""
+                if expr.type == "identifier":
+                    label = self.read_node_text(expr).strip()
+                elif expr.type == "attribute":
+                    label = "".join(self.read_node_text(expr).split())
+                elif expr.type == "call":
+                    fn_node = self.find_child_by_field(expr, "function")
+                    fn_name = "".join(self.read_node_text(fn_node).split()) if fn_node is not None else ""
+                    args_node = self.find_child_by_field(expr, "arguments")
+                    arg_parts: list[str] = []
+                    if args_node is not None:
+                        for arg_ch in args_node.named_children:
+                            if arg_ch.type == "comment":
+                                continue
+                            if arg_ch.type in ("identifier", "attribute"):
+                                val = "".join(self.read_node_text(arg_ch).split()).replace(",", "|")
+                                if val:
+                                    arg_parts.append(val)
+                            elif arg_ch.type in ("list", "tuple"):
+                                elems = [
+                                    "".join(self.read_node_text(el).split()).replace(",", "|")
+                                    for el in arg_ch.named_children
+                                    if el.type in ("identifier", "attribute", "call")
+                                ]
+                                if elems:
+                                    arg_parts.append("|".join(elems[:4]))
+                            elif arg_ch.type == "keyword_argument":
+                                kw_name_node = self.find_child_by_field(arg_ch, "name")
+                                kw_val_node = self.find_child_by_field(arg_ch, "value")
+                                kw_name = self.read_node_text(kw_name_node).strip() if kw_name_node is not None else ""
+                                if kw_name in sec_kw_keys and kw_val_node is not None:
+                                    kw_val = "".join(self.read_node_text(kw_val_node).split()).replace(",", "|")
+                                    arg_parts.append(f"{kw_name}={kw_val}")
+                    arg_hint = "|".join(arg_parts[:4])
+                    label = f"{fn_name}:{arg_hint}"[:160] if arg_hint else fn_name
+                else:
+                    label = " ".join(self.read_node_text(expr).replace("@", "").replace(",", " ").split())[:160]
+                if label and label not in seen:
+                    seen.add(label)
+                    modifiers.append(label)
+        return modifiers, decorator_point
+
+    def function_definition(self, node: Node, statements: list):
+        modifiers, (decorator_point, start_col) = self._extract_decorator_attrs(node)
 
         if node.named_child_count > 0 and self.read_node_text(node.children[0]) == "async":
             modifiers.append("async")
@@ -350,7 +403,8 @@ class Parser(common_parser.Parser):
     def class_definition(self, node: Node, statements: list):
         gir_node = {}
 
-        gir_node["attrs"] = []
+        class_attrs, _ = self._extract_decorator_attrs(node)
+        gir_node["attrs"] = class_attrs
         gir_node["methods"] = []
         gir_node["fields"] = []
         gir_node["supers"] = []

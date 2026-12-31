@@ -17,7 +17,27 @@ class StackFrame:
     visible_vars: frozenset = dataclasses.field(default_factory=frozenset)
 
 
-def _collect_scope_declared_names(stmts):
+def _collect_nested_var_names(stmts, names):
+    for stmt in stmts or ():
+        if not isinstance(stmt, dict) or not stmt:
+            continue
+        key = next(iter(stmt))
+        value = stmt[key]
+        if not isinstance(value, dict):
+            continue
+        if key == "variable_decl":
+            attrs = value.get("attrs") or ()
+            if "var" in attrs:
+                name = value.get("name") or value.get("target")
+                if isinstance(name, str) and name:
+                    names.add(name)
+        elif key.endswith("_stmt") or key == "catch_clause":
+            for sub_key, sub_val in value.items():
+                if sub_key.endswith("body") and isinstance(sub_val, list) and sub_val:
+                    _collect_nested_var_names(sub_val, names)
+
+
+def _collect_scope_declared_names(stmts, include_nested_vars=False):
     names = set()
     for stmt in stmts or ():
         if not isinstance(stmt, dict) or not stmt:
@@ -37,6 +57,10 @@ def _collect_scope_declared_names(stmts):
                 names.add(alias)
             elif isinstance(name, str) and name:
                 names.add(name.split(".")[0])
+        elif include_nested_vars and (key.endswith("_stmt") or key == "catch_clause"):
+            for sub_key, sub_val in value.items():
+                if sub_key.endswith("body") and isinstance(sub_val, list) and sub_val:
+                    _collect_nested_var_names(sub_val, names)
     return frozenset(names)
 
 def remove_unnecessary_tmp_variables(data: EventData):
@@ -165,7 +189,7 @@ def adjust_variable_decls(data: EventData):
     is_python_like = data.lang in ["python", "abc"] # Special handling for Python and ABC languages
     is_javascript = data.lang == "javascript"
     global_stmts_to_insert = []
-    global_declared = set(_collect_scope_declared_names(out_data)) if is_javascript else set()
+    global_declared = set(_collect_scope_declared_names(out_data, include_nested_vars=True)) if is_javascript else set()
 
     stack = [StackFrame(stmts=out_data, visible_vars=frozenset(global_declared))]
 
@@ -201,7 +225,7 @@ def adjust_variable_decls(data: EventData):
             parent_visible = frame.visible_vars | frozenset(frame.variables.keys())
             for sub_key in ["methods", "fields", "nested"]:
                 if sub_key in value and value[sub_key]:
-                    sub_visible = parent_visible | _collect_scope_declared_names(value[sub_key]) if is_javascript else parent_visible
+                    sub_visible = parent_visible | _collect_scope_declared_names(value[sub_key], include_nested_vars=True) if is_javascript else parent_visible
                     sub_frames.append(StackFrame(stmts=value[sub_key], visible_vars=sub_visible))
 
         elif key == "method_decl":
@@ -217,7 +241,7 @@ def adjust_variable_decls(data: EventData):
             if "body" in value and value["body"]:
                 parent_visible = frame.visible_vars | frozenset(frame.variables.keys())
                 if is_javascript:
-                    sub_visible = parent_visible | frozenset(method_vars.keys()) | _collect_scope_declared_names(value["body"])
+                    sub_visible = parent_visible | frozenset(method_vars.keys()) | _collect_scope_declared_names(value["body"], include_nested_vars=True)
                 else:
                     sub_visible = parent_visible
                 sub_frames.append(StackFrame(stmts=value["body"], variables=method_vars, visible_vars=sub_visible))
@@ -250,12 +274,14 @@ def adjust_variable_decls(data: EventData):
 
         elif key.endswith("_stmt"):
             parent_visible = frame.visible_vars | frozenset(frame.variables.keys())
+            if is_javascript and key == "for_stmt" and isinstance(value.get("init_body"), list):
+                parent_visible = parent_visible | _collect_scope_declared_names(value["init_body"])
             for sub_key, sub_val in value.items():
                 if sub_key.endswith("body") and isinstance(sub_val, list) and sub_val:
                     # Python/ABC: Declarations within blocks are ultimately hoisted to the top level of the function/class, sharing the same collector.
                     # Other languages: Each block is hoisted to its own beginning, requiring a new collector.
                     next_collector = frame.hoist_collector if is_python_like else []
-                    sub_visible = parent_visible | _collect_scope_declared_names(sub_val) if is_javascript else parent_visible
+                    sub_visible = parent_visible | _collect_scope_declared_names(sub_val, include_nested_vars=True) if is_javascript else parent_visible
                     sub_frames.append(StackFrame(
                         stmts=sub_val, 
                         variables=frame.variables, 

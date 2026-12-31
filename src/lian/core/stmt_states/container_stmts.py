@@ -902,16 +902,18 @@ class ContainerStmtsMixin:
         receiver_symbol.states.add(receiver_state_index)
 
     def field_read_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
+        space = self.frame.symbol_state_space
+        space_list = space.space
         receiver_symbol_index = status.used_symbols[0]
         field_index = status.used_symbols[1]
-        receiver_symbol: Symbol = self.frame.symbol_state_space[receiver_symbol_index]
-        field_symbol: Symbol = self.frame.symbol_state_space[field_index]
+        receiver_symbol: Symbol = space_list[receiver_symbol_index] if (type(receiver_symbol_index) is int and 0 <= receiver_symbol_index < len(space_list)) else space[receiver_symbol_index]
+        field_symbol: Symbol = space_list[field_index] if (type(field_index) is int and 0 <= field_index < len(space_list)) else space[field_index]
         if not isinstance(receiver_symbol, Symbol):  # TODO: 暂时未处理<string>.format的形式
             return
         receiver_states = self.read_used_states(receiver_symbol_index, in_states)
         field_states = self.read_used_states(field_index, in_states)
         defined_symbol_index = status.defined_symbol
-        defined_symbol = self.frame.symbol_state_space[defined_symbol_index]
+        defined_symbol = space_list[defined_symbol_index] if (type(defined_symbol_index) is int and 0 <= defined_symbol_index < len(space_list)) else space[defined_symbol_index]
         if not isinstance(defined_symbol, Symbol):
             return P2ResultFlag()
 
@@ -945,13 +947,13 @@ class ContainerStmtsMixin:
 
         for receiver_state_index in receiver_states:
             each_defined_states = set()
-            each_receiver_state = self.frame.symbol_state_space[receiver_state_index]
+            each_receiver_state = space_list[receiver_state_index] if (type(receiver_state_index) is int and 0 <= receiver_state_index < len(space_list)) else space[receiver_state_index]
             if not isinstance(each_receiver_state, State):
                 continue
             if isinstance(receiver_symbol, Symbol):
                 self.tag_key_state_flag(stmt_id, receiver_symbol.symbol_id, receiver_state_index)
             for each_field_state_index in field_states:
-                each_field_state = self.frame.symbol_state_space[each_field_state_index]
+                each_field_state = space_list[each_field_state_index] if (type(each_field_state_index) is int and 0 <= each_field_state_index < len(space_list)) else space[each_field_state_index]
                 if not isinstance(each_field_state, State):
                     continue
 
@@ -1009,7 +1011,10 @@ class ContainerStmtsMixin:
 
                 elif self.is_state_a_class_decl(each_receiver_state):
                     first_found_class_id = -1  # 记录从下往上找到该方法的第一个class_id。最后只返回该class中所有的同名方法，不继续向上找。
-                    class_methods = self.loader.get_methods_in_class(each_receiver_state.value)
+                    class_id_val = each_receiver_state.value
+                    if isinstance(class_id_val, str) and class_id_val.lstrip("-").isdigit():
+                        class_id_val = int(class_id_val)
+                    class_methods = self.loader.get_methods_in_class(class_id_val)
                     if class_methods:
                         for method in class_methods:
                             if method.name == field_name:
@@ -1038,6 +1043,14 @@ class ContainerStmtsMixin:
                                 )
                                 self.update_access_path_state_id(state_index)
                                 each_defined_states.add(state_index)
+
+                elif each_receiver_state.data_type == LIAN_INTERNAL.NAMESPACE_DECL:
+                    ns_states = self._resolve_namespace_member_states(
+                        stmt_id, status, each_receiver_state, field_name
+                    )
+                    if ns_states:
+                        each_defined_states.update(ns_states)
+                        continue
 
                 # 创建一个新的receiver_symbol，只创建一次。并将更新后的receiver_states赋给它
                 self.change_field_read_receiver_state(

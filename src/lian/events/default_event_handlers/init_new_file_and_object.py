@@ -94,13 +94,18 @@ def init_new_object(data: EventData):
             continue
 
         callee_method_list = []
-        if loader.is_method_decl(each_type_state.value):
-            callee_method_list.append(each_type_state.value)
-            type_name = loader.convert_method_id_to_method_name(each_type_state.value)
+        raw_type_val = each_type_state.value
+        if isinstance(raw_type_val, str) and raw_type_val.lstrip("-").isdigit():
+            type_val = int(raw_type_val)
+        else:
+            type_val = raw_type_val
+        if loader.is_method_decl(type_val):
+            callee_method_list.append(type_val)
+            type_name = loader.convert_method_id_to_method_name(type_val)
 
-        elif loader.is_class_decl(each_type_state.value) or each_type_state.data_type == LIAN_INTERNAL.THIS:
-            methods_in_class = loader.get_methods_in_class(each_type_state.value)
-            type_name = loader.convert_class_id_to_class_name(each_type_state.value)
+        elif loader.is_class_decl(type_val) or each_type_state.data_type == LIAN_INTERNAL.THIS:
+            methods_in_class = loader.get_methods_in_class(type_val)
+            type_name = loader.convert_class_id_to_class_name(type_val)
             if each_type_state.data_type == LIAN_INTERNAL.THIS:
                 method_id = loader.convert_stmt_id_to_method_id(stmt_id)
                 class_id = loader.convert_method_id_to_class_id(method_id)

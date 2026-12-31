@@ -63,6 +63,7 @@ class Lian:
         }
 
         self.set_workspace_dir_flag = False
+        self._saved_budget_config = None
 
     def parse_cmds(self, **custom_options):
         self.options = self.args_parser.init().parse_cmds()
@@ -85,10 +86,31 @@ class Lian:
                     if hasattr(self.options, key):
                         setattr(self.options, key, value)
 
+        if self._saved_budget_config is None:
+            self._saved_budget_config = (
+                config.COMPLETE_SFG_DUMP_FLAG,
+                config.ENABLE_CONTEXT_BUDGET,
+                config.MAX_ENTRY_SECONDS,
+                config.MAX_GLOBAL_ANALYSIS_SECONDS,
+                config.MAX_TOTAL_CONTEXT,
+            )
         config.COMPLETE_SFG_DUMP_FLAG = self.options.complete_graph
         config.ENABLE_CONTEXT_BUDGET = getattr(
             self.options, "enable_context_budget", False
         )
+        max_entry_sec = int(getattr(self.options, "max_entry_seconds", 0) or 0)
+        if max_entry_sec > 0:
+            config.MAX_ENTRY_SECONDS = max_entry_sec
+        max_global_sec = int(getattr(self.options, "max_global_seconds", 0) or 0)
+        if max_global_sec <= 0:
+            env_global = os.environ.get("LIAN_MAX_GLOBAL_SECONDS", "").strip()
+            if env_global.isdigit():
+                max_global_sec = int(env_global)
+        if max_global_sec > 0:
+            config.MAX_GLOBAL_ANALYSIS_SECONDS = max_global_sec
+        max_total_ctx = int(getattr(self.options, "max_total_context", 0) or 0)
+        if max_total_ctx > 0:
+            config.MAX_TOTAL_CONTEXT = max_total_ctx
         
         return self
 
@@ -219,21 +241,31 @@ class Lian:
         return self
 
     def run(self):
-        self.parse_cmds().init_submodules()
-
-        text_output = (
-            not self.options.quiet
-            and getattr(self.options, "output_format", "text") == "text"
-        )
-        if text_output:
-            if getattr(self.options, "_auto_detected_lang", False):
-                print(f"Auto-detected languages: {', '.join(self.options.lang)}")
-            print("Start analysis...")
+        self.parse_cmds()
 
         try:
+            self.init_submodules()
+            text_output = (
+                not self.options.quiet
+                and getattr(self.options, "output_format", "text") == "text"
+            )
+            if text_output:
+                if getattr(self.options, "_auto_detected_lang", False):
+                    print(f"Auto-detected languages: {', '.join(self.options.lang)}")
+                print("Start analysis...")
             self.dispatch_command()
         finally:
             UnitLevelIncrementalChecker.close_instance()
+            saved = getattr(self, "_saved_budget_config", None)
+            if saved is not None:
+                (
+                    config.COMPLETE_SFG_DUMP_FLAG,
+                    config.ENABLE_CONTEXT_BUDGET,
+                    config.MAX_ENTRY_SECONDS,
+                    config.MAX_GLOBAL_ANALYSIS_SECONDS,
+                    config.MAX_TOTAL_CONTEXT,
+                ) = saved
+                self._saved_budget_config = None
 
         if text_output:
             print("\nThe analysis is done. Please check the output folder: " + os.path.abspath(self.options.workspace))

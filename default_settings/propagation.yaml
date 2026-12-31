@@ -4,7 +4,7 @@
 - lang: python
   rules:
     - operation: assign_stmt
-      src: operand1
+      src: operand
       dst: ["%target"]
     - operation: field_read
       src: receiver
@@ -54,6 +54,18 @@
     - operation: call_stmt
       name: int
       unset: true
+    - operation: object_call_stmt
+      name: os.path.commonpath
+      unset: true
+    - operation: object_call_stmt
+      name: os.path.basename
+      unset: true
+    - operation: object_call_stmt
+      name: bleach.clean
+      unset: true
+    - operation: object_call_stmt
+      name: werkzeug.utils.secure_filename
+      unset: true
 
 - lang: javascript
   rules:
@@ -66,6 +78,21 @@
     - operation: object_call_stmt
       name: DOMPurify.sanitize
       unset: true
+    - operation: object_call_stmt
+      name: path.basename
+      unset: true
+    - operation: object_call_stmt
+      name: path.relative
+      unset: true
+    - operation: object_call_stmt
+      name: validator.escape
+      unset: true
+    - operation: call_stmt
+      name: parseInt
+      unset: true
+    - operation: call_stmt
+      name: Number
+      unset: true
 
 - lang: typescript
   rules:
@@ -77,6 +104,21 @@
       unset: true
     - operation: object_call_stmt
       name: DOMPurify.sanitize
+      unset: true
+    - operation: object_call_stmt
+      name: path.basename
+      unset: true
+    - operation: object_call_stmt
+      name: path.relative
+      unset: true
+    - operation: object_call_stmt
+      name: validator.escape
+      unset: true
+    - operation: call_stmt
+      name: parseInt
+      unset: true
+    - operation: call_stmt
+      name: Number
       unset: true
 
 - lang: java
@@ -96,6 +138,21 @@
     - operation: object_call_stmt
       name: url.QueryEscape
       unset: true
+    - operation: object_call_stmt
+      name: filepath.Base
+      unset: true
+    - operation: object_call_stmt
+      name: filepath.Rel
+      unset: true
+    - operation: object_call_stmt
+      name: strconv.Atoi
+      unset: true
+    - operation: object_call_stmt
+      name: strconv.ParseInt
+      unset: true
+    - operation: object_call_stmt
+      name: strconv.ParseFloat
+      unset: true
 
 - lang: php
   rules:
@@ -107,4 +164,115 @@
       unset: true
     - operation: call_stmt
       name: intval
+      unset: true
+    - operation: call_stmt
+      name: basename
+      unset: true
+    - operation: call_stmt
+      name: htmlentities
+      unset: true
+    - operation: call_stmt
+      name: escapeshellcmd
+      unset: true
+    - operation: call_stmt
+      name: floatval
+      unset: true
+    - operation: call_stmt
+      name: filter_var
+      unset: true
+
+- lang: ruby
+  rules:
+    - operation: object_call_stmt
+      name: Shellwords.escape
+      unset: true
+    - operation: object_call_stmt
+      name: ERB::Util.html_escape
+      unset: true
+    - operation: object_call_stmt
+      name: ERB::Util.h
+      unset: true
+    - operation: object_call_stmt
+      name: CGI.escapeHTML
+      unset: true
+    - operation: object_call_stmt
+      name: CGI.escape
+      unset: true
+    - operation: object_call_stmt
+      name: File.basename
+      unset: true
+
+- lang: rust
+  rules:
+    - operation: object_call_stmt
+      name: html_escape.encode_text
+      unset: true
+    - operation: object_call_stmt
+      name: shell_escape.escape
+      unset: true
+    - operation: object_call_stmt
+      name: Path.strip_prefix
+      unset: true
+    - operation: object_call_stmt
+      name: Path.file_name
+      unset: true
+
+- lang: cpp
+  rules:
+    - operation: call_stmt
+      name: atoi
+      unset: true
+    - operation: call_stmt
+      name: atol
+      unset: true
+    - operation: call_stmt
+      name: atoll
+      unset: true
+    - operation: call_stmt
+      name: strtol
+      unset: true
+    - operation: call_stmt
+      name: strtoul
+      unset: true
+    - operation: call_stmt
+      name: strtoll
+      unset: true
+    - operation: call_stmt
+      name: strtoull
+      unset: true
+    - operation: call_stmt
+      name: strtod
+      unset: true
+    - operation: call_stmt
+      name: strtof
+      unset: true
+    - operation: object_call_stmt
+      name: std.stoi
+      unset: true
+    - operation: object_call_stmt
+      name: std.stol
+      unset: true
+    - operation: object_call_stmt
+      name: std.stoll
+      unset: true
+    - operation: object_call_stmt
+      name: std.stoul
+      unset: true
+    - operation: object_call_stmt
+      name: std.stoull
+      unset: true
+    - operation: object_call_stmt
+      name: std.stof
+      unset: true
+    - operation: object_call_stmt
+      name: std.stod
+      unset: true
+    - operation: object_call_stmt
+      name: std.stold
+      unset: true
+    - operation: object_call_stmt
+      name: std.atoi
+      unset: true
+    - operation: object_call_stmt
+      name: std.strtol
       unset: true

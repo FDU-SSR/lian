@@ -27,25 +27,41 @@ class SummaryResolutionMixin:
         access_path = state.access_path.copy()
         caller_symbol_state_space = caller_frame.symbol_state_space
 
-        if self.loader.is_class_decl(state_symbol_id) or self.loader.is_method_decl(state_symbol_id):
+        if (
+            self.loader.is_class_decl(state_symbol_id)
+            or self.loader.is_method_decl(state_symbol_id)
+            or (callable(getattr(self.loader, "is_namespace_decl", None)) and self.loader.is_namespace_decl(state_symbol_id))
+        ):
             return
 
         # 若anything的source是callee参数。
         if self.loader.is_parameter_decl_of_method(state_symbol_id, callee_id):
             if set_to_update is None or deferred_index_updates is None:
                 return
-            # 收集初始的arg_indexes
-            arg_state_indexes = set()
-            call_site = CallSite(caller_frame.method_id, stmt_id, callee_id)
-            if caller_frame.stmt_state_analysis.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
-                parameter_mapping_list = self.loader.get_parameter_mapping_p2(call_site)
-            else:
-                parameter_mapping_list = self.loader.get_parameter_mapping_p3(call_site)
-            if util.is_empty(parameter_mapping_list):
+            # 收集初始的arg_indexes（按 call site 缓存映射，避免重复查询 loader）
+            phase_id = caller_frame.stmt_state_analysis.analysis_phase_id
+            pm_cache = getattr(self, "_param_mapping_cache", None)
+            if pm_cache is None:
+                pm_cache = self._param_mapping_cache = {}
+            pm_key = (caller_frame.method_id, stmt_id, callee_id, phase_id)
+            param_map = pm_cache.get(pm_key)
+            if param_map is None:
+                call_site = CallSite(caller_frame.method_id, stmt_id, callee_id)
+                if phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
+                    parameter_mapping_list = self.loader.get_parameter_mapping_p2(call_site)
+                else:
+                    parameter_mapping_list = self.loader.get_parameter_mapping_p3(call_site)
+                param_map = {}
+                if not util.is_empty(parameter_mapping_list):
+                    for each_mapping in parameter_mapping_list:
+                        param_map.setdefault(each_mapping.parameter_symbol_id, set()).add(
+                            each_mapping.arg_index_in_space
+                        )
+                pm_cache[pm_key] = param_map
+            if not param_map:
                 return
-            for each_mapping in parameter_mapping_list:
-                if each_mapping.parameter_symbol_id == state_symbol_id:
-                    arg_state_indexes.add(each_mapping.arg_index_in_space)
+            raw_arg_indexes = param_map.get(state_symbol_id)
+            arg_state_indexes = raw_arg_indexes.copy() if raw_arg_indexes else set()
             deferred_index_update = DeferredIndexUpdate(
                 state_index = state_index, state_symbol_id = state_symbol_id, stmt_id = stmt_id,
                 arg_state_indexes = arg_state_indexes, access_path = access_path, set_to_update = set_to_update
@@ -68,11 +84,19 @@ class SummaryResolutionMixin:
 
         if state_symbol_id not in caller_frame.defined_symbols:
             return
-        source_state_indexes = self.get_latest_source_state_indexes(caller_frame, state_symbol_id)
-        if not source_state_indexes:
-            return
-
-        accessed_states = self.get_state_from_path(caller_symbol_state_space, access_path, source_state_indexes)
+        ext_cache = getattr(self, "_ext_anything_cache", None)
+        if ext_cache is None:
+            ext_cache = self._ext_anything_cache = {}
+        ext_key = (caller_frame.method_id, stmt_id, state_index)
+        accessed_states = ext_cache.get(ext_key)
+        if accessed_states is None:
+            source_state_indexes = self.get_latest_source_state_indexes(caller_frame, state_symbol_id)
+            if not source_state_indexes:
+                ext_cache[ext_key] = ()
+                return
+            resolved = self.get_state_from_path(caller_symbol_state_space, access_path, source_state_indexes)
+            accessed_states = frozenset(resolved) if resolved else ()
+            ext_cache[ext_key] = accessed_states
         if accessed_states:
             set_to_update.discard(state_index)
             set_to_update.update(accessed_states)
@@ -80,6 +104,8 @@ class SummaryResolutionMixin:
 
     def reset_ras_result_cache(self):
         self.ras_result_cache = {}
+        self._param_mapping_cache = {}
+        self._ext_anything_cache = {}
 
     @static_vars(processing_list = set)
     def resolve_anything_with_same_src_symbol_in_summary_generation(
@@ -109,6 +135,27 @@ class SummaryResolutionMixin:
                     deferred_index_updates.add(deferred_index_update)
             return None
         processing.add(state_identifier)
+
+        raw_space = getattr(caller_frame.symbol_state_space, "space", None)
+        space_len = len(raw_space) if raw_space is not None else 0
+        has_anything_child = False
+        for field_indexes in state.fields.values():
+            for field_index in field_indexes:
+                if field_index < 0:
+                    continue
+                if raw_space is not None and type(field_index) is int:
+                    field_state = raw_space[field_index] if field_index < space_len else None
+                else:
+                    field_state = caller_frame.symbol_state_space[field_index]
+                if isinstance(field_state, State) and field_state.state_type == STATE_TYPE_KIND.ANYTHING:
+                    has_anything_child = True
+                    break
+            if has_anything_child:
+                break
+        if not has_anything_child:
+            processing.discard(state_identifier)
+            self.ras_result_cache[state_index] = state_index
+            return state_index
 
         created_state = state.copy(stmt_id)
         change_flag = False

@@ -298,7 +298,7 @@ class ExternSystem:
                 if 0 < sym_pos < len(status.used_symbols):
                     arg_symbol = frame.symbol_state_space[status.used_symbols[sym_pos]]
                     if isinstance(arg_symbol, Symbol):
-                        if rule.unset and not src_state_indexes:
+                        if rule.unset:
                             clean_idx = state_analysis.create_state_and_add_space(
                                 status, stmt_id, source_symbol_id=arg_symbol.symbol_id
                             )
@@ -317,13 +317,15 @@ class ExternSystem:
                     )
                     new_r_state = frame.symbol_state_space[new_r_idx]
                     if isinstance(new_r_state, State):
-                        if rule.unset and not src_state_indexes:
+                        if rule.unset:
                             new_r_state.tangping_elements.clear()
+                            new_r_state.fields.clear()
+                            new_r_state.array.clear()
                         else:
                             new_r_state.tangping_elements.update(src_state_indexes)
                     status.defined_states.add(new_r_idx)
             elif each_dst_item.kind == CONFIG_ITEM_Kind.RETURN and isinstance(defined_symbol, Symbol):
-                if rule.unset and not src_state_indexes:
+                if rule.unset:
                     clean_idx = state_analysis.create_state_and_add_space(
                         status, stmt_id, source_symbol_id=defined_symbol.symbol_id
                     )

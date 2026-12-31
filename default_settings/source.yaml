@@ -37,6 +37,60 @@
       name: request.body
     - operation: field_read
       name: request.query_params
+    - operation: field_read
+      name: request.files
+    - operation: field_read
+      name: request.headers
+    - operation: field_read
+      name: request.cookies
+    - operation: field_read
+      name: request.path
+    - operation: field_read
+      name: request.url
+    - operation: field_read
+      name: request.values
+    - operation: object_call_stmt
+      name: request.headers.get
+    - operation: object_call_stmt
+      name: request.cookies.get
+    - operation: field_read
+      name: cherrypy.request.params
+    - operation: field_read
+      name: cherrypy.request.headers
+    - operation: field_read
+      name: cherrypy.request.body
+    - operation: field_read
+      name: cherrypy.request.cookie
+    - operation: field_read
+      name: request.GET
+    - operation: field_read
+      name: request.POST
+    - operation: field_read
+      name: request.META
+    - operation: field_read
+      name: request.path_params
+    - operation: field_read
+      name: request.rel_url
+    - operation: field_read
+      name: request.match_info
+    - operation: field_read
+      name: REQUEST.form
+    - operation: object_call_stmt
+      name: request.post
+    - operation: object_call_stmt
+      name: request.text
+    - operation: object_call_stmt
+      name: request.read
+    - operation: object_call_stmt
+      name: self.get_argument
+    - operation: object_call_stmt
+      name: self.get_query_argument
+    - operation: object_call_stmt
+      name: self.get_body_argument
+    - operation: object_call_stmt
+      name: self.get_arguments
+    - operation: object_call_stmt
+      name: REQUEST.get
 
 - lang: javascript
   rules:
@@ -52,6 +106,18 @@
       name: req.headers
     - operation: field_read
       name: req.cookies
+    - operation: field_read
+      name: req.originalUrl
+    - operation: field_read
+      name: req.url
+    - operation: field_read
+      name: req.path
+    - operation: field_read
+      name: req.files
+    - operation: object_call_stmt
+      name: req.get
+    - operation: object_call_stmt
+      name: req.header
     - operation: field_read
       name: window.location
     - operation: field_read
@@ -73,6 +139,18 @@
       name: req.headers
     - operation: field_read
       name: req.cookies
+    - operation: field_read
+      name: req.originalUrl
+    - operation: field_read
+      name: req.url
+    - operation: field_read
+      name: req.path
+    - operation: field_read
+      name: req.files
+    - operation: object_call_stmt
+      name: req.get
+    - operation: object_call_stmt
+      name: req.header
     - operation: field_read
       name: window.location
     - operation: field_read
@@ -115,6 +193,32 @@
       name: c.Param
     - operation: object_call_stmt
       name: c.PostForm
+    - operation: object_call_stmt
+      name: c.ShouldBindJSON
+    - operation: object_call_stmt
+      name: c.BindJSON
+    - operation: object_call_stmt
+      name: c.GetHeader
+    - operation: object_call_stmt
+      name: c.FormFile
+    - operation: object_call_stmt
+      name: c.DefaultQuery
+    - operation: object_call_stmt
+      name: c.GetRawData
+    - operation: object_call_stmt
+      name: c.PostFormMap
+    - operation: object_call_stmt
+      name: r.PostFormValue
+    - operation: object_call_stmt
+      name: r.Cookie
+    - operation: object_call_stmt
+      name: c.Cookie
+    - operation: field_read
+      name: r.URL.Path
+    - operation: field_read
+      name: c.Request.Header
+    - operation: field_read
+      name: r.Body
 
 - lang: php
   rules:
@@ -122,14 +226,34 @@
       name: source
     - operation: call_stmt
       name: getenv
-    - operation: field_read
+    - operation: array_read
       name: $_GET
-    - operation: field_read
+    - operation: array_read
       name: $_POST
-    - operation: field_read
+    - operation: array_read
       name: $_REQUEST
-    - operation: field_read
+    - operation: array_read
       name: $_COOKIE
+    - operation: array_read
+      name: $_FILES
+    - operation: array_read
+      name: $_SERVER
+    - operation: object_call_stmt
+      name: $request.input
+    - operation: object_call_stmt
+      name: $request.query
+    - operation: object_call_stmt
+      name: $request.all
+    - operation: object_call_stmt
+      name: $request.file
+    - operation: object_call_stmt
+      name: $request.header
+    - operation: object_call_stmt
+      name: $request.cookie
+    - operation: object_call_stmt
+      name: $request.post
+    - operation: object_call_stmt
+      name: $request.get
 
 - lang: c
   rules:
@@ -161,6 +285,88 @@
     - operation: call_stmt
       name: scanf
     - operation: call_stmt
+      name: fscanf
+    - operation: call_stmt
       name: read
     - operation: call_stmt
+      name: pread
+    - operation: call_stmt
       name: recv
+    - operation: call_stmt
+      name: recvfrom
+    - operation: call_stmt
+      name: recvmsg
+    - operation: call_stmt
+      name: getline
+    - operation: call_stmt
+      name: SSL_read
+    - operation: call_stmt
+      name: BIO_read
+    - operation: object_call_stmt
+      name: std.getenv
+    - operation: object_call_stmt
+      name: std.getline
+    - operation: object_call_stmt
+      name: cin.getline
+    - operation: object_call_stmt
+      name: cin.get
+    - operation: object_call_stmt
+      name: cin.read
+
+- lang: ruby
+  rules:
+    - operation: call_stmt
+      name: source
+    - operation: call_stmt
+      name: gets
+    - operation: array_read
+      name: params
+    - operation: object_call_stmt
+      name: request.params
+    - operation: field_read
+      name: request.body
+    - operation: field_read
+      name: request.headers
+    - operation: field_read
+      name: request.raw_post
+    - operation: field_read
+      name: request.query_parameters
+    - operation: field_read
+      name: request.cookies
+    - operation: field_read
+      name: request.path
+    - operation: field_read
+      name: request.fullpath
+    - operation: array_read
+      name: ENV
+
+- lang: rust
+  rules:
+    - operation: call_stmt
+      name: source
+    - operation: object_call_stmt
+      name: env.var
+    - operation: object_call_stmt
+      name: env.args
+    - operation: object_call_stmt
+      name: req.query_string
+    - operation: object_call_stmt
+      name: req.headers
+    - operation: object_call_stmt
+      name: web.Query
+    - operation: object_call_stmt
+      name: web.Path
+    - operation: object_call_stmt
+      name: web.Json
+    - operation: object_call_stmt
+      name: web.Form
+    - operation: object_call_stmt
+      name: web.Bytes
+    - operation: object_call_stmt
+      name: req.match_info
+    - operation: object_call_stmt
+      name: req.uri
+    - operation: object_call_stmt
+      name: req.path
+    - operation: object_call_stmt
+      name: req.cookie

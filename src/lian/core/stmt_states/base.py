@@ -6,6 +6,7 @@ from lian.config import config
 from lian.config.constants import (
     ANALYSIS_PHASE_ID,
     LIAN_INTERNAL,
+    LIAN_SYMBOL_KIND,
     SFG_EDGE_KIND,
     SFG_NODE_KIND,
     STATE_TYPE_KIND,
@@ -194,17 +195,23 @@ class StmtStatesBase:
 
     def _find_subsuming_state_index(self, grp):
         space = self.frame.symbol_state_space
+        raw_space = space.space
+        space_len = len(raw_space)
+
+        def _get(idx):
+            return raw_space[idx] if (type(idx) is int and 0 <= idx < space_len) else space[idx]
+
         best_idx = max(
             grp,
             key=lambda i: (
-                int(space[i].tangping_flag),
-                len(space[i].fields),
-                len(space[i].array),
-                len(space[i].tangping_elements),
+                int((st := _get(i)).tangping_flag),
+                len(st.fields),
+                len(st.array),
+                len(st.tangping_elements),
                 i,
             ),
         )
-        best = space[best_idx]
+        best = _get(best_idx)
         if not isinstance(best, State):
             return -1
         if len(best.tangping_elements) > config.MAX_TANGPING_ELEMENTS:
@@ -216,7 +223,7 @@ class StmtStatesBase:
                 return -1
             seen_sids = set()
             for item_idx in slot:
-                inner = space[item_idx]
+                inner = _get(item_idx)
                 if isinstance(inner, State) and inner.state_id != -1:
                     if inner.state_id in seen_sids:
                         return -1
@@ -231,7 +238,7 @@ class StmtStatesBase:
         for idx in grp:
             if idx == best_idx:
                 continue
-            other = space[idx]
+            other = _get(idx)
             if (
                 not isinstance(other, State)
                 or (other.state_type == STATE_TYPE_KIND.ANYTHING and best.state_type != STATE_TYPE_KIND.ANYTHING)
@@ -245,7 +252,7 @@ class StmtStatesBase:
         return best_idx
 
     def widen_state_indexes(
-        self, state_indexes, limit: int, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None
+        self, state_indexes, limit: int, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None, _slot_key=None
     ):
         """Semantically widen oversized state sets by scalar value while preserving field/array refs."""
         if not state_indexes:
@@ -256,13 +263,17 @@ class StmtStatesBase:
             return state_indexes
 
         space = self.frame.symbol_state_space
-        space_len = len(space)
+        raw_space = space.space
+        space_len = len(raw_space)
         passthrough = set()
         groups = {}
         for raw_idx in state_indexes:
-            if isinstance(raw_idx, (int, np.integer)):
+            if type(raw_idx) is int:
+                idx = raw_idx
+                state = raw_space[idx] if 0 <= idx < space_len else None
+            elif isinstance(raw_idx, np.integer):
                 idx = int(raw_idx)
-                state = space[idx] if 0 <= idx < space_len else None
+                state = raw_space[idx] if 0 <= idx < space_len else None
             else:
                 idx = raw_idx
                 state = None
@@ -291,13 +302,24 @@ class StmtStatesBase:
             if len(grp) == 1:
                 fused.add(grp[0])
             else:
-                subsuming = self._find_subsuming_state_index(grp)
-                if subsuming != -1:
+                wg_key = ("widen_group", _slot_key, gkey)
+                if wg_key in memo:
+                    fused_idx, merged_inputs = memo[wg_key]
+                    if all(idx in merged_inputs or idx == fused_idx for idx in grp):
+                        fused.add(fused_idx)
+                    else:
+                        fused.update(
+                            self.fuse_states_to_one_state(
+                                set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=wg_key
+                            )
+                        )
+                elif (subsuming := self._find_subsuming_state_index(grp)) != -1:
+                    memo[wg_key] = (subsuming, set(grp))
                     fused.add(subsuming)
                 else:
                     fused.update(
                         self.fuse_states_to_one_state(
-                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_group", gkey, frozenset(grp))
+                            set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=wg_key
                         )
                     )
 
@@ -339,8 +361,9 @@ class StmtStatesBase:
                             self.sfg.add_edge(self.make_state_sfg_node(src_idx), widened_node, edge)
                     fused = {widened_idx}
             else:
+                wt_key = ("widen_top", _slot_key)
                 fused = self.fuse_states_to_one_state(
-                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=("widen_top", frozenset(fused))
+                    fused, stmt_id, stmt, status, _memo=memo, _worklist=_worklist, _memo_key=wt_key
                 )
 
         if len(passthrough) > limit:
@@ -348,35 +371,41 @@ class StmtStatesBase:
 
         return passthrough | fused
 
-    def _dedup_state_indexes_by_state_id(self, state_indexes, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None):
+    def _dedup_state_indexes_by_state_id(self, state_indexes, stmt_id, stmt, status: StmtStatus, memo=None, _worklist=None, _slot_key=None):
         if not state_indexes:
             return set()
         space = self.frame.symbol_state_space
         if len(state_indexes) == 1:
             return space.cap_state_indexes(state_indexes, config.MAX_FIELD_STATES)
 
-        space_len = len(space)
+        raw_space = space.space
+        space_len = len(raw_space)
         groups = {}
         result = set()
         has_dup = False
         for raw_idx in state_indexes:
-            if isinstance(raw_idx, (int, np.integer)):
+            if type(raw_idx) is int:
+                idx = raw_idx
+                state = raw_space[idx] if 0 <= idx < space_len else None
+            elif isinstance(raw_idx, np.integer):
                 idx = int(raw_idx)
-                state = space[idx] if 0 <= idx < space_len else None
+                state = raw_space[idx] if 0 <= idx < space_len else None
             else:
                 idx = raw_idx
                 state = None
             if isinstance(state, State) and state.state_id != -1:
-                grp = groups.setdefault(state.state_id, [])
-                grp.append(idx)
-                if len(grp) > 1:
+                grp = groups.get(state.state_id)
+                if grp is None:
+                    groups[state.state_id] = [idx]
+                else:
+                    grp.append(idx)
                     has_dup = True
             else:
                 result.add(idx)
 
         if not has_dup:
             return self.widen_state_indexes(
-                state_indexes, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist
+                state_indexes, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist, _slot_key=_slot_key
             )
 
         if memo is None:
@@ -384,13 +413,20 @@ class StmtStatesBase:
         for sid, grp in groups.items():
             if len(grp) == 1:
                 result.add(grp[0])
-            elif sid not in memo and (subsuming := self._find_subsuming_state_index(grp)) != -1:
+            elif sid in memo:
+                fused_idx, merged_inputs = memo[sid]
+                if all(idx in merged_inputs or idx == fused_idx for idx in grp):
+                    result.add(fused_idx)
+                else:
+                    result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist))
+            elif (subsuming := self._find_subsuming_state_index(grp)) != -1:
+                memo[sid] = (subsuming, set(grp))
                 result.add(subsuming)
             else:
                 result.update(self.fuse_states_to_one_state(set(grp), stmt_id, stmt, status, _memo=memo, _worklist=_worklist))
 
         return self.widen_state_indexes(
-            result, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist
+            result, config.MAX_FIELD_STATES, stmt_id, stmt, status, memo=memo, _worklist=_worklist, _slot_key=_slot_key
         )
 
     def make_state_tangping(self, new_state):
@@ -499,9 +535,83 @@ class StmtStatesBase:
             return True
         if state.data_type in self._NON_DECL_PRIMITIVE_DATA_TYPES:
             return False
-        if self.loader.is_class_decl(state.value):
+        val = state.value
+        if isinstance(val, str) and val.lstrip("-").isdigit():
+            val = int(val)
+        if self.loader.is_class_decl(val):
             return True
         return False
+
+    def _resolve_namespace_member_states(self, stmt_id, status, receiver_state, field_name):
+        if receiver_state.data_type != LIAN_INTERNAL.NAMESPACE_DECL or not field_name:
+            return set()
+        ns_ids = []
+        if isinstance(receiver_state.value, int) and receiver_state.value > 0:
+            ns_ids.append(receiver_state.value)
+        ns_name = receiver_state.access_path[-1].key if receiver_state.access_path else ""
+        matched_nodes = []
+        seen_sym_ids = set()
+
+        def _collect_from_ns(nid):
+            pairs = self.loader.get_edges_and_nodes_with_edge_attrs_in_import_graph(
+                nid, {"real_name": field_name}
+            )
+            for pair in pairs:
+                for node in (pair.node or ()):
+                    if (
+                        node.symbol_id > 0
+                        and node.symbol_type != LIAN_SYMBOL_KIND.UNKNOWN_KIND
+                        and node.symbol_id not in seen_sym_ids
+                    ):
+                        seen_sym_ids.add(node.symbol_id)
+                        matched_nodes.append(node)
+
+        for nid in ns_ids:
+            _collect_from_ns(nid)
+
+        # C++ namespaces may be split across .hpp and .cpp units.
+        if not matched_nodes and ns_name:
+            ns_cache = getattr(self.loader, "_ns_name_to_ids_cache", None)
+            if ns_cache is None:
+                ns_cache = {}
+                ig_loader = getattr(self.loader, "_import_graph_loader", None)
+                if ig_loader is not None:
+                    ig_loader._ensure_restored()
+                    for node in getattr(ig_loader, "import_graph_nodes", ()):
+                        if node.symbol_type == LIAN_SYMBOL_KIND.NAMESPACE_KIND and node.symbol_name:
+                            ns_cache.setdefault(node.symbol_name, []).append(node.symbol_id)
+                self.loader._ns_name_to_ids_cache = ns_cache
+            for sib_id in ns_cache.get(ns_name, ()):
+                if sib_id not in ns_ids:
+                    _collect_from_ns(sib_id)
+
+        result = set()
+        for node in matched_nodes:
+            if node.symbol_type == LIAN_SYMBOL_KIND.METHOD_KIND:
+                data_type = LIAN_INTERNAL.METHOD_DECL
+            elif node.symbol_type == LIAN_SYMBOL_KIND.CLASS_KIND:
+                data_type = LIAN_INTERNAL.CLASS_DECL
+            elif node.symbol_type == LIAN_SYMBOL_KIND.NAMESPACE_KIND:
+                data_type = LIAN_INTERNAL.NAMESPACE_DECL
+            elif node.symbol_type == LIAN_SYMBOL_KIND.VARIABLE_DECL:
+                data_type = LIAN_INTERNAL.VARIABLE_DECL
+            else:
+                continue
+            state_index = self.create_state_and_add_space(
+                status,
+                stmt_id=stmt_id,
+                source_symbol_id=node.symbol_id,
+                source_state_id=receiver_state.source_state_id,
+                data_type=data_type,
+                value=node.symbol_id,
+                access_path=self.copy_and_extend_access_path(
+                    receiver_state.access_path,
+                    AccessPoint(key=node.symbol_name),
+                ),
+            )
+            self.update_access_path_state_id(state_index)
+            result.add(state_index)
+        return result
 
     def is_state_a_unit(self, state):
         if state.data_type == LIAN_INTERNAL.UNIT:
@@ -512,7 +622,10 @@ class StmtStatesBase:
             return True
         if state.data_type in self._NON_DECL_PRIMITIVE_DATA_TYPES:
             return False
-        if self.loader is not None and self.loader.is_method_decl(state.value):
+        val = state.value
+        if isinstance(val, str) and val.lstrip("-").isdigit():
+            val = int(val)
+        if self.loader is not None and self.loader.is_method_decl(val):
             return True
         return False
 
@@ -555,20 +668,26 @@ class StmtStatesBase:
             value=value,
             source_symbol_id=source_symbol_id,
             source_state_id=source_state_id,
-            data_type=str(data_type),
+            data_type=data_type if type(data_type) is str else str(data_type),
             state_type=state_type,
             access_path=[] if access_path is None else access_path,
             fields={},
             array=[]
         )
 
-        index = self.frame.symbol_state_space.add(item)
-        state_def_node = StateDefNode(index=index, state_id=item.state_id, stmt_id=stmt_id)
-        util.add_to_dict_with_default_set(
-            self.frame.defined_states,
-            item.state_id,
-            state_def_node
-        )
+        space = self.frame.symbol_state_space
+        space_list = space.space
+        index = len(space_list)
+        space_list.append(item)
+        sid = item.state_id
+        space.state_index_to_id[index] = sid
+        state_def_node = StateDefNode(index=index, state_id=sid, stmt_id=stmt_id)
+        defined_states = self.frame.defined_states
+        bucket = defined_states.get(sid)
+        if bucket is None:
+            defined_states[sid] = {state_def_node}
+        else:
+            bucket.add(state_def_node)
         if self.sfg:
             if parent_state:
                 self.sfg.add_edge(
@@ -712,21 +831,18 @@ class StmtStatesBase:
             return s.states
         return set()
 
-    def copy_on_write_arg_state(
+    def resolve_latest_arg_state_index(
         self,
         stmt_id,
-        stmt,
         status: StmtStatus,
         old_arg_state_index,
-        old_to_new_arg_state,
         old_to_latest_old_arg_state,
         available_state_indexes_cache=None,
     ):
-        if old_arg_state_index in old_to_new_arg_state:
-            return old_to_new_arg_state[old_arg_state_index]
-
         available_state_indexes = None
         available_defined_states = None
+        unchanged_state_indexes = None
+        required_state_indexes = None
         if available_state_indexes_cache is not None:
             available_state_indexes = available_state_indexes_cache.get(
                 "available_state_indexes"
@@ -743,6 +859,12 @@ class StmtStatesBase:
                 available_state_indexes_cache["available_state_indexes"] = (
                     available_state_indexes
                 )
+            unchanged_state_indexes = available_state_indexes_cache.setdefault(
+                "unchanged_state_indexes", set()
+            )
+            required_state_indexes = available_state_indexes_cache.setdefault(
+                "required_state_indexes", set()
+            )
         else:
             available_defined_states = self.frame.state_bit_vector_manager.explain(
                 status.in_state_bits
@@ -756,10 +878,40 @@ class StmtStatesBase:
             available_defined_states,
             old_to_latest_old_arg_state,
             available_state_indexes=available_state_indexes,
+            unchanged_state_indexes=unchanged_state_indexes,
+            required_state_indexes=required_state_indexes,
         )
         if not latest_old_arg_indexes:
             return -1
-        latest_old_arg_index = next(iter(latest_old_arg_indexes))
+        return next(iter(latest_old_arg_indexes))
+
+    def copy_on_write_arg_state(
+        self,
+        stmt_id,
+        stmt,
+        status: StmtStatus,
+        old_arg_state_index,
+        old_to_new_arg_state,
+        old_to_latest_old_arg_state,
+        available_state_indexes_cache=None,
+        pre_resolved_latest_index=-1,
+    ):
+        if old_arg_state_index in old_to_new_arg_state:
+            return old_to_new_arg_state[old_arg_state_index]
+
+        latest_old_arg_index = (
+            pre_resolved_latest_index
+            if pre_resolved_latest_index >= 0
+            else self.resolve_latest_arg_state_index(
+                stmt_id,
+                status,
+                old_arg_state_index,
+                old_to_latest_old_arg_state,
+                available_state_indexes_cache,
+            )
+        )
+        if latest_old_arg_index == -1:
+            return -1
         new_arg_state_index = self.create_copy_of_state_and_add_space(status, stmt_id, latest_old_arg_index, stmt)
         old_to_new_arg_state[old_arg_state_index] = new_arg_state_index
         status.defined_states.add(new_arg_state_index)

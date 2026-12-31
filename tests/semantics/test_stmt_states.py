@@ -50,7 +50,7 @@ from lian.core.resolver import Resolver
 from lian.core.stmt_states import StmtStates
 from lian.events import event_return as er
 from lian.events.default_event_handlers import js_handlers
-from lian.events.default_event_handlers.this_field_write import appstorage_read_and_write
+from lian.events.default_event_handlers.abc_handlers import appstorage_read_and_write
 from lian.events.event_manager import EventManager
 from lian.events.handler_template import EventData
 from lian.externs.extern_rule import Rule
@@ -1093,6 +1093,316 @@ class TestStmtStates(unittest.TestCase):
         self.assertEqual(len(new_arr.array), 1)
         self.assertEqual(new_arr.fields, {})
 
+
+class TestBatch2SemanticsAndExternFixes(unittest.TestCase):
+    def test_object_call_stmt_state_empty_receiver_with_extra_method_decl_does_not_crash(self):
+        space = SymbolStateSpace()
+        em = EventManager(SimpleNamespace(extern_system=None, event_handlers=[], debug=False))
+        method_decl_idx = space.add(
+            State(stmt_id=1, state_id=50, data_type=LIAN_INTERNAL.METHOD_DECL, value="999")
+        )
+        recv_sym_idx = space.add(Symbol(stmt_id=1, symbol_id=10, name="obj", states=set()))
+        field_sym_idx = space.add(Symbol(stmt_id=2, symbol_id=12, name="f", states=set()))
+        ret_sym_idx = space.add(Symbol(stmt_id=2, symbol_id=11, name="ret", states=set()))
+        captured = {}
+
+        def _inject_method(data):
+            data.in_data.defined_symbol.states.add(method_decl_idx)
+            return er.EventHandlerReturnKind.SUCCESS
+
+        em.register(event=EVENT_KIND.P2STATE_FIELD_READ_AFTER, handler=_inject_method, langs=[config.ANY_LANG])
+
+        analysis = StmtStates.__new__(StmtStates)
+        analysis.lang = "python"
+        analysis.event_manager = em
+        analysis.extern_system = SimpleNamespace(
+            handle_rule=lambda *a, **kw: None,
+            is_rule_matched=lambda *a, **kw: False,
+            exec_rule=lambda *a, **kw: None,
+        )
+        analysis.sfg = SimpleNamespace(add_edge=lambda *a, **kw: None)
+        analysis.analysis_phase_id = ANALYSIS_PHASE_ID.PRELIM_SEMANTICS
+        analysis.complete_graph = False
+        analysis.used_symbol_id_to_indexes = {}
+        analysis.context = None
+        analysis.resolver = SimpleNamespace(
+            collect_newest_states_by_state_ids=lambda *a, **kw: set(),
+            resolve_field_read=lambda *a, **kw: set(),
+        )
+        analysis.loader = SimpleNamespace(
+            is_class_decl=lambda _id: False,
+            is_method_decl=lambda _id: True,
+            convert_method_id_to_method_name=lambda _id: "m",
+            get_method_def_use_summary=lambda _id: None,
+            get_method_header=lambda _id: None,
+        )
+        frame = SimpleNamespace(
+            symbol_state_space=space,
+            stmt_counters={2: config.FIRST_ROUND},
+            stmt_id_to_status={},
+            stmt_id_to_callee_info={2: SimpleNamespace(callee_type=0)},
+            defined_states={},
+            all_state_defs=set(),
+            state_bit_vector_manager=BitVectorManager(),
+            method_id=1,
+            call_site=None,
+            loader=analysis.loader,
+            stmt_id_to_callee_info_cache={},
+        )
+        analysis.frame = frame
+        analysis.trigger_extern_callee = lambda *a, **kw: P2ResultFlag()
+        analysis.is_abstract_method = lambda _ids: False
+        analysis.prepare_args = lambda *a, **kw: MethodCallArguments([], [])
+        analysis._dedup_state_indexes_by_state_id = lambda s, *a, **kw: set(s)
+        analysis.compute_target_method_states = lambda sid, st, stat, ins, m_ids, def_sym, args, this_s: (
+            captured.update({"callee_method_ids": set(m_ids), "this_state_set": set(this_s)}) or P2ResultFlag()
+        )
+        analysis.get_callee_methods = lambda *a, **kw: P2ResultFlag()
+
+        status = StmtStatus(stmt_id=2, defined_symbol=ret_sym_idx, used_symbols=[recv_sym_idx, field_sym_idx])
+        frame.stmt_id_to_status[2] = status
+        stmt = SimpleNamespace(stmt_id=2, operation="object_call_stmt", receiver="obj", name="f", positional_args=[])
+        res = analysis.object_call_state(2, stmt, status, {10: set(), 12: set()})
+        self.assertIsNotNone(res)
+        self.assertEqual(captured.get("callee_method_ids"), {999})
+        self.assertEqual(captured.get("this_state_set"), set())
+
+    def test_extern_unset_clears_even_when_src_present(self):
+        space = SymbolStateSpace()
+        dirty_idx = space.add(State(stmt_id=1, state_id=10, value="tainted"))
+        this_idx = space.add(
+            State(
+                stmt_id=1,
+                state_id=20,
+                fields={"f": {dirty_idx}},
+                array=[[dirty_idx]],
+                tangping_elements={dirty_idx},
+            )
+        )
+        arg_sym_idx = space.add(Symbol(stmt_id=1, symbol_id=1, name="x", states={dirty_idx}))
+        ret_sym_idx = space.add(Symbol(stmt_id=2, symbol_id=2, name="out", states=set()))
+        status = StmtStatus(stmt_id=2, defined_symbol=ret_sym_idx, used_symbols=[space.add(Symbol(stmt_id=2, symbol_id=0, name="fn")), arg_sym_idx])
+        frame = SimpleNamespace(symbol_state_space=space, stmt_id_to_status={2: status})
+
+        next_id = [100]
+
+        class _FakeSA:
+            def read_used_states(self, symbol_index, in_states):
+                sym = space[symbol_index]
+                return set(sym.states) if isinstance(sym, Symbol) else set()
+
+            def create_state_and_add_space(self, _status, stmt_id, source_symbol_id=-1):
+                next_id[0] += 1
+                return space.add(State(stmt_id=stmt_id, state_id=next_id[0], source_symbol_id=source_symbol_id))
+
+            def create_copy_of_state_and_add_space(self, _status, stmt_id, state_index, _stmt):
+                old = space[state_index]
+                next_id[0] += 1
+                return space.add(
+                    State(
+                        stmt_id=stmt_id,
+                        state_id=next_id[0],
+                        fields={k: set(v) for k, v in old.fields.items()},
+                        array=[list(a) for a in old.array],
+                        tangping_elements=set(old.tangping_elements),
+                    )
+                )
+
+        ext = ExternSystem.__new__(ExternSystem)
+        ext.rule_manager = SimpleNamespace()
+        rule = Rule(
+            kind=RULE_KIND.RULE,
+            lang="python",
+            method_name="sanitize",
+            src=[ConfigurationItem(kind=CONFIG_ITEM_Kind.ARG, arg_pos=0)],
+            dst=[
+                ConfigurationItem(kind=CONFIG_ITEM_Kind.RETURN),
+                ConfigurationItem(kind=CONFIG_ITEM_Kind.ARG, arg_pos=0),
+                ConfigurationItem(kind=CONFIG_ITEM_Kind.THIS),
+            ],
+            unset=True,
+        )
+        ext._collect_this_states = lambda _in_data: {this_idx}
+        in_data = SimpleNamespace(
+            frame=frame,
+            state_analysis=_FakeSA(),
+            stmt_id=2,
+            stmt=SimpleNamespace(operation="call_stmt"),
+            status=status,
+            defined_symbol=space[ret_sym_idx],
+            args=MethodCallArguments([arg_sym_idx], []),
+            in_states={1: {dirty_idx}},
+            receiver_states={this_idx},
+        )
+        ext.exec_configuration_rule(rule, SimpleNamespace(in_data=in_data))
+        self.assertNotIn(dirty_idx, space[ret_sym_idx].states)
+        self.assertNotIn(dirty_idx, space[arg_sym_idx].states)
+        new_this_candidates = [space[i] for i in status.defined_states if isinstance(space[i], State) and space[i].state_id > 100 and space[i].source_symbol_id == -1]
+        self.assertTrue(new_this_candidates)
+        for st in new_this_candidates:
+            self.assertEqual(st.fields, {})
+            self.assertEqual(st.array, [])
+            self.assertEqual(st.tangping_elements, set())
+
+    def test_recursive_field_merge_skips_covered_and_bounds_cycles(self):
+        from lian.common_structs import AccessPoint
+        from lian.config import config
+
+        space = SymbolStateSpace()
+        # (a) P3 covered-fields fast path does not clone
+        child_idx = space.add(State(stmt_id=1, state_id=201))
+        arg_idx = space.add(State(stmt_id=1, state_id=200, fields={"f": {child_idx}}))
+        sum_idx = space.add(State(stmt_id=2, state_id=200, fields={"f": {child_idx}}))
+
+        # (b) Cyclic struct A.next -> B, B.next -> A terminates cleanly
+        a_idx = space.add(State(stmt_id=3, state_id=300))
+        b_idx = space.add(State(stmt_id=4, state_id=301))
+        c_idx = space.add(State(stmt_id=5, state_id=302))
+        d_idx = space.add(State(stmt_id=6, state_id=303))
+        space[a_idx].fields["next"] = {b_idx}
+        space[b_idx].fields["next"] = {a_idx}
+        space[c_idx].fields["next"] = {d_idx}
+        space[d_idx].fields["next"] = {c_idx}
+
+        frame = SimpleNamespace(
+            symbol_state_space=space,
+            stmt_id_to_status={},
+            defined_states={},
+            all_state_defs=set(),
+            state_bit_vector_manager=BitVectorManager(),
+            state_flow_graph=None,
+            frame_stack=ComputeFrameStack(),
+            method_id=1,
+            unit_id=1,
+            lang="c",
+            get_context=lambda: None,
+        )
+        event_manager = EventManager(SimpleNamespace(event_handlers=[]))
+        loader = SimpleNamespace()
+        sa = StmtStates(
+            analysis_phase_id=ANALYSIS_PHASE_ID.GLOBAL_SEMANTICS,
+            event_manager=event_manager,
+            loader=loader,
+            resolver=Resolver(SimpleNamespace(), event_manager, loader),
+            compute_frame=frame,
+            call_graph=None,
+        )
+        status = StmtStatus(stmt_id=10)
+
+        before_len = len(space)
+        covered_res = sa.recursively_collect_children_fields(
+            10, SimpleNamespace(operation="call_stmt"), status,
+            {sum_idx}, {arg_idx}, -1, [AccessPoint(key="x")],
+        )
+        self.assertEqual(covered_res, {arg_idx})
+        self.assertEqual(len(space), before_len)
+
+        cyc_res = sa.recursively_collect_children_fields(
+            11, SimpleNamespace(operation="call_stmt"), status,
+            {c_idx}, {a_idx}, -1, [AccessPoint(key="node")],
+        )
+        self.assertTrue(cyc_res)
+        self.assertLessEqual(len(space) - before_len, 2 * config.MAX_FIELD_MERGE_DEPTH + 10)
+
+    def test_batched_retrieve_latest_states_and_ras_no_copy_fast_path(self):
+        from lian.common_structs import AccessPoint, StateDefNode
+        from lian.config.constants import STATE_TYPE_KIND
+
+        space = SymbolStateSpace()
+        # unchanged_idx has no newer def; old_idx has newer_idx with same state_id=401
+        unchanged_idx = space.add(State(stmt_id=1, state_id=400, value="u"))
+        old_idx = space.add(State(stmt_id=2, state_id=401, value="old"))
+        newer_idx = space.add(State(stmt_id=3, state_id=401, value="new"))
+        def_new = StateDefNode(index=newer_idx, state_id=401, stmt_id=3)
+        frame = SimpleNamespace(
+            symbol_state_space=space,
+            defined_states={401: {def_new}},
+        )
+        resolver = Resolver(SimpleNamespace(), EventManager(SimpleNamespace(event_handlers=[])), SimpleNamespace())
+        old_to_new = {}
+        unchanged = set()
+        required = set()
+        res = resolver.retrieve_latest_states(
+            frame, 4, space, {unchanged_idx, old_idx}, {def_new}, old_to_new,
+            unchanged_state_indexes=unchanged, required_state_indexes=required,
+        )
+        self.assertEqual(res, {unchanged_idx, newer_idx})
+        self.assertIn(unchanged_idx, unchanged)
+        self.assertIn(old_idx, required)
+
+        # resolve_anything_with_same_src_symbol_in_summary_generation avoids copy when no child is ANYTHING
+        leaf_idx = space.add(State(stmt_id=5, state_id=500, state_type=STATE_TYPE_KIND.REGULAR, value="ok"))
+        parent_idx = space.add(State(
+            stmt_id=6, state_id=501, state_type=STATE_TYPE_KIND.ANYTHING,
+            source_symbol_id=99, fields={"f": {leaf_idx}},
+            access_path=[AccessPoint(key="p"), AccessPoint(key="f")],
+        ))
+        resolver.reset_ras_result_cache()
+        before_len = len(space)
+        out_idx = resolver.resolve_anything_with_same_src_symbol_in_summary_generation(
+            parent_idx, frame, 7, callee_id=2, parameter_symbol_id=99
+        )
+        self.assertEqual(out_idx, parent_idx)
+        self.assertEqual(len(space), before_len)
+
+    def test_adjust_index_of_status_space_shifts_without_mutating_source(self):
+        from lian.common_structs import StateDefNode, StmtStatus, SymbolDefNode
+
+        p3 = P3GlobalSemanticAnalysis.__new__(P3GlobalSemanticAnalysis)
+        sym_def = SymbolDefNode(index=1, symbol_id=10, stmt_id=100)
+        st_def = StateDefNode(index=2, state_id=20, stmt_id=101)
+        shared_in = {sym_def}
+        shared_st = {st_def}
+        orig_status = StmtStatus(
+            stmt_id=100,
+            defined_symbol=1,
+            used_symbols=[0, -1],
+            defined_states={2},
+            in_symbol_bits=shared_in,
+            out_symbol_bits=shared_in,
+            in_state_bits=shared_st,
+            out_state_bits=shared_st,
+        )
+        # Baseline > 0 shifts indexes cleanly and does not mutate source sets.
+        shell = StmtStatus(
+            stmt_id=orig_status.stmt_id,
+            defined_symbol=orig_status.defined_symbol,
+            used_symbols=orig_status.used_symbols,
+            implicitly_defined_symbols=orig_status.implicitly_defined_symbols,
+            implicitly_used_symbols=orig_status.implicitly_used_symbols,
+            in_symbol_bits=orig_status.in_symbol_bits,
+            out_symbol_bits=orig_status.out_symbol_bits,
+            defined_states=orig_status.defined_states,
+            in_state_bits=orig_status.in_state_bits,
+            out_state_bits=orig_status.out_state_bits,
+        )
+        frame = SimpleNamespace(defined_states={20: set(shared_st)})
+        p3.adjust_index_of_status_space(10, frame, {100: shell}, None, {}, None, None, None)
+        self.assertEqual(shell.defined_symbol, 11)
+        self.assertEqual(shell.used_symbols, [10, -1])
+        self.assertEqual(shell.defined_states, {12})
+        self.assertEqual(next(iter(shell.in_symbol_bits)).index, 11)
+        self.assertEqual(next(iter(shell.in_state_bits)).index, 12)
+        self.assertIsNot(shell.in_symbol_bits, shell.out_symbol_bits)
+        self.assertEqual(next(iter(orig_status.in_symbol_bits)).index, 1)
+        self.assertEqual(orig_status.used_symbols, [0, -1])
+
+        # Baseline == 0 keeps indexes unchanged and detaches sets from source.
+        shell0 = StmtStatus(
+            stmt_id=100,
+            defined_symbol=1,
+            used_symbols=[0, -1],
+            defined_states={2},
+            in_symbol_bits=shared_in,
+            out_symbol_bits=shared_in,
+            in_state_bits=shared_st,
+            out_state_bits=shared_st,
+        )
+        p3.adjust_index_of_status_space(0, SimpleNamespace(), {100: shell0}, None, {}, None, None, None)
+        self.assertEqual(shell0.defined_symbol, 1)
+        self.assertEqual(shell0.used_symbols, [0, -1])
+        self.assertIsNot(shell0.in_symbol_bits, shared_in)
+        self.assertIsNot(shell0.used_symbols, orig_status.used_symbols)
 
 
 if __name__ == "__main__":

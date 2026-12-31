@@ -5,6 +5,7 @@ import time
 
 import networkx as nx
 from lian.core.prelim_semantics import P2PrelimSemanticAnalysis
+from lian.core.prelim_semantics.analyzer import _merge_class_member_dicts
 from lian.util import util
 from lian.config import config
 from lian.config.constants import (
@@ -16,6 +17,7 @@ from lian.config.constants import (
 )
 from lian.common_structs import (
     BitVectorManager,
+    FastDiGraph,
     MetaComputeFrame,
     P2ResultFlag,
     Symbol,
@@ -30,6 +32,7 @@ from lian.common_structs import (
     PathManager,
     StateDefNode,
     StateFlowGraph,
+    StmtStatus,
     CallSite,
 )
 from lian.core.global_stmt_states import GlobalStmtStates
@@ -37,15 +40,31 @@ from lian.common_structs.state_space import (
     configure_state_id_stride,
     get_global_state_id,
 )
+from lian.taint.guard_analysis import loader_get, resolve_file_path
 from lian.util.parallel import can_fork_parallel, run_fork_dynamic
 
 
 _P3_SHARDED_LOADERS = (
     "_state_flow_graph_p3_loader",
     "_callee_parameter_mapping_p3_loader",
-    "_class_id_to_members_loader",
     "_symbol_state_space_p3_loader",
 )
+
+_P3_SEED_METHOD_NAMES = frozenset({
+    "__init__",
+    "__new__",
+    "constructor",
+    "%class_sinit",
+    "%unit_init",
+})
+
+
+def _field_snap_count(val):
+    if isinstance(val, dict) and "__snapshots__" in val:
+        return len(val["__snapshots__"])
+    if isinstance(val, (set, list, tuple)):
+        return len(val)
+    return 1 if val is not None else 0
 
 
 def _p3_entry_worker(p3, worker_idx, num_workers, entry_iter):
@@ -53,13 +72,21 @@ def _p3_entry_worker(p3, worker_idx, num_workers, entry_iter):
     sharded_loaders = [getattr(p3.loader, name) for name in _P3_SHARDED_LOADERS]
     for loader_obj in sharded_loaders:
         loader_obj.begin_worker_shard(worker_idx, num_workers)
+    members_loader = p3.loader._class_id_to_members_loader
+    members_loader.begin_worker_shard(worker_idx, num_workers)
 
     p3.path_manager = PathManager()
     p3.caller_unknown_callee_edge = {}
     p3.loader._method_summary_instance_loader.method_summary_records = {}
+    p3.loader._state_flow_graph_p3_loader._entry_sfg_summary = {}
+    read_class_fields = {}
 
     for entry_point in entry_iter:
+        if p3._global_budget_exhausted():
+            break
         p3._analyze_single_entry(entry_point)
+        if p3._last_entry_read_class_fields:
+            read_class_fields[entry_point] = p3._last_entry_read_class_fields
 
     sharded_results = {
         name: loader_obj.finish_worker_shard()
@@ -67,6 +94,9 @@ def _p3_entry_worker(p3, worker_idx, num_workers, entry_iter):
     }
     return {
         "sharded_loaders": sharded_results,
+        "members_shard": members_loader.finish_worker_shard(),
+        "read_class_fields": read_class_fields,
+        "sfg_entry_summaries": dict(p3.loader._state_flow_graph_p3_loader._entry_sfg_summary),
         "paths": list(p3.path_manager.iter_paths()),
         "caller_unknown_callee_edge": p3.caller_unknown_callee_edge,
         "summary_instances": p3.loader._method_summary_instance_loader.method_summary_records,
@@ -87,10 +117,34 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         self.entry_summary_instances = {}
         self.entry_last_summary = {}
         self.entry_context_memo = {}
+        self._mutable_external_symbol_ids = set()
+        self._callee_memo_safe_cache = {}
+        self._global_start_time = time.monotonic()
+        self._global_budget_reported = False
         self._entry_start_time = 0.0
         self._entry_budget_reported = False
+        self._global_start_time = 0.0
+        self._global_budget_reported = False
+        self._last_entry_read_class_fields = set()
+
+    def _global_budget_exhausted(self):
+        limit = getattr(config, "MAX_GLOBAL_ANALYSIS_SECONDS", 0)
+        if limit <= 0 or self._global_start_time <= 0.0:
+            return False
+        elapsed = time.monotonic() - self._global_start_time
+        if elapsed <= limit:
+            return False
+        if not self._global_budget_reported:
+            self._global_budget_reported = True
+            util.warn(
+                f"[GlobalCap] Phase III analysis exceeded {limit}s ({elapsed:.1f}s elapsed); "
+                f"stopping remaining entries gracefully"
+            )
+        return True
 
     def _entry_budget_exhausted(self, entry_point, global_space):
+        if self._global_budget_exhausted():
+            return True
         if config.MAX_ENTRY_SECONDS <= 0 or self._entry_start_time <= 0.0:
             return False
         elapsed = time.monotonic() - self._entry_start_time
@@ -105,25 +159,10 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         return True
 
     def _describe_method_context(self, method_id):
-        method_name = "<unknown>"
-        unit_path = "<unknown>"
-
-        try:
-            name = self.loader.convert_method_id_to_method_name(method_id)
-            if name:
-                method_name = name
-        except Exception:
-            pass
-
-        try:
-            unit_id = self.loader.convert_method_id_to_unit_id(method_id)
-            unit_info = self.loader.convert_module_id_to_module_info(unit_id)
-            if unit_info and getattr(unit_info, "original_path", None):
-                unit_path = unit_info.original_path
-        except Exception:
-            pass
-
-        return method_name, unit_path
+        name = loader_get(self.loader, "convert_method_id_to_method_name", method_id)
+        unit_id = loader_get(self.loader, "convert_method_id_to_unit_id", method_id)
+        unit_path = resolve_file_path(self.loader, unit_id) if unit_id is not None else ""
+        return (name or "<unknown>"), (unit_path or "<unknown>")
 
     def get_stmt_id_to_callee_info(self, callees):
         results = {}
@@ -135,32 +174,43 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         self, baseline_index, frame, status, space, defined_symbols,
         symbol_bit_vector, state_bit_vector, method_summary_template,
     ):
-        def shift_index(index):
-            return index if index == -1 else index + baseline_index
-
+        b = baseline_index
+        _SymDef = SymbolDefNode
+        _StDef = StateDefNode
         shifted_node_cache = {}
+        cache_get = shifted_node_cache.get
         shifted_set_cache = {}
         seen_sets = []
 
+        def shift_index(index):
+            return index if index == -1 else index + b
+
         def shift_definition(node):
-            if isinstance(node, (SymbolDefNode, StateDefNode)):
-                if baseline_index == 0:
-                    return node
-                cached = shifted_node_cache.get(node)
+            if b == 0:
+                return node
+            nt = type(node)
+            if nt is _SymDef:
+                cached = cache_get(node)
                 if cached is not None:
                     return cached
-                if isinstance(node, SymbolDefNode):
-                    shifted = SymbolDefNode(
-                        index=shift_index(node.index),
-                        symbol_id=node.symbol_id,
-                        stmt_id=node.stmt_id,
-                    )
-                else:
-                    shifted = StateDefNode(
-                        index=shift_index(node.index),
-                        state_id=node.state_id,
-                        stmt_id=node.stmt_id,
-                    )
+                idx = node.index
+                shifted = _SymDef(
+                    index=idx if idx == -1 else idx + b,
+                    symbol_id=node.symbol_id,
+                    stmt_id=node.stmt_id,
+                )
+                shifted_node_cache[node] = shifted
+                return shifted
+            if nt is _StDef:
+                cached = cache_get(node)
+                if cached is not None:
+                    return cached
+                idx = node.index
+                shifted = _StDef(
+                    index=idx if idx == -1 else idx + b,
+                    state_id=node.state_id,
+                    stmt_id=node.stmt_id,
+                )
                 shifted_node_cache[node] = shifted
                 return shifted
             return node
@@ -172,20 +222,44 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             cached = shifted_set_cache.get(nodes_id)
             if cached is not None:
                 return cached.copy()
-            if baseline_index == 0:
+            if b == 0:
                 res = set(nodes)
             else:
-                cache_get = shifted_node_cache.get
-                res = {
-                    c if (c := cache_get(node)) is not None else shift_definition(node)
-                    for node in nodes
-                }
+                res = set()
+                add_res = res.add
+                for node in nodes:
+                    c = cache_get(node)
+                    if c is not None:
+                        add_res(c)
+                        continue
+                    nt = type(node)
+                    if nt is _SymDef:
+                        idx = node.index
+                        c = _SymDef(
+                            index=idx if idx == -1 else idx + b,
+                            symbol_id=node.symbol_id,
+                            stmt_id=node.stmt_id,
+                        )
+                        shifted_node_cache[node] = c
+                    elif nt is _StDef:
+                        idx = node.index
+                        c = _StDef(
+                            index=idx if idx == -1 else idx + b,
+                            state_id=node.state_id,
+                            stmt_id=node.stmt_id,
+                        )
+                        shifted_node_cache[node] = c
+                    else:
+                        c = node
+                    add_res(c)
             seen_sets.append(nodes)
             shifted_set_cache[nodes_id] = res
             return res.copy()
 
         def shift_bit_vector(manager):
-            if manager is None:
+            if manager is None or not manager.bit_pos_to_id:
+                return
+            if b == 0:
                 return
             manager.bit_pos_to_id = {
                 position: shift_definition(node)
@@ -197,26 +271,27 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             }
 
         if method_summary_template:
-            for content_record in method_summary_template.get_important_symbol_records():
-                for symbol_id, indexes in content_record.items():
-                    content_record[symbol_id] = {
-                        shift_index(index) for index in indexes
-                    }
-            method_summary_template.external_symbol_to_state = {
-                symbol_id: shift_index(index)
-                for symbol_id, index
-                in method_summary_template.external_symbol_to_state.items()
-            }
-            method_summary_template.raw_to_new_index = {
-                shift_index(raw_index): compact_index
-                for raw_index, compact_index
-                in method_summary_template.raw_to_new_index.items()
-            }
-            method_summary_template.index_to_default_value = {
-                shift_index(raw_index): default_symbol_id
-                for raw_index, default_symbol_id
-                in method_summary_template.index_to_default_value.items()
-            }
+            if b != 0:
+                for content_record in method_summary_template.get_important_symbol_records():
+                    for symbol_id, indexes in content_record.items():
+                        content_record[symbol_id] = {
+                            i if i == -1 else i + b for i in indexes
+                        }
+                method_summary_template.external_symbol_to_state = {
+                    symbol_id: (index if index == -1 else index + b)
+                    for symbol_id, index
+                    in method_summary_template.external_symbol_to_state.items()
+                }
+                method_summary_template.raw_to_new_index = {
+                    (raw_index if raw_index == -1 else raw_index + b): compact_index
+                    for raw_index, compact_index
+                    in method_summary_template.raw_to_new_index.items()
+                }
+                method_summary_template.index_to_default_value = {
+                    (raw_index if raw_index == -1 else raw_index + b): default_symbol_id
+                    for raw_index, default_symbol_id
+                    in method_summary_template.index_to_default_value.items()
+                }
 
         shift_bit_vector(symbol_bit_vector)
         shift_bit_vector(state_bit_vector)
@@ -234,50 +309,49 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         if hasattr(frame, "all_state_defs"):
             frame.all_state_defs = shift_definitions(frame.all_state_defs)
 
-        for stmt_status in status.values():
-            stmt_status.defined_symbol = shift_index(stmt_status.defined_symbol)
-            stmt_status.used_symbols = [
-                shift_index(index) for index in stmt_status.used_symbols
-            ]
-            stmt_status.implicitly_used_symbols = [
-                shift_index(index) for index in stmt_status.implicitly_used_symbols
-            ]
-            stmt_status.implicitly_defined_symbols = [
-                shift_index(index)
-                for index in stmt_status.implicitly_defined_symbols
-            ]
-            stmt_status.defined_states = {
-                shift_index(index) for index in stmt_status.defined_states
-            }
-            stmt_status.in_symbol_bits = shift_definitions(
-                stmt_status.in_symbol_bits
-            )
-            stmt_status.out_symbol_bits = shift_definitions(
-                stmt_status.out_symbol_bits
-            )
-            stmt_status.in_state_bits = shift_definitions(
-                stmt_status.in_state_bits
-            )
-            stmt_status.out_state_bits = shift_definitions(
-                stmt_status.out_state_bits
-            )
+        if b == 0:
+            for stmt_status in status.values():
+                stmt_status.used_symbols = stmt_status.used_symbols.copy() if stmt_status.used_symbols else []
+                stmt_status.implicitly_used_symbols = stmt_status.implicitly_used_symbols.copy() if stmt_status.implicitly_used_symbols else []
+                stmt_status.implicitly_defined_symbols = stmt_status.implicitly_defined_symbols.copy() if stmt_status.implicitly_defined_symbols else []
+                stmt_status.defined_states = stmt_status.defined_states.copy() if stmt_status.defined_states else set()
+                stmt_status.in_symbol_bits = shift_definitions(stmt_status.in_symbol_bits)
+                stmt_status.out_symbol_bits = shift_definitions(stmt_status.out_symbol_bits)
+                stmt_status.in_state_bits = shift_definitions(stmt_status.in_state_bits)
+                stmt_status.out_state_bits = shift_definitions(stmt_status.out_state_bits)
+        else:
+            for stmt_status in status.values():
+                ds = stmt_status.defined_symbol
+                stmt_status.defined_symbol = ds if ds == -1 else ds + b
+                us = stmt_status.used_symbols
+                stmt_status.used_symbols = [i if i == -1 else i + b for i in us] if us else []
+                ius = stmt_status.implicitly_used_symbols
+                stmt_status.implicitly_used_symbols = [i if i == -1 else i + b for i in ius] if ius else []
+                ids = stmt_status.implicitly_defined_symbols
+                stmt_status.implicitly_defined_symbols = [i if i == -1 else i + b for i in ids] if ids else []
+                dstates = stmt_status.defined_states
+                stmt_status.defined_states = {i if i == -1 else i + b for i in dstates} if dstates else set()
+                stmt_status.in_symbol_bits = shift_definitions(stmt_status.in_symbol_bits)
+                stmt_status.out_symbol_bits = shift_definitions(stmt_status.out_symbol_bits)
+                stmt_status.in_state_bits = shift_definitions(stmt_status.in_state_bits)
+                stmt_status.out_state_bits = shift_definitions(stmt_status.out_state_bits)
 
-        if space is not None:
+        if space is not None and b != 0:
             for item in space:
                 if isinstance(item, Symbol):
-                    item.states = {shift_index(index) for index in item.states}
+                    item.states = {i if i == -1 else i + b for i in item.states} if item.states else set()
                 elif isinstance(item, State):
                     item.fields = {
-                        name: {shift_index(index) for index in indexes}
+                        name: {i if i == -1 else i + b for i in indexes}
                         for name, indexes in item.fields.items()
-                    }
+                    } if item.fields else {}
                     item.array = [
-                        {shift_index(index) for index in indexes}
+                        {i if i == -1 else i + b for i in indexes}
                         for indexes in item.array
-                    ]
+                    ] if item.array else []
                     item.tangping_elements = {
-                        shift_index(index) for index in item.tangping_elements
-                    }
+                        i if i == -1 else i + b for i in item.tangping_elements
+                    } if item.tangping_elements else set()
 
     def init_compute_frame(self, frame: ComputeFrame, frame_stack: ComputeFrameStack, global_space):   
         if frame.is_meta_frame:
@@ -334,6 +408,8 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                 entry_summary_instances=self.entry_summary_instances,
                 entry_last_summary=self.entry_last_summary,
                 entry_context_memo=self.entry_context_memo,
+                mutable_external_symbol_ids=self._mutable_external_symbol_ids,
+                callee_memo_safe_cache=self._callee_memo_safe_cache,
             )
 
             self.adjust_index_of_status_space(
@@ -377,6 +453,8 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             entry_summary_instances=self.entry_summary_instances,
             entry_last_summary=self.entry_last_summary,
             entry_context_memo=self.entry_context_memo,
+            mutable_external_symbol_ids=self._mutable_external_symbol_ids,
+            callee_memo_safe_cache=self._callee_memo_safe_cache,
         )
 
         frame.stmt_worklist = SimpleWorkList(graph = frame.cfg)
@@ -396,8 +474,20 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
 
         source_status = self.loader.get_stmt_status_p2(method_id)
         stmt_id_to_status = {
-            stmt_id: stmt_status.copy()
-            for stmt_id, stmt_status in (source_status or {}).items()
+            stmt_id: StmtStatus(
+                stmt_id=s.stmt_id,
+                defined_symbol=s.defined_symbol,
+                used_symbols=s.used_symbols,
+                implicitly_defined_symbols=s.implicitly_defined_symbols,
+                implicitly_used_symbols=s.implicitly_used_symbols,
+                in_symbol_bits=s.in_symbol_bits,
+                out_symbol_bits=s.out_symbol_bits,
+                defined_states=s.defined_states,
+                in_state_bits=s.in_state_bits,
+                out_state_bits=s.out_state_bits,
+                field_name=s.field_name,
+            )
+            for stmt_id, s in (source_status or {}).items()
         }
         if self.options.debug:
             source_symbol_bit_vector = self.loader.get_symbol_bit_vector_p2(method_id)
@@ -445,7 +535,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         )
         frame.external_symbol_id_to_initial_state_index = frame.method_summary_template.external_symbol_to_state
         symbol_graph = self.loader.get_method_symbol_graph_p2(method_id)
-        frame.symbol_graph.graph = symbol_graph if symbol_graph is not None else nx.DiGraph()
+        frame.symbol_graph.graph = symbol_graph if symbol_graph is not None else FastDiGraph()
         frame.method_summary_instance.copy_template_to_instance(frame.method_summary_template)
         self._compute_dead_temp_pruning_plan(frame)
         return frame
@@ -568,7 +658,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                         util.debug(f"\t<method {frame.method_id}> has content to be analyzed: {frame.content_already_analyzed}")
                     continue
 
-            if not self.options.quiet:
+            if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                 print(f"Analyzing <method {frame.method_id} name: {frame.method_name}>")
 
             result: P2ResultFlag = self.analyze_stmts(frame)
@@ -608,7 +698,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             frame_stack.pop()
             frame.stmt_state_analysis = None
             frame.frame_stack = None
-            if not self.options.quiet:
+            if not self.options.quiet and getattr(self.options, "output_format", "text") == "text":
                 print(f"<method {frame.method_id}> is Done")
 
         while len(frame_stack) >= 2:
@@ -653,38 +743,132 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         self.entry_summary_instances.clear()
         self.entry_last_summary.clear()
         self.entry_context_memo.clear()
+        self._last_entry_read_class_fields = set(getattr(global_space, "_read_class_fields", ()) or ())
         need_gc = len(global_space) >= 200000
         del frame_stack, sfg, global_space
         if need_gc:
             gc.collect()
 
-    def _run_entries_parallel(self, entry_points, num_workers):
+    def _run_entry_wave_parallel(self, wave_entries, num_workers):
+        members_loader = self.loader._class_id_to_members_loader
         for name in _P3_SHARDED_LOADERS:
             getattr(self.loader, name).export()
+        members_loader.export()
 
         ordered_entries = sorted(
-            entry_points,
+            wave_entries,
             key=lambda ep: (-len(self.loader.convert_method_id_to_stmt_ids(ep)), ep),
         )
         self.loader.close()
         results = run_fork_dynamic(self, ordered_entries, _p3_entry_worker, num_workers)
 
         summary_loader = self.loader._method_summary_instance_loader
+        sfg_loader = self.loader._state_flow_graph_p3_loader
+        written_class_ids_so_far = set()
+        merged_conflicts = {}
+        pre_wave_counts = {}
+        read_fields_by_ep = {}
         max_next_state_id = get_global_state_id()
         for res in results:
             for name in _P3_SHARDED_LOADERS:
                 written, next_bundle_id = res["sharded_loaders"][name]
                 getattr(self.loader, name).merge_worker_shard(written, next_bundle_id)
+            written_members, members_next_bid = res["members_shard"]
+            if written_members:
+                for cid in written_members:
+                    if cid not in pre_wave_counts:
+                        pre_wave_counts[cid] = {
+                            k: _field_snap_count(v)
+                            for k, v in (members_loader.get_item_by_id(cid) or {}).items()
+                        }
+                conflicts = [cid for cid in written_members if cid in written_class_ids_so_far]
+                prev_snapshots = {}
+                for cid in conflicts:
+                    prev_val = merged_conflicts.get(cid)
+                    if prev_val is None:
+                        prev_val = members_loader.get_item_by_id(cid) or {}
+                    prev_snapshots[cid] = dict(prev_val)
+
+                members_loader.merge_worker_shard(written_members, members_next_bid)
+                for cid in conflicts:
+                    incoming = members_loader.get_item_by_id(cid) or {}
+                    merged_conflicts[cid] = _merge_class_member_dicts(prev_snapshots[cid], incoming)
+                written_class_ids_so_far.update(written_members.keys())
+            if res.get("read_class_fields"):
+                read_fields_by_ep.update(res["read_class_fields"])
+            if res.get("sfg_entry_summaries"):
+                sfg_loader._entry_sfg_summary.update(res["sfg_entry_summaries"])
             for call_path in res["paths"]:
                 self.path_manager.add_path(call_path)
             for caller_key, edges in res["caller_unknown_callee_edge"].items():
                 self.caller_unknown_callee_edge.setdefault(caller_key, set()).update(edges)
             if res["summary_instances"]:
+                if hasattr(summary_loader, "_ensure_restored"):
+                    summary_loader._ensure_restored()
                 summary_loader.method_summary_records.update(res["summary_instances"])
+                summary_loader._missing_ids.difference_update(res["summary_instances"].keys())
+                summary_loader._dirty = True
             if res["next_state_id"] > max_next_state_id:
                 max_next_state_id = res["next_state_id"]
 
+        for cid, merged_dict in merged_conflicts.items():
+            members_loader.save(cid, merged_dict)
+
         configure_state_id_stride(max_next_state_id, 1)
+        grown_fields = {
+            (cid, fname)
+            for cid, prev_map in pre_wave_counts.items()
+            for fname, val in (members_loader.get_item_by_id(cid) or {}).items()
+            if _field_snap_count(val) > prev_map.get(fname, 0)
+        }
+        if not grown_fields:
+            return []
+        return [
+            ep for ep in wave_entries
+            if read_fields_by_ep.get(ep) and (read_fields_by_ep[ep] & grown_fields)
+        ]
+
+    def _run_entries_parallel(self, entry_points, num_workers):
+        seed_entries = []
+        member_entries = []
+        for ep in entry_points:
+            cid = self.loader.convert_method_id_to_class_id(ep) or -1
+            mname = str(self.loader.convert_method_id_to_method_name(ep) or "")
+            if cid <= 0 or mname in _P3_SEED_METHOD_NAMES:
+                seed_entries.append(ep)
+            else:
+                member_entries.append(ep)
+
+        def _run_wave(wave):
+            if not wave:
+                return
+            wave_workers = min(num_workers, len(wave))
+            wave_stmts = sum(len(self.loader.convert_method_id_to_stmt_ids(ep) or ()) for ep in wave)
+            if wave_workers > 1 and len(wave) >= 4 and wave_stmts >= 150:
+                if self._global_budget_exhausted():
+                    return
+                stale = self._run_entry_wave_parallel(wave, wave_workers)
+                for _ in range(2):
+                    if not stale or self._global_budget_exhausted():
+                        break
+                    stale_workers = min(num_workers, len(stale))
+                    stale_stmts = sum(len(self.loader.convert_method_id_to_stmt_ids(ep) or ()) for ep in stale)
+                    if stale_workers > 1 and len(stale) >= 4 and stale_stmts >= 150:
+                        stale = self._run_entry_wave_parallel(stale, stale_workers)
+                    else:
+                        for ep in stale:
+                            if self._global_budget_exhausted():
+                                break
+                            self._analyze_single_entry(ep)
+                        break
+            else:
+                for ep in wave:
+                    if self._global_budget_exhausted():
+                        break
+                    self._analyze_single_entry(ep)
+
+        _run_wave(seed_entries)
+        _run_wave(member_entries)
 
     def run(self):
         verbose = not self.options.quiet and getattr(self.options, "output_format", "text") == "text"
@@ -693,18 +877,95 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
 
         if not self.options.enable_p2:
             self.max_analysis_round = config.MAX_ANALYSIS_ROUND_FOR_PRELIM_ANALYSIS
-        
+
+        self._mutable_external_symbol_ids = set()
+        self._callee_memo_safe_cache = {}
+        self._global_start_time = time.monotonic()
+        self._global_budget_reported = False
+        for mid in (self.loader.get_all_method_ids() or ()):
+            du = loader_get(self.loader, "get_method_def_use_summary", mid)
+            if du is not None and du.defined_external_symbol_ids:
+                self._mutable_external_symbol_ids.update(du.defined_external_symbol_ids)
+
         entry_points = sorted(self.loader.get_entry_points() or ())
         num_workers = can_fork_parallel(self.options.cores, len(entry_points))
+        if num_workers > 1 and (
+            len(entry_points) < 8
+            or sum(len(self.loader.convert_method_id_to_stmt_ids(ep) or ()) for ep in entry_points) < 300
+        ):
+            num_workers = 1
         if num_workers > 1:
             self._run_entries_parallel(entry_points, num_workers)
         else:
-            entry_count = len(entry_points)
-            for entry_index, entry_point in enumerate(entry_points, start=1):
+            seed_entries = []
+            member_entries = []
+            for ep in entry_points:
+                cid = self.loader.convert_method_id_to_class_id(ep) or -1
+                mname = str(self.loader.convert_method_id_to_method_name(ep) or "")
+                if cid <= 0 or mname in _P3_SEED_METHOD_NAMES:
+                    seed_entries.append(ep)
+                else:
+                    member_entries.append(ep)
+            ordered = seed_entries + member_entries
+            entry_count = len(ordered)
+            for idx, entry_point in enumerate(seed_entries, start=1):
+                if self._global_budget_exhausted():
+                    break
                 if verbose:
-                    print(f"[P3] entry {entry_index}/{entry_count} started: {entry_point}")
+                    print(f"[P3] entry {idx}/{entry_count} started: {entry_point}")
                 self._analyze_single_entry(entry_point)
                 if verbose:
-                    print(f"[P3] entry {entry_index}/{entry_count} completed: {entry_point}")
+                    print(f"[P3] entry {idx}/{entry_count} completed: {entry_point}")
+
+            members_loader = self.loader._class_id_to_members_loader
+            all_class_ids = set()
+            for ep in member_entries:
+                cid = self.loader.convert_method_id_to_class_id(ep) or -1
+                if cid > 0:
+                    all_class_ids.add(cid)
+            if hasattr(members_loader, "_live_members"):
+                all_class_ids.update(members_loader._live_members.keys())
+
+            def _snapshot_counts():
+                counts = {}
+                for cid in all_class_ids:
+                    md = members_loader.get_item_by_id(cid) or {}
+                    counts[cid] = {fname: _field_snap_count(val) for fname, val in md.items()}
+                return counts
+
+            read_fields_by_ep = {}
+            active_entries = list(member_entries)
+            for round_idx in range(3):
+                if not active_entries or self._global_budget_exhausted():
+                    break
+                pre_counts = _snapshot_counts()
+                for offset, entry_point in enumerate(active_entries, start=len(seed_entries) + 1):
+                    if self._global_budget_exhausted():
+                        break
+                    if verbose:
+                        print(f"[P3] entry {offset}/{entry_count} (round {round_idx + 1}) started: {entry_point}")
+                    self._analyze_single_entry(entry_point)
+                    read_fields_by_ep[entry_point] = set(self._last_entry_read_class_fields or ())
+                    if verbose:
+                        print(f"[P3] entry {offset}/{entry_count} (round {round_idx + 1}) completed: {entry_point}")
+                if round_idx >= 2:
+                    break
+                all_class_ids.update(
+                    members_loader._live_members.keys() if hasattr(members_loader, "_live_members") else ()
+                )
+                grown_fields = {
+                    (cid, fname)
+                    for cid in all_class_ids
+                    for fname, val in (members_loader.get_item_by_id(cid) or {}).items()
+                    if _field_snap_count(val) > pre_counts.get(cid, {}).get(fname, 0)
+                }
+                if not grown_fields:
+                    break
+                active_entries = [
+                    ep for ep in member_entries
+                    if read_fields_by_ep.get(ep) and (read_fields_by_ep[ep] & grown_fields)
+                ]
+                if not active_entries:
+                    break
 
         self.loader.save_call_paths_p3(self.path_manager.paths)

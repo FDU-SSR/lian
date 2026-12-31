@@ -2,6 +2,7 @@
 
 import bisect
 import json
+import math
 import os
 import numpy
 import pandas as pd
@@ -317,7 +318,7 @@ class UniqueSymbolIDAssignerLoader:
                 self.negative_symbol_id = int(data["negative_symbol_id"])
                 self.positive_symbol_id = int(data["positive_symbol_id"])
                 self.max_gir_id = int(data["max_gir_id"])
-                return
+            return
         df = DataModel().load(self.path)
         for row in df:
             self.negative_symbol_id = row.negative_symbol_id
@@ -372,6 +373,79 @@ class ClassIDToMethodInfoLoader(UnitLevelLoader):
 
 class ClassIDToMembersLoader(GeneralLoader):
     supports_active_unflatten = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._live_members = {}
+        self._dirty_ids = set()
+        self._member_snap_keys = {}
+
+    def _clear_live_state(self, item_ids=None):
+        if item_ids is None:
+            self._live_members.clear()
+            self._dirty_ids.clear()
+            self._member_snap_keys.clear()
+            return
+        ids = set(item_ids)
+        for cid in ids:
+            self._live_members.pop(cid, None)
+            self._dirty_ids.discard(cid)
+        if self._member_snap_keys:
+            for k in [k for k in self._member_snap_keys if k[0] in ids]:
+                del self._member_snap_keys[k]
+
+    def get_item_by_id(self, _id, copy_on_hit=None):
+        if _id in self._live_members:
+            return self._live_members[_id]
+        val = super().get_item_by_id(_id, copy_on_hit=False)
+        resolved = val if isinstance(val, dict) else {}
+        self._live_members[_id] = resolved
+        return resolved
+
+    def save(self, _id, item_content):
+        resolved = item_content if isinstance(item_content, dict) else {}
+        self._live_members[_id] = resolved
+        self._dirty_ids.add(_id)
+        if self._member_snap_keys:
+            for k in [k for k in self._member_snap_keys if k[0] == _id]:
+                del self._member_snap_keys[k]
+        return resolved
+
+    def _flush_live_members(self):
+        if not self._dirty_ids:
+            return
+        for cid in sorted(self._dirty_ids):
+            super().save(cid, self._live_members.get(cid, {}))
+            self._dirty_ids.discard(cid)
+
+    def export(self):
+        self._flush_live_members()
+        super().export()
+
+    def begin_worker_shard(self, worker_idx, num_workers):
+        self._clear_live_state()
+        return super().begin_worker_shard(worker_idx, num_workers)
+
+    def finish_worker_shard(self):
+        self._flush_live_members()
+        return super().finish_worker_shard()
+
+    def merge_worker_shard(self, written, next_bundle_id):
+        if written:
+            self._clear_live_state(written.keys())
+        return super().merge_worker_shard(written, next_bundle_id)
+
+    def remove_unit_id(self, _id):
+        self._clear_live_state((_id,))
+        return super().remove_unit_id(_id)
+
+    def mark_lazy_restore_indexing(self):
+        self._clear_live_state()
+        return super().mark_lazy_restore_indexing()
+
+    def restore_indexing(self):
+        self._clear_live_state()
+        return super().restore_indexing()
 
     def query_flattened_item_when_loading(self, class_id, bundle_data):
         return bundle_data.query_index_column_value("class_id", class_id)
@@ -523,11 +597,13 @@ class StmtIDToScopeIDLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = False
+        self._stmt_map_complete = True
 
     def mark_lazy_restore(self):
         self._lazy_db = True
         self._fully_restored = False
         self._dirty = False
+        self._stmt_map_complete = False
         self._missing_stmt_ids.clear()
 
     def _ensure_restored(self):
@@ -621,11 +697,13 @@ class UnitIDToStmtIDLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = False
+        self._stmt_map_complete = True
 
     def mark_lazy_restore(self):
         self._lazy_db = True
         self._fully_restored = False
         self._dirty = False
+        self._stmt_map_complete = False
 
     def _ensure_restored(self):
         if self._lazy_db and not self._fully_restored:
@@ -641,6 +719,8 @@ class UnitIDToStmtIDLoader:
         if len(all_ids) == 0:
             return
 
+        if unit_id in self.unit_id_to_stmt_ids:
+            self._stmt_map_complete = False
         self.unit_id_to_stmt_ids[unit_id] = all_ids
         for stmt_id in all_ids:
             self.stmt_id_to_unit_id[stmt_id] = unit_id
@@ -652,6 +732,15 @@ class UnitIDToStmtIDLoader:
 
     def get(self, stmt_id):
         if stmt_id is None or isinstance(stmt_id, bool):
+            return -1
+        if isinstance(stmt_id, (int, numpy.integer)):
+            stmt_id = int(stmt_id)
+        elif isinstance(stmt_id, (float, numpy.floating)):
+            fval = float(stmt_id)
+            if not math.isfinite(fval) or not fval.is_integer():
+                return -1
+            stmt_id = int(fval)
+        else:
             return -1
         self._ensure_restored()
         hit = self.stmt_id_to_unit_id.get(stmt_id)
@@ -671,10 +760,13 @@ class UnitIDToStmtIDLoader:
 
     def get_all_stmt_ids(self):
         self._ensure_restored()
-        if not self.stmt_id_to_unit_id and self.unit_id_to_stmt_ids:
+        if not self._stmt_map_complete:
+            rebuilt = {}
             for unit_id, stmt_ids in self.unit_id_to_stmt_ids.items():
                 for stmt_id in stmt_ids:
-                    self.stmt_id_to_unit_id[stmt_id] = unit_id
+                    rebuilt[stmt_id] = unit_id
+            self.stmt_id_to_unit_id = rebuilt
+            self._stmt_map_complete = True
         return self.stmt_id_to_unit_id.keys()
 
     def get_all_unit_ids(self):
@@ -714,6 +806,8 @@ class UnitIDToStmtIDLoader:
                     rows = conn.execute(
                         "SELECT unit_id, min_stmt_id, max_stmt_id FROM unit_stmt_ranges"
                     ).fetchall()
+                    self.unit_id_to_stmt_ids = {}
+                    self.stmt_id_to_unit_id = {}
                     for unit_id, min_stmt_id, max_stmt_id in rows:
                         self.unit_id_to_stmt_ids[unit_id] = range(min_stmt_id, max_stmt_id + 1)
                         ranges.append((min_stmt_id, max_stmt_id, unit_id))
@@ -721,8 +815,11 @@ class UnitIDToStmtIDLoader:
                     self._dirty = False
                     self._lazy_db = False
                     self._fully_restored = True
+                    self._stmt_map_complete = False
                     return
         df = DataModel().load(self.path)
+        self.unit_id_to_stmt_ids = {}
+        self.stmt_id_to_unit_id = {}
         for row in df:
             unit_id = row.unit_id
             min_stmt_id = row.min_stmt_id
@@ -733,6 +830,7 @@ class UnitIDToStmtIDLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = True
+        self._stmt_map_complete = False
 
 
 class UnitIDToMethodIDLoader(OneToManyMapLoader):
@@ -926,12 +1024,18 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
         if not self._dirty or len(self.one_to_many) == 0:
             return
 
+        seen_pairs = set()
         if self.metadata_store is not None:
-            rows = [
-                (to_int(m.unit_id), to_int(m.class_id), str(m.name), to_int(m.stmt_id))
-                for methods in self.one_to_many.values()
-                for m in methods
-            ]
+            rows = []
+            for owner_class_id, methods in self.one_to_many.items():
+                owner_cid = to_int(owner_class_id)
+                for m in methods:
+                    m_sid = to_int(m.stmt_id)
+                    pair = (owner_cid, m_sid)
+                    if pair in seen_pairs:
+                        continue
+                    seen_pairs.add(pair)
+                    rows.append((to_int(m.unit_id), owner_cid, str(m.name), m_sid))
             with self.metadata_store.write_session() as sess:
                 conn = sess.conn()
                 conn.execute("DELETE FROM class_methods")
@@ -944,10 +1048,14 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
             return
 
         results = []
-        for (class_id, methods) in self.one_to_many.items():
+        for owner_class_id, methods in self.one_to_many.items():
             for each_method in methods:
+                pair = (owner_class_id, each_method.stmt_id)
+                if pair in seen_pairs:
+                    continue
+                seen_pairs.add(pair)
                 results.append([
-                    each_method.unit_id, each_method.class_id, each_method.name, each_method.stmt_id
+                    each_method.unit_id, owner_class_id, each_method.name, each_method.stmt_id
                 ])
         DataModel(results, columns = schema.class_id_to_methods_schema).save(self.path)
         self._dirty = False
@@ -959,6 +1067,8 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
                     rows = conn.execute(
                         "SELECT unit_id, class_id, name, stmt_id FROM class_methods ORDER BY rowid"
                     ).fetchall()
+                    self.one_to_many = {}
+                    self.many_to_one = {}
                     for unit_id, class_id, method_name, method_stmt_id in rows:
                         method = MethodInClass(unit_id, class_id, method_name, method_stmt_id)
                         self.many_to_one[method_stmt_id] = class_id
@@ -970,6 +1080,8 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
                     self._missing_manys.clear()
                     return
         df = DataModel().load(self.path)
+        self.one_to_many = {}
+        self.many_to_one = {}
         for row in df:
             unit_id, class_id, method_name, method_stmt_id = row.raw_data()
             method = MethodInClass(
@@ -982,6 +1094,8 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = True
+        self._missing_ones.clear()
+        self._missing_manys.clear()
 
 
 class EntryPointsLoader:
@@ -1000,27 +1114,35 @@ class EntryPointsLoader:
         if self._lazy_db and not self._fully_restored:
             self.restore()
 
-    def save(self, entry_points):
+    def save(self, entry_points, *, replace=False):
         self._ensure_restored()
-        self.entry_points |= set(entry_points)
+        if replace:
+            self.entry_points = set(entry_points)
+            self._replaced = True
+        else:
+            self.entry_points |= set(entry_points)
 
     def get_entry_points(self):
         self._ensure_restored()
         return self.entry_points
 
     def export(self):
-        if len(self.entry_points) == 0:
+        replaced = getattr(self, "_replaced", False)
+        if len(self.entry_points) == 0 and not replaced:
             return
         if self.metadata_store is not None:
             rows = [(int(ep),) for ep in sorted(self.entry_points)]
             with self.metadata_store.write_session() as sess:
                 conn = sess.conn()
                 conn.execute("DELETE FROM entry_points")
-                conn.executemany("INSERT OR REPLACE INTO entry_points(method_id) VALUES (?)", rows)
+                if rows:
+                    conn.executemany("INSERT OR REPLACE INTO entry_points(method_id) VALUES (?)", rows)
+            self._replaced = False
             return
         DataModel([{
             'entry_points': list(self.entry_points)
         }]).save(self.path)
+        self._replaced = False
 
     def restore(self):
         if self.metadata_store is not None and self.metadata_store.exists():

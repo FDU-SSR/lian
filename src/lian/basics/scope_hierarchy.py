@@ -21,8 +21,42 @@ from lian.common_structs import (
     SimpleWorkList,
 )
 from lian.util import util
+from lian.util.data_model import Row
 from lian.util.loader import Loader
 from lian.util.gir_block import GIRBlockViewer
+
+_DISCOVER_SCOPE_OPS = frozenset((
+    "package_stmt",
+    "block_start",
+    *IMPORT_OPERATION,
+    *VARIABLE_DECL_OPERATION,
+    *CASE_AS_OPERATION,
+    *PARAMETER_DECL_OPERATION,
+    *EXPORT_STMT_OPERATION,
+    *METHOD_DECL_OPERATION,
+    *FOR_STMT_OPERATION,
+    *WITH_STMT_OPERATION,
+    *CLASS_DECL_OPERATION,
+    *NAMESPACE_DECL_OPERATION,
+))
+
+_DECL_SYMBOL_KINDS = frozenset((
+    LIAN_SYMBOL_KIND.IMPORT_STMT,
+    LIAN_SYMBOL_KIND.VARIABLE_DECL,
+    LIAN_SYMBOL_KIND.PARAMETER_DECL,
+    LIAN_SYMBOL_KIND.CLASS_KIND,
+    LIAN_SYMBOL_KIND.METHOD_KIND,
+    LIAN_SYMBOL_KIND.NAMESPACE_KIND,
+))
+
+_AVAILABLE_SCOPE_KINDS = frozenset((
+    LIAN_SYMBOL_KIND.CLASS_KIND,
+    LIAN_SYMBOL_KIND.METHOD_KIND,
+    LIAN_SYMBOL_KIND.BLOCK_KIND,
+    LIAN_SYMBOL_KIND.NAMESPACE_KIND,
+    LIAN_SYMBOL_KIND.FOR_KIND,
+    LIAN_SYMBOL_KIND.WITH_KIND,
+))
 
 class UnitScopeHierarchyAnalysis:
     def __init__(self, lian, loader, unit_id, unit_info, unit_gir):
@@ -95,23 +129,56 @@ class UnitScopeHierarchyAnalysis:
         self.scope_space.add(root_scope)
         self.all_scope_ids.add(root_scope_id)
 
+        get_stmt = self.unit_gir.get_stmt_by_id
+        scope_cache = self.stmt_id_to_scope_id_cache
+        all_scope_ids = self.all_scope_ids
+        determine_scope = self.determine_scope
+        discover_ops = _DISCOVER_SCOPE_OPS
+        row_cls = Row
+        last_schema = None
+        op_pos = -1
+        parent_pos = -1
+
         for stmt_id in self.unit_gir.get_all_stmt_ids():
             scope_id = -1
-            row = self.unit_gir.get_stmt_by_id(stmt_id)
-            if row.operation == "package_stmt":
-                scope_id = self.determine_scope(row.parent_stmt_id)
+            row = get_stmt(stmt_id)
+            if type(row) is row_cls:
+                schema = row._schema
+                if schema is not last_schema:
+                    last_schema = schema
+                    op_pos = schema.get("operation", -1)
+                    parent_pos = schema.get("parent_stmt_id", -1)
+                raw = row._row
+                op = raw[op_pos] if op_pos != -1 else None
+                parent_stmt_id = raw[parent_pos] if parent_pos != -1 else None
+            else:
+                op = row.operation
+                parent_stmt_id = row.parent_stmt_id
+
+            if op not in discover_ops:
+                if parent_stmt_id == 0:
+                    scope_id = 0
+                elif parent_stmt_id in scope_cache:
+                    scope_id = scope_cache[parent_stmt_id]
+                else:
+                    scope_id = determine_scope(parent_stmt_id)
+                scope_cache[stmt_id] = scope_id
+                continue
+
+            if op == "package_stmt":
+                scope_id = determine_scope(parent_stmt_id)
                 package_scope = Scope(
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id= row.parent_stmt_id,
+                    parent_stmt_id= parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.PACKAGE_STMT,
                     name = util.read_stmt_field(row.name)
                 )
                 self.scope_space.add(package_scope)
 
-            elif row.operation in IMPORT_OPERATION:
-                scope_id = self.determine_scope(row.parent_stmt_id)
+            elif op in IMPORT_OPERATION:
+                scope_id = determine_scope(parent_stmt_id)
                 alias = util.read_stmt_field(row.alias)
                 name = util.read_stmt_field(row.name)
                 if self.options.strict_parse_mode:
@@ -122,7 +189,7 @@ class UnitScopeHierarchyAnalysis:
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id= row.parent_stmt_id,
+                    parent_stmt_id= parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.IMPORT_STMT,
                     source = util.read_stmt_field(row.source),
                     name = name,
@@ -132,13 +199,13 @@ class UnitScopeHierarchyAnalysis:
                 self.scope_space.add(import_scope)
                 self.import_stmt_ids.add(stmt_id)
 
-            elif row.operation in VARIABLE_DECL_OPERATION:
-                scope_id = self.determine_scope(row.parent_stmt_id)
+            elif op in VARIABLE_DECL_OPERATION:
+                scope_id = determine_scope(parent_stmt_id)
                 variable_decl_scope = Scope(
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id = row.parent_stmt_id,
+                    parent_stmt_id = parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.VARIABLE_DECL,
                     name = util.read_stmt_field(row.name),
                     attrs = util.read_stmt_field(row.attrs)
@@ -146,28 +213,28 @@ class UnitScopeHierarchyAnalysis:
                 self.scope_space.add(variable_decl_scope)
                 self.variable_ids.add(stmt_id)
 
-            elif row.operation in CASE_AS_OPERATION:
-                scope_id = self.determine_scope(row.parent_stmt_id)
-                self.stmt_id_to_scope_id_cache[stmt_id] = scope_id
+            elif op in CASE_AS_OPERATION:
+                scope_id = determine_scope(parent_stmt_id)
+                scope_cache[stmt_id] = scope_id
                 if util.is_available(row.name):
                     variable_decl_scope = Scope(
                         unit_id = self.unit_id,
                         stmt_id = stmt_id,
                         scope_id = row.body if not util.isna(row.body) else scope_id,
-                        parent_stmt_id = row.stmt_id,
+                        parent_stmt_id = stmt_id,
                         scope_kind = LIAN_SYMBOL_KIND.VARIABLE_DECL,
                         name = util.read_stmt_field(row.name)
                     )
                     self.scope_space.add(variable_decl_scope)
                     self.variable_ids.add(stmt_id)
 
-            elif row.operation in PARAMETER_DECL_OPERATION:
-                scope_id = self.determine_scope(row.parent_stmt_id)
+            elif op in PARAMETER_DECL_OPERATION:
+                scope_id = determine_scope(parent_stmt_id)
                 parameter_decl_scope = Scope(
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id= row.parent_stmt_id,
+                    parent_stmt_id= parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.PARAMETER_DECL,
                     name = util.read_stmt_field(row.name),
                     attrs = util.read_stmt_field(row.attrs)
@@ -175,13 +242,13 @@ class UnitScopeHierarchyAnalysis:
                 self.scope_space.add(parameter_decl_scope)
                 # self.variable_ids.add(stmt_id)
 
-            elif row.operation in EXPORT_STMT_OPERATION:
-                scope_id = self.determine_scope(row.parent_stmt_id)
+            elif op in EXPORT_STMT_OPERATION:
+                scope_id = determine_scope(parent_stmt_id)
                 export_scope = Scope(
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id= row.parent_stmt_id,
+                    parent_stmt_id= parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.EXPORT_STMT,
                     source = util.read_stmt_field(row.source),
                     name = util.read_stmt_field(row.name),
@@ -189,111 +256,102 @@ class UnitScopeHierarchyAnalysis:
                 )
                 self.scope_space.add(export_scope)
 
-            elif row.operation in METHOD_DECL_OPERATION:
+            elif op in METHOD_DECL_OPERATION:
                 self.method_stmt_ids.add(stmt_id)
-                scope_id = self.determine_scope(row.parent_stmt_id)
+                scope_id = determine_scope(parent_stmt_id)
                 method_decl_scope = Scope(
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id= row.parent_stmt_id,
+                    parent_stmt_id= parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.METHOD_KIND,
                     name = util.read_stmt_field(row.name),
                     attrs = util.read_stmt_field(row.attrs)
                 )
                 self.scope_space.add(method_decl_scope)
-                self.all_scope_ids.add(stmt_id)
+                all_scope_ids.add(stmt_id)
                 self.method_id_to_method_name[stmt_id] = util.read_stmt_field(row.name)
 
-            elif row.operation in FOR_STMT_OPERATION:
+            elif op in FOR_STMT_OPERATION:
                 self.for_stmt_ids.add(stmt_id)
-                scope_id = self.determine_scope(row.parent_stmt_id)
+                scope_id = determine_scope(parent_stmt_id)
                 for_stmt_scope = Scope(
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id= row.parent_stmt_id,
+                    parent_stmt_id= parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.FOR_KIND
                 )
                 self.scope_space.add(for_stmt_scope)
-                self.all_scope_ids.add(stmt_id)
+                all_scope_ids.add(stmt_id)
 
-            elif row.operation in WITH_STMT_OPERATION:
+            elif op in WITH_STMT_OPERATION:
                 self.with_stmt_ids.add(stmt_id)
-                scope_id = self.determine_scope(row.parent_stmt_id)
+                scope_id = determine_scope(parent_stmt_id)
                 with_stmt_scope = Scope(
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id= row.parent_stmt_id,
+                    parent_stmt_id= parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.WITH_KIND
                 )
                 self.scope_space.add(with_stmt_scope)
-                self.all_scope_ids.add(stmt_id)
+                all_scope_ids.add(stmt_id)
 
-            elif row.operation in CLASS_DECL_OPERATION:
+            elif op in CLASS_DECL_OPERATION:
                 self.class_stmt_ids.add(stmt_id)
-                scope_id = self.determine_scope(row.parent_stmt_id)
-                name = ""
-                # if row.operation == "implement_decl":
-                #     name = row.struct_name
-                # else:
-                #     name = row.name
+                scope_id = determine_scope(parent_stmt_id)
                 name = row.name
                 class_decl_scope = Scope(
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id= row.parent_stmt_id,
+                    parent_stmt_id= parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.CLASS_KIND,
                     name = util.read_stmt_field(name),
                     attrs = util.read_stmt_field(row.attrs),
                     supers = util.read_stmt_field(row.supers)
                 )
                 self.scope_space.add(class_decl_scope)
-                self.all_scope_ids.add(stmt_id)
+                all_scope_ids.add(stmt_id)
                 self.class_id_to_class_name[stmt_id] = util.read_stmt_field(row.name)
                 self.class_id_to_members[stmt_id] = {}
 
-            elif row.operation in NAMESPACE_DECL_OPERATION:
+            elif op in NAMESPACE_DECL_OPERATION:
                 self.namespace_stmt_ids.add(stmt_id)
-                scope_id = self.determine_scope(row.parent_stmt_id)
+                scope_id = determine_scope(parent_stmt_id)
                 namespace_decl_scope = Scope(
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id= row.parent_stmt_id,
+                    parent_stmt_id= parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.NAMESPACE_KIND,
                     name = util.read_stmt_field(row.name),
                 )
                 self.scope_space.add(namespace_decl_scope)
-                self.all_scope_ids.add(stmt_id)
+                all_scope_ids.add(stmt_id)
 
-            elif row.operation == "block_start":
-                scope_id = self.determine_scope(row.parent_stmt_id)
+            elif op == "block_start":
+                scope_id = determine_scope(parent_stmt_id)
                 block_scope = Scope(
                     unit_id = self.unit_id,
                     stmt_id = stmt_id,
                     scope_id = scope_id,
-                    parent_stmt_id= row.parent_stmt_id,
+                    parent_stmt_id= parent_stmt_id,
                     scope_kind = LIAN_SYMBOL_KIND.BLOCK_KIND,
                 )
                 self.scope_space.add(block_scope)
-                self.all_scope_ids.add(stmt_id)
+                all_scope_ids.add(stmt_id)
 
-            else:
-                # 保证记录所有stmt_id -> scope_id
-                scope_id = self.determine_scope(row.parent_stmt_id)
-                self.stmt_id_to_scope_id_cache[stmt_id] = scope_id
-
-            if stmt_id not in self.all_scope_ids and stmt_id not in self.stmt_id_to_scope_id_cache and scope_id != -1:
-                self.stmt_id_to_scope_id_cache[stmt_id] = scope_id
+            if stmt_id not in all_scope_ids and stmt_id not in scope_cache and scope_id != -1:
+                scope_cache[stmt_id] = scope_id
 
     def correct_scopes(self):
         for stmt_id in self.class_stmt_ids:
             stmt = self.unit_gir.get_stmt_by_id(stmt_id)
-            if util.is_available(stmt.fields):
-                fields_block = self.unit_gir.read_block(stmt.fields)
+            fields_id = stmt.fields
+            if util.is_available(fields_id):
+                fields_block = self.unit_gir.read_block(fields_id)
                 if fields_block:
                     variable_decl_stmts = fields_block.query_operation("variable_decl")
                     for variable_decl in variable_decl_stmts:
@@ -306,12 +364,13 @@ class UnitScopeHierarchyAnalysis:
                             self.class_id_to_class_field_ids, stmt_id, variable_decl.stmt_id
                         )
 
-            if util.is_available(stmt.methods):
-                methods_block = self.unit_gir.read_block(stmt.methods)
+            methods_id = stmt.methods
+            if util.is_available(methods_id):
+                methods_block = self.unit_gir.read_block(methods_id)
                 if methods_block:
                     method_decl_stmts = methods_block.query_operation("method_decl")
                     for method_decl in method_decl_stmts:
-                        if method_decl.parent_stmt_id == stmt.methods:
+                        if method_decl.parent_stmt_id == methods_id:
                             # 只处理直接属于class的methods，不处理嵌套在其他method内部的闭包methods
                             item = self.scope_space.find_first_by_id(method_decl.stmt_id)
                             if item is not None:
@@ -322,15 +381,29 @@ class UnitScopeHierarchyAnalysis:
                                 self.class_id_to_class_method_ids, stmt_id, method_decl.stmt_id
                             )
 
-            if util.is_available(stmt.nested):
-                nested_block = self.unit_gir.read_block(stmt.nested)
+            nested_id = stmt.nested
+            if util.is_available(nested_id):
+                nested_block = self.unit_gir.read_block(nested_id)
                 if nested_block:
-                    class_decl_stmts = nested_block.query_operation("class_decl")
-                    for class_decl in class_decl_stmts:
-                        item = self.scope_space.find_first_by_id(class_decl.stmt_id)
-                        if item is not None:
-                            item.scope_id = stmt_id
-                        self.stmt_id_to_scope_id_cache[class_decl.stmt_id] = stmt_id
+                    for nested_decl in nested_block:
+                        if nested_decl.operation in CLASS_DECL_OPERATION and nested_decl.parent_stmt_id == nested_id:
+                            item = self.scope_space.find_first_by_id(nested_decl.stmt_id)
+                            if item is not None:
+                                item.scope_id = stmt_id
+                            self.stmt_id_to_scope_id_cache[nested_decl.stmt_id] = stmt_id
+
+        for stmt_id in self.namespace_stmt_ids:
+            stmt = self.unit_gir.get_stmt_by_id(stmt_id)
+            body_id = stmt.body
+            if util.is_available(body_id):
+                body_block = self.unit_gir.read_block(body_id)
+                if body_block:
+                    for child_stmt in body_block:
+                        if child_stmt.parent_stmt_id == body_id:
+                            item = self.scope_space.find_first_by_id(child_stmt.stmt_id)
+                            if item is not None:
+                                item.scope_id = stmt_id
+                            self.stmt_id_to_scope_id_cache[child_stmt.stmt_id] = stmt_id
 
 
         for stmt_id in self.method_stmt_ids:
@@ -381,16 +454,10 @@ class UnitScopeHierarchyAnalysis:
         scope_id_to_symbol_info = {}
         scope_id_to_available_scope_ids = {}
         for row in self.scope_space:
-            if row.scope_kind in [
-                    LIAN_SYMBOL_KIND.IMPORT_STMT,
-                    LIAN_SYMBOL_KIND.VARIABLE_DECL,
-                    LIAN_SYMBOL_KIND.PARAMETER_DECL,
-                    LIAN_SYMBOL_KIND.CLASS_KIND,
-                    LIAN_SYMBOL_KIND.METHOD_KIND,
-                    LIAN_SYMBOL_KIND.NAMESPACE_KIND,
-            ]:
+            kind = row.scope_kind
+            if kind in _DECL_SYMBOL_KINDS:
                 symbol_name = row.name
-                if row.scope_kind == LIAN_SYMBOL_KIND.IMPORT_STMT:
+                if kind == LIAN_SYMBOL_KIND.IMPORT_STMT:
                     if util.is_available(row.alias):
                         symbol_name = row.alias
                     else:
@@ -417,14 +484,7 @@ class UnitScopeHierarchyAnalysis:
                         scope_id_to_symbol_info[row.scope_id] = {}
                     scope_id_to_symbol_info[row.scope_id][symbol_name] = row.stmt_id
 
-            if row.scope_kind in [
-                    LIAN_SYMBOL_KIND.CLASS_KIND,
-                    LIAN_SYMBOL_KIND.METHOD_KIND,
-                    LIAN_SYMBOL_KIND.BLOCK_KIND,
-                    LIAN_SYMBOL_KIND.NAMESPACE_KIND,
-                    LIAN_SYMBOL_KIND.FOR_KIND,
-                    LIAN_SYMBOL_KIND.WITH_KIND,
-            ]:
+            if kind in _AVAILABLE_SCOPE_KINDS:
                 if row.stmt_id not in scope_id_to_available_scope_ids:
                     scope_id_to_available_scope_ids[row.stmt_id] = set()
                 scope_id_to_available_scope_ids[row.stmt_id].add(row.scope_id)

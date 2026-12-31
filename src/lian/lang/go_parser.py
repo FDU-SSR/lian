@@ -125,6 +125,9 @@ class Parser(common_parser.Parser):
         type_node = self.find_child_by_field(node, "type")
         body_node = self.find_child_by_field(node, "body")
         type_info = self.parse_type(type_node, statements) if type_node else ""
+        return self._parse_literal_value(node, body_node, type_node, type_info, statements)
+
+    def _parse_literal_value(self, node, body_node, type_node, type_info, statements):
         tmp_var = self.tmp_variable()
 
         def _unwrap_lit_elem(elem):
@@ -133,6 +136,13 @@ class Parser(common_parser.Parser):
             if elem.type == "literal_element":
                 return next((c for c in elem.named_children if not self.is_comment(c)), None)
             return elem
+
+        def _parse_val_node(val_node, elem_type_node=None):
+            if val_node is None:
+                return ""
+            if val_node.type == "literal_value":
+                return self._parse_literal_value(val_node, val_node, elem_type_node, "", statements)
+            return self.parse(val_node, statements)
 
         if type_node and type_node.type in ["array_type", "slice_type", "implicit_length_array_type"]:
             body_content = []
@@ -144,6 +154,7 @@ class Parser(common_parser.Parser):
                     self.append_stmts(statements, node,
                                       {"array_write": {"array": tmp_var, "index": str(index), "source": item}})
         elif type_node and type_node.type == "map_type":
+            val_elem_type = self.find_child_by_field(type_node, "value")
             self.append_stmts(statements, node, {"new_record": {"target": tmp_var, "data_type": type_info}})
             if body_node:
                 for child in body_node.named_children:
@@ -155,7 +166,7 @@ class Parser(common_parser.Parser):
                     key_node = _unwrap_lit_elem(elems[0])
                     val_node = _unwrap_lit_elem(elems[1])
                     key_val = self.parse(key_node, statements) if key_node is not None else ""
-                    val_val = self.parse(val_node, statements) if val_node is not None else ""
+                    val_val = _parse_val_node(val_node, val_elem_type)
                     self.append_stmts(statements, child, {"record_write": {"receiver_record": tmp_var, "key": key_val, "value": val_val}})
         else:
             self.append_stmts(statements, node, {"new_object": {"target": tmp_var, "data_type": type_info}})
@@ -171,11 +182,11 @@ class Parser(common_parser.Parser):
                         key_node = _unwrap_lit_elem(elems[0])
                         val_node = _unwrap_lit_elem(elems[1])
                         field_name = self.read_node_text(key_node) if key_node is not None else ""
-                        val_val = self.parse(val_node, statements) if val_node is not None else ""
+                        val_val = _parse_val_node(val_node)
                         self.append_stmts(statements, child, {"field_write": {"receiver_object": tmp_var, "field": field_name, "source": val_val}})
                     elif child.type == "literal_element":
                         val_node = _unwrap_lit_elem(child)
-                        val_val = self.parse(val_node, statements) if val_node is not None else ""
+                        val_val = _parse_val_node(val_node)
                         self.append_stmts(statements, child, {"field_write": {"receiver_object": tmp_var, "field": str(pos_idx), "source": val_val}})
                         pos_idx += 1
 
@@ -441,7 +452,6 @@ class Parser(common_parser.Parser):
                 self.known_type_names.add(shadow_name)
 
             type_node = self.find_child_by_field(child, "type")
-            shadow_type = self.parse_type(type_node, statements)
 
             type_parameters = ""
             type_parameters_node = self.find_child_by_field(child, "type_parameters")
@@ -467,6 +477,7 @@ class Parser(common_parser.Parser):
             elif type_node is not None and type_node.type == "interface_type":
                 self.append_stmts(statements, node, {"interface_decl": {"name": shadow_name, "type_parameters": type_parameters}})
             else:
+                shadow_type = self.parse_type(type_node, statements)
                 self.append_stmts(statements, node, {"type_alias_decl": {"name": shadow_name, "type_parameters": type_parameters, "data_type": shadow_type}})
 
     def _assign_unpacked_list(self, node, statements, names, values, emit_decl=False):
@@ -1421,7 +1432,7 @@ class Parser(common_parser.Parser):
                     if child == value or self.is_comment(child):
                         continue
                     self.parse(child, new_body)
-                if new_body and next(iter(new_body[-1]), "") not in ("fallthrough_stmt", "break_stmt", "return_stmt", "continue_stmt", "goto_stmt"):
+                if not new_body or next(iter(new_body[-1]), "") not in ("fallthrough_stmt", "break_stmt", "return_stmt", "continue_stmt", "goto_stmt"):
                     new_body.append({"break_stmt": {}})
                 if shadow_condition:
                     for child in shadow_condition[:-1]:
@@ -1433,7 +1444,7 @@ class Parser(common_parser.Parser):
                     if self.is_comment(child):
                         continue
                     self.parse(child, new_body)
-                if new_body and next(iter(new_body[-1]), "") not in ("fallthrough_stmt", "break_stmt", "return_stmt", "continue_stmt", "goto_stmt"):
+                if not new_body or next(iter(new_body[-1]), "") not in ("fallthrough_stmt", "break_stmt", "return_stmt", "continue_stmt", "goto_stmt"):
                     new_body.append({"break_stmt": {}})
                 switch_stmt_list.append({"default_stmt": {"body": new_body}})
 
@@ -1465,7 +1476,7 @@ class Parser(common_parser.Parser):
                         else:
                             #self.sync_tmp_variable(statements, new_body)
                             self.parse(child, new_body)
-                if new_body and next(iter(new_body[-1]), "") not in ("fallthrough_stmt", "break_stmt", "return_stmt", "continue_stmt", "goto_stmt"):
+                if not new_body or next(iter(new_body[-1]), "") not in ("fallthrough_stmt", "break_stmt", "return_stmt", "continue_stmt", "goto_stmt"):
                     new_body.append({"break_stmt": {}})
                 for child in value[:-1]:
                     if self.read_node_text(child) != ',':
@@ -1479,7 +1490,7 @@ class Parser(common_parser.Parser):
                     else:
                         #self.sync_tmp_variable(statements, new_body)
                         self.parse(child, new_body)
-                if new_body and next(iter(new_body[-1]), "") not in ("fallthrough_stmt", "break_stmt", "return_stmt", "continue_stmt", "goto_stmt"):
+                if not new_body or next(iter(new_body[-1]), "") not in ("fallthrough_stmt", "break_stmt", "return_stmt", "continue_stmt", "goto_stmt"):
                     new_body.append({"break_stmt": {}})
                 switch_stmt_list.append({"default_stmt": {"body": new_body}})
 

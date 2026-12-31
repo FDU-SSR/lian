@@ -84,8 +84,11 @@ class Parser(common_parser.Parser):
         parts = []
         for child in named_children:
             if child.type == "interpolation":
-                inner = next((c for c in child.named_children if not self.is_comment(c)), None)
-                part = self.parse(inner, statements) if inner is not None else ""
+                part = ""
+                for inner in child.named_children:
+                    if self.is_comment(inner):
+                        continue
+                    part = self.parse(inner, statements)
             else:
                 part = self.escape_string('"' + self.read_node_text(child) + '"')
             if part:
@@ -195,19 +198,23 @@ class Parser(common_parser.Parser):
                 non_return_types = (
                     "return", "if", "unless", "case", "while", "until", "for",
                     "begin", "method", "singleton_method", "class", "module",
-                    "break", "next", "undef", "yield",
+                    "break", "next", "undef", "yield", "ensure", "rescue", "else",
                 )
-                last_val = ""
+                last_normal_child = None
+                last_normal_val = ""
                 for stmt in body_children:
-                    last_val = self.parse(stmt, new_body)
+                    val = self.parse(stmt, new_body)
+                    if stmt.type not in ("ensure", "rescue", "else"):
+                        last_normal_child = stmt
+                        last_normal_val = val
                 if (
-                    body_children
-                    and body_children[-1].type not in non_return_types
-                    and isinstance(last_val, str)
-                    and last_val
+                    last_normal_child is not None
+                    and last_normal_child.type not in non_return_types
+                    and isinstance(last_normal_val, str)
+                    and last_normal_val
                     and (not new_body or "return_stmt" not in new_body[-1])
                 ):
-                    new_body.append({"return_stmt": {"name": last_val}})
+                    new_body.append({"return_stmt": {"name": last_normal_val}})
             else:
                 shadow_expr = self.parse(child, new_body)
                 new_body.append({"return_stmt": {"name": shadow_expr}})

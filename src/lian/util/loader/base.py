@@ -209,6 +209,7 @@ class GeneralLoader:
 
     def merge_worker_shard(self, written, next_bundle_id):
         if written:
+            self._ensure_index_restored()
             for item_id, bundle_id in written.items():
                 self.item_id_to_bundle_id[item_id] = bundle_id
                 self.item_cache.remove(item_id)
@@ -257,6 +258,12 @@ class GeneralLoader:
     def contain(self, _id):
         return self._lookup_bundle_id(_id) is not None
 
+    def _flatten_for_active_bundle(self, _id, item_content):
+        return self.flatten_item_when_saving(_id, item_content)
+
+    def _flattened_item_to_data_model(self, flattened_item):
+        return DataModel(flattened_item, columns=self.item_schema)
+
     def get_raw_item_by_id(self, _id):
         if self.item_cache.contain(_id):
             return self.item_cache.get(_id)
@@ -270,7 +277,7 @@ class GeneralLoader:
             result = self.active_bundle.get(_id, None)
             if util.is_available(result):
                 if result.data_model is None:
-                    result.data_model = DataModel(result.flattened_item, columns=self.item_schema)
+                    result.data_model = self._flattened_item_to_data_model(result.flattened_item)
                 dm = result.data_model
                 self.item_cache.put(_id, dm)
                 return dm
@@ -367,7 +374,7 @@ class GeneralLoader:
 
     def save(self, _id, item_content):
         self._ensure_index_restored()
-        flattened_item = self.flatten_item_when_saving(_id, item_content)
+        flattened_item = self._flatten_for_active_bundle(_id, item_content)
         self.item_cache.remove(_id)
         if self.decoded_cache is not None:
             self.decoded_cache.remove(_id)
@@ -601,9 +608,11 @@ class OneToManyMapLoader:
             if conn is None:
                 return []
             if self.key_is_str:
+                if not isinstance(one, str):
+                    return []
                 rows = conn.execute(
                     "SELECT item_id FROM name_to_id_map WHERE map_name = ? AND name = ? ORDER BY rowid",
-                    (self.map_name, str(one)),
+                    (self.map_name, one),
                 ).fetchall()
             else:
                 if isinstance(one, bool) or not isinstance(one, (int, numpy.integer)):
@@ -711,6 +720,8 @@ class OneToManyMapLoader:
                             "SELECT one_id, many_id FROM one_to_many_int WHERE map_name = ? ORDER BY rowid",
                             (self.map_name,),
                         ).fetchall()
+                    self.one_to_many = {}
+                    self.many_to_one = {}
                     for one, item_in_many in rows:
                         self.one_to_many.setdefault(one, []).append(item_in_many)
                         self.many_to_one[item_in_many] = one
@@ -721,6 +732,8 @@ class OneToManyMapLoader:
                     self._missing_manys.clear()
                     return
         df = DataModel().load(self.path)
+        self.one_to_many = {}
+        self.many_to_one = {}
         for row in df:
             one, many = row.raw_data()
             if isinstance(many, numpy.ndarray):
@@ -733,6 +746,8 @@ class OneToManyMapLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = True
+        self._missing_ones.clear()
+        self._missing_manys.clear()
 
 
 class MethodLevelAnalysisResultLoader(GeneralLoader):

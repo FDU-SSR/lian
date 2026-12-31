@@ -1056,6 +1056,122 @@ internal static class Program {
         self.assertEqual(py_aw[-1]["index"], "150")
 
 
+class TestBatch3FrontendAuditFixes(unittest.TestCase):
+    _parse_lang = TestLanguageParsersRegression._parse_lang
+
+    def test_rust_tail_if_match_loop_preserve_values(self):
+        from lian.lang import rust_parser
+
+        stmts = self._parse_lang(
+            "rust",
+            rust_parser.Parser,
+            "fn f_if(c: bool, x: i32, y: i32) -> i32 { if c { x } else { y } }\n"
+            "fn f_match(k: i32, x: i32, y: i32) -> i32 { match k { 1 => x, _ => y } }\n"
+            "fn f_loop(x: i32) -> i32 { loop { break x; } }\n"
+            "fn f_stmt(c: bool, x: i32) { if c { x; }; }\n",
+        )
+        methods = {s["method_decl"]["name"]: s["method_decl"]["body"] for s in stmts if "method_decl" in s}
+        for name in ("f_if", "f_match", "f_loop"):
+            rets = [s["return_stmt"]["name"] for s in methods[name] if "return_stmt" in s]
+            self.assertTrue(rets and rets[-1], f"{name} lost tail return value: {methods[name]}")
+        self.assertFalse(any("return_stmt" in s for s in methods["f_stmt"]))
+
+    def test_java_and_ts_field_initializers_do_not_turn_temp_assign_into_field_write(self):
+        from lian.lang import java_parser, typescript_parser
+
+        j_stmts = self._parse_lang("java", java_parser.Parser, "class C { int x = ++y; }\n")
+        j_cls = next(s["class_decl"] for s in j_stmts if "class_decl" in s)
+        j_init = next(m["method_decl"]["body"] for m in j_cls["methods"] if m["method_decl"]["name"] == "%class_init")
+        j_fields = [s["field_write"]["field"] for s in j_init if "field_write" in s]
+        self.assertEqual(j_fields, ["x"])
+
+        ts_stmts = self._parse_lang("typescript", typescript_parser.Parser, "class C { s = `${a}`; n = y++; }\n")
+        ts_cls = next(s["class_decl"] for s in ts_stmts if "class_decl" in s)
+        ts_fields = [s["field_write"]["field"] for s in ts_cls["init"] if "field_write" in s]
+        self.assertEqual(ts_fields, ["s", "n"])
+
+    def test_ts_arkts_object_computed_keys_methods_decorators_and_var_types(self):
+        from lian.lang import arkts_parser, typescript_parser
+
+        ts_stmts = self._parse_lang(
+            "typescript",
+            typescript_parser.Parser,
+            "const o = { [getKey()]: tainted };\n"
+            "const o1 = { run() { return a; } };\n"
+            "const o2 = { run() { return b; } };\n",
+        )
+        self.assertTrue(any(s.get("call_stmt", {}).get("name") == "getKey" for s in ts_stmts))
+        self.assertFalse(any(s.get("field_write", {}).get("field") == "[getKey()]" for s in ts_stmts))
+        method_names = [s["method_decl"]["name"] for s in ts_stmts if "method_decl" in s]
+        self.assertEqual(len(method_names), 2)
+        self.assertEqual(len(set(method_names)), 2)
+
+        ark_stmts = self._parse_lang(
+            "typescript",
+            arkts_parser.Parser,
+            "@Component()\nclass MyPage {}\nlet svc: MyService = getService();\n",
+        )
+        cls = next(s["class_decl"] for s in ark_stmts if "class_decl" in s)
+        self.assertIn("@Component()", cls["attrs"])
+        self.assertFalse(any(s.get("call_stmt", {}).get("name") == "Component" for s in ark_stmts))
+        vdecl = next(s["variable_decl"] for s in ark_stmts if "variable_decl" in s and s["variable_decl"]["name"] == "svc")
+        self.assertEqual(vdecl.get("data_type"), "MyService")
+
+    def test_go_empty_case_break_no_struct_double_parse_and_nested_literals(self):
+        from lian.lang import go_parser
+
+        stmts = self._parse_lang(
+            "go",
+            go_parser.Parser,
+            "package p\n"
+            "type S struct { buf [N + 1]byte }\n"
+            "func f(x int, tainted string) {\n"
+            "  switch x {\n"
+            "  case 1:\n"
+            "  case 2:\n"
+            "    sink(tainted)\n"
+            "  }\n"
+            '  m := map[string]User{"u": {Name: tainted, Role: "user"}}\n'
+            '  o := Outer{Inner: {Secret: tainted, Pub: "ok"}}\n'
+            "  _ = m; _ = o\n"
+            "}\n",
+        )
+        # struct field type [N + 1]byte parsed only once
+        plus_assigns = [s for s in stmts if s.get("assign_stmt", {}).get("operator") == "+"]
+        self.assertEqual(len(plus_assigns), 1)
+
+        fn_body = next(s["method_decl"]["body"] for s in stmts if "method_decl" in s)
+        sw = next(s["switch_stmt"] for s in fn_body if "switch_stmt" in s)
+        case1 = sw["body"][0]["case_stmt"]
+        self.assertEqual(case1["body"], [{"break_stmt": {}}])
+
+        # nested untyped literal_value keeps tainted fields
+        fws = [s["field_write"] for s in fn_body if "field_write" in s]
+        self.assertTrue(any(fw["field"] == "Name" and fw["source"] == "tainted" for fw in fws))
+        self.assertTrue(any(fw["field"] == "Secret" and fw["source"] == "tainted" for fw in fws))
+
+    def test_ruby_ensure_not_implicit_return_and_multistmt_interpolation(self):
+        from lian.lang import ruby_parser
+
+        stmts = self._parse_lang(
+            "ruby",
+            ruby_parser.Parser,
+            "def f(x)\n"
+            "  x + 1\n"
+            "rescue => e\n"
+            "  0\n"
+            "ensure\n"
+            "  cleanup()\n"
+            "end\n"
+            's = "hi #{a = 1; a + b}"\n',
+        )
+        fn_body = next(s["method_decl"]["body"] for s in stmts if "method_decl" in s)
+        plus_target = next(s["assign_stmt"]["target"] for s in fn_body if s.get("assign_stmt", {}).get("operator") == "+")
+        rets = [s["return_stmt"]["name"] for s in fn_body if "return_stmt" in s]
+        self.assertEqual(rets, [plus_target])
+        self.assertTrue(any(s.get("assign_stmt", {}).get("operator") == "+" and s["assign_stmt"].get("operand2") == "b" for s in stmts))
+
+
 
 if __name__ == "__main__":
     unittest.main()

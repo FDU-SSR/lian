@@ -647,6 +647,27 @@ class TestParallelSemantics(unittest.TestCase):
         self.assertEqual(js_seq["call_paths"], js_par["call_paths"])
         self.assertEqual(js_seq["sfg_by_entry"], js_par["sfg_by_entry"])
 
+    def test_p2_build_unit_scc_levels_caps_fragmented_levels(self):
+        from lian.common_structs import BasicGraph
+        from lian.core.prelim_semantics import P2PrelimSemanticAnalysis
+
+        p2 = P2PrelimSemanticAnalysis.__new__(P2PrelimSemanticAnalysis)
+        bcg = BasicGraph()
+        # Chain of 12 units (1 -> 2 -> ... -> 12), which naively creates 12 levels.
+        for i in range(1, 12):
+            bcg.graph.add_edge(i * 10, (i + 1) * 10)
+        p2.loader = SimpleNamespace(
+            convert_method_id_to_unit_id=lambda mid: mid // 10,
+            get_classified_method_call=lambda: bcg,
+            get_import_deps=lambda: None,
+        )
+        methods = [i * 10 for i in range(1, 13)]
+        orphans, levels, unit_to_methods = p2._build_unit_scc_levels(methods, 4)
+        self.assertEqual(orphans, [])
+        self.assertLessEqual(len(levels), 6)
+        flat_methods = [m for lvl in levels for scc in lvl for u in scc for m in unit_to_methods[u]]
+        self.assertEqual(set(flat_methods), set(methods))
+
 
 if __name__ == "__main__":
     unittest.main()
