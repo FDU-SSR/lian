@@ -884,29 +884,39 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
                     counts[cid] = {fname: _field_snap_count(val) for fname, val in md.items()}
                 return counts
 
+            read_fields_by_ep = {}
+            active_entries = list(member_entries)
             for round_idx in range(3):
-                if self._global_budget_exhausted():
+                if not active_entries or self._global_budget_exhausted():
                     break
-                pre_counts = _snapshot_counts() if member_entries else {}
-                for offset, entry_point in enumerate(member_entries, start=len(seed_entries) + 1):
+                pre_counts = _snapshot_counts()
+                for offset, entry_point in enumerate(active_entries, start=len(seed_entries) + 1):
                     if self._global_budget_exhausted():
                         break
                     if verbose:
                         print(f"[P3] entry {offset}/{entry_count} (round {round_idx + 1}) started: {entry_point}")
                     self._analyze_single_entry(entry_point)
+                    read_fields_by_ep[entry_point] = set(self._last_entry_read_class_fields or ())
                     if verbose:
                         print(f"[P3] entry {offset}/{entry_count} (round {round_idx + 1}) completed: {entry_point}")
-                if not member_entries or round_idx >= 2:
+                if round_idx >= 2:
                     break
                 all_class_ids.update(
                     members_loader._live_members.keys() if hasattr(members_loader, "_live_members") else ()
                 )
-                grew = any(
-                    _field_snap_count(val) > pre_counts.get(cid, {}).get(fname, 0)
+                grown_fields = {
+                    (cid, fname)
                     for cid in all_class_ids
                     for fname, val in (members_loader.get_item_by_id(cid) or {}).items()
-                )
-                if not grew:
+                    if _field_snap_count(val) > pre_counts.get(cid, {}).get(fname, 0)
+                }
+                if not grown_fields:
+                    break
+                active_entries = [
+                    ep for ep in member_entries
+                    if read_fields_by_ep.get(ep) and (read_fields_by_ep[ep] & grown_fields)
+                ]
+                if not active_entries:
                     break
 
         self.loader.save_call_paths_p3(self.path_manager.paths)

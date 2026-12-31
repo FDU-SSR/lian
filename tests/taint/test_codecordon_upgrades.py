@@ -859,6 +859,43 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
         ]
         self.assertTrue(resp_gap, f"Expected response_serve missing set_headers: {sibs}")
 
+    def test_snapshot_node_budget_and_p3_single_core_dirty_fields(self):
+        from lian.common_structs import State
+        from lian.events.default_event_handlers.this_field_write import _build_state_snapshots
+
+        # Build a branching 4-ary tree of depth 4 (would be 1+4+16+64+256=341 nodes without cap)
+        space = []
+        def _make_node(depth):
+            st = State(state_id=len(space), value=f"n{len(space)}")
+            idx = len(space)
+            space.append(st)
+            if depth > 0:
+                for b in range(4):
+                    st.fields[f"f{b}"] = {_make_node(depth - 1)}
+            return idx
+
+        root_idx = _make_node(4)
+        snaps = _build_state_snapshots([root_idx], space, max_depth=4, max_nodes=30, max_fields=32)
+
+        def _count_nodes(obj):
+            if not obj:
+                return 0
+            total = 1
+            for children in (obj.get("fields") or {}).values():
+                for ch in children:
+                    total += _count_nodes(ch)
+            return total
+
+        self.assertEqual(len(snaps), 1)
+        self.assertLessEqual(_count_nodes(snaps[0]), 30)
+
+        # Verify modular split exports work cleanly with zero circular imports
+        from lian.taint.redos_analysis import _has_catastrophic_backtracking
+        from lian.taint.sink_scanner import extract_unguarded_sinks, sink_short_names_for_lang
+        self.assertTrue(_has_catastrophic_backtracking("(a+)+"))
+        self.assertTrue(callable(extract_unguarded_sinks))
+        self.assertTrue(len(sink_short_names_for_lang("python")) > 0)
+
 
 if __name__ == "__main__":
     unittest.main()

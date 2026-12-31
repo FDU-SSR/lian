@@ -36,16 +36,20 @@ def _canonical_snapshot_key(snap):
     )
 
 
-def _build_state_snapshots(source_states, space, max_depth=4):
-    """Build cycle-safe, deduplicated semantic snapshots for cross-entry reuse."""
+def _build_state_snapshots(source_states, space, max_depth=4, max_nodes=128, max_fields=32):
+    """Build cycle-safe, bounded semantic snapshots for cross-entry reuse."""
     in_progress = set()
+    budget = [max_nodes]
 
     def _snapshot_one(state_idx, depth):
+        if budget[0] <= 0:
+            return None
         if not isinstance(state_idx, int) or state_idx < 0 or state_idx >= len(space):
             return None
         state = space[state_idx]
         if not isinstance(state, State):
             return None
+        budget[0] -= 1
         visit_key = (state_idx, state.state_id)
         access_path = [(p.kind, p.key, p.state_id) for p in (state.access_path or ())]
         snap = {
@@ -60,18 +64,20 @@ def _build_state_snapshots(source_states, space, max_depth=4):
             "fields": {},
             "tangping_elements": [],
         }
-        if depth >= max_depth or visit_key in in_progress:
+        if depth >= max_depth or visit_key in in_progress or budget[0] <= 0:
             return snap
         in_progress.add(visit_key)
         try:
             if state.fields:
                 fields_snap = {}
                 for fname, child_idxs in state.fields.items():
+                    if budget[0] <= 0 or len(fields_snap) >= max_fields:
+                        break
                     children = _snapshot_list(child_idxs, depth + 1)
                     if children:
                         fields_snap[fname] = children
                 snap["fields"] = fields_snap
-            if state.tangping_elements:
+            if state.tangping_elements and budget[0] > 0:
                 snap["tangping_elements"] = _snapshot_list(state.tangping_elements, depth + 1)
         finally:
             in_progress.discard(visit_key)
@@ -81,6 +87,8 @@ def _build_state_snapshots(source_states, space, max_depth=4):
         items = []
         seen = set()
         for raw_idx in idx_iter:
+            if budget[0] <= 0:
+                break
             snap = _snapshot_one(int(raw_idx) if hasattr(raw_idx, "__index__") else raw_idx, depth)
             if snap is None:
                 continue
