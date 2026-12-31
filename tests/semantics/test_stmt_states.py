@@ -1345,6 +1345,65 @@ class TestBatch2SemanticsAndExternFixes(unittest.TestCase):
         self.assertEqual(out_idx, parent_idx)
         self.assertEqual(len(space), before_len)
 
+    def test_adjust_index_of_status_space_shifts_without_mutating_source(self):
+        from lian.common_structs import StateDefNode, StmtStatus, SymbolDefNode
+
+        p3 = P3GlobalSemanticAnalysis.__new__(P3GlobalSemanticAnalysis)
+        sym_def = SymbolDefNode(index=1, symbol_id=10, stmt_id=100)
+        st_def = StateDefNode(index=2, state_id=20, stmt_id=101)
+        shared_in = {sym_def}
+        shared_st = {st_def}
+        orig_status = StmtStatus(
+            stmt_id=100,
+            defined_symbol=1,
+            used_symbols=[0, -1],
+            defined_states={2},
+            in_symbol_bits=shared_in,
+            out_symbol_bits=shared_in,
+            in_state_bits=shared_st,
+            out_state_bits=shared_st,
+        )
+        # Baseline > 0 shifts indexes cleanly and does not mutate source sets.
+        shell = StmtStatus(
+            stmt_id=orig_status.stmt_id,
+            defined_symbol=orig_status.defined_symbol,
+            used_symbols=orig_status.used_symbols,
+            implicitly_defined_symbols=orig_status.implicitly_defined_symbols,
+            implicitly_used_symbols=orig_status.implicitly_used_symbols,
+            in_symbol_bits=orig_status.in_symbol_bits,
+            out_symbol_bits=orig_status.out_symbol_bits,
+            defined_states=orig_status.defined_states,
+            in_state_bits=orig_status.in_state_bits,
+            out_state_bits=orig_status.out_state_bits,
+        )
+        frame = SimpleNamespace(defined_states={20: set(shared_st)})
+        p3.adjust_index_of_status_space(10, frame, {100: shell}, None, {}, None, None, None)
+        self.assertEqual(shell.defined_symbol, 11)
+        self.assertEqual(shell.used_symbols, [10, -1])
+        self.assertEqual(shell.defined_states, {12})
+        self.assertEqual(next(iter(shell.in_symbol_bits)).index, 11)
+        self.assertEqual(next(iter(shell.in_state_bits)).index, 12)
+        self.assertIsNot(shell.in_symbol_bits, shell.out_symbol_bits)
+        self.assertEqual(next(iter(orig_status.in_symbol_bits)).index, 1)
+        self.assertEqual(orig_status.used_symbols, [0, -1])
+
+        # Baseline == 0 keeps indexes unchanged and detaches sets from source.
+        shell0 = StmtStatus(
+            stmt_id=100,
+            defined_symbol=1,
+            used_symbols=[0, -1],
+            defined_states={2},
+            in_symbol_bits=shared_in,
+            out_symbol_bits=shared_in,
+            in_state_bits=shared_st,
+            out_state_bits=shared_st,
+        )
+        p3.adjust_index_of_status_space(0, SimpleNamespace(), {100: shell0}, None, {}, None, None, None)
+        self.assertEqual(shell0.defined_symbol, 1)
+        self.assertEqual(shell0.used_symbols, [0, -1])
+        self.assertIsNot(shell0.in_symbol_bits, shared_in)
+        self.assertIsNot(shell0.used_symbols, orig_status.used_symbols)
+
 
 if __name__ == "__main__":
     unittest.main()

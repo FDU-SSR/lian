@@ -262,58 +262,84 @@ class State(BasicElement):
             # Assign the new key
             self.fields[new_k] = value
 
-    def to_dict(self, counter, _id):
+    def _serialize_fields_tuple(self):
         if self.fields:
             self._adjust_fields()
+            fast = _dump_fields(self.fields)
+            fields_str = fast if fast is not None else json.dumps(
+                self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)
+            )
+        else:
+            fields_str = "{}"
 
-        tangping_str = "[]"
         if self.tangping_elements:
             fast = _dump_int_list(self.tangping_elements)
             tangping_str = fast if fast is not None else json.dumps(
                 [x.item() if hasattr(x, "item") else x for x in self.tangping_elements]
             )
+        else:
+            tangping_str = "[]"
 
-        fields_str = "{}"
-        if self.fields:
-            fast = _dump_fields(self.fields)
-            fields_str = fast if fast is not None else json.dumps(
-                self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)
-            )
-
-        array_str = "[]"
         if self.array:
             fast = _dump_array(self.array)
             array_str = fast if fast is not None else json.dumps(
                 self.array, default=lambda x: x.item() if hasattr(x, "item") else list(x)
             )
+        else:
+            array_str = "[]"
 
-        ap_str = "[]"
         if self.access_path:
             fast = _dump_access_path(self.access_path)
             ap_str = fast if fast is not None else json.dumps(
                 self.access_path, default=lambda x: x.to_dict()
             )
+        else:
+            ap_str = "[]"
 
-        dt_ids_str = "[]"
         if self.data_type_ids:
             sorted_ids = sorted(self.data_type_ids)
             fast = _dump_int_list(sorted_ids)
             dt_ids_str = fast if fast is not None else json.dumps([int(x) for x in sorted_ids])
+        else:
+            dt_ids_str = "[]"
 
-        result = {
+        return dt_ids_str, self._safe_str(self.value), tangping_str, fields_str, array_str, ap_str
+
+    def to_compact_row(self, counter, _id):
+        dt_ids_str, safe_val, tangping_str, fields_str, array_str, ap_str = self._serialize_fields_tuple()
+        return (
+            self.symbol_or_state,
+            counter,
+            self.stmt_id,
+            self.state_id,
+            self.state_type,
+            self.data_type,
+            dt_ids_str,
+            safe_val,
+            self.tangping_flag,
+            tangping_str,
+            fields_str,
+            array_str,
+            self.source_symbol_id,
+            self.source_state_id,
+            ap_str,
+            _id,
+        )
+
+    def to_dict(self, counter, _id):
+        dt_ids_str, safe_val, tangping_str, fields_str, array_str, ap_str = self._serialize_fields_tuple()
+        return {
             "index"                 : counter,
             "symbol_or_state"       : self.symbol_or_state,
             "stmt_id"               : self.stmt_id,
             "state_id"              : self.state_id,
-            # the following three fields are for symbol
             "name"                  : None,
             "default_data_type"     : None,
             "states"                : None,
-
             "state_type"            : self.state_type,
             "data_type"             : self.data_type,
             "data_type_ids"         : dt_ids_str,
-            "value"                 : self._safe_str(self.value),
+            "value"                 : safe_val,
             "tangping_flag"         : self.tangping_flag,
             "tangping_elements"     : tangping_str,
             "fields"                : fields_str,
@@ -321,20 +347,8 @@ class State(BasicElement):
             "source_symbol_id"      : self.source_symbol_id,
             "source_state_id"       : self.source_state_id,
             "access_path"           : ap_str,
-            # "unique_id"              : self.unique_id,
-            # "analysis_round_number"  : self.analysis_round_number,
-            # "analysis_phase_id"      : self.analysis_phase_id,
+            "method_id"             : _id,
         }
-
-        # if isinstance(_id, tuple):
-        #     result["caller_id"] = _id[0]
-        #     result["call_stmt_id"] = _id[1]
-        #     result["method_id"] = _id[2]
-        #     result["hash_id"] = hash(_id)
-        # else:
-        result["method_id"] = _id
-
-        return result
 
     def __eq__(self, other):
         if not isinstance(other, State):
@@ -351,7 +365,7 @@ class State(BasicElement):
         if stmt_id is None:
             stmt_id = self.stmt_id
 
-        if not copy_containers:
+        if not copy_containers or (not self.fields and not self.array and not self.tangping_elements):
             fields_copy = {}
             array_copy = [] if array_override is None else array_override
             tp_copy = set()
@@ -523,6 +537,31 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
             for index, item in enumerate(self.space):
                 if isinstance(item, State):
                     self.state_index_to_id[index] = item.state_id
+
+    def to_compact_rows(self, _id):
+        results = []
+        append = results.append
+        sym_cls = Symbol
+        st_cls = State
+        for counter, element in enumerate(self.space):
+            t = type(element)
+            if t is st_cls:
+                append(element.to_compact_row(counter, _id))
+            elif t is sym_cls:
+                append((
+                    element.symbol_or_state,
+                    counter,
+                    element.stmt_id,
+                    element.source_unit_id,
+                    element.symbol_id,
+                    element.name,
+                    element.default_data_type,
+                    list(element.states),
+                    _id,
+                ))
+            else:
+                append(element.to_dict(counter, _id))
+        return results
 
     def to_dict(self, _id):
         results = []

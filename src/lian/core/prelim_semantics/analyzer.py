@@ -48,7 +48,7 @@ from lian.core.prelim_semantics.reachability import ReachabilityMixin
 from lian.core.prelim_semantics.summary_builder import SummaryBuilderMixin
 
 
-_P2_PARALLEL_MIN_METHODS = 32
+_P2_PARALLEL_MIN_METHODS = 64
 _P2_SHARDED_LOADERS = (
     "_stmt_status_p2_loader",
     "_symbol_state_space_p2_loader",
@@ -938,7 +938,7 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 if uu in unit_to_methods and uv in unit_to_methods and uu != uv:
                     comb.add_edge(uu, uv)
             comb_levels, comb_max_scc = _condense_levels(comb)
-            if comb_max_scc <= max(512, len(methods) // (num_workers * 2)) and len(comb_levels) <= 16:
+            if comb_max_scc <= max(512, len(methods) // (num_workers * 2)) and len(comb_levels) <= 6:
                 chosen_levels = comb_levels
 
         split_limit = max(512, len(methods) // 2)
@@ -951,6 +951,22 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 else:
                     expanded.append(scc_units)
             final_levels.append(expanded)
+
+        max_levels = 6
+        if len(final_levels) > max_levels:
+            lvl_counts = [
+                sum(len(unit_to_methods[u]) for scc in lvl for u in scc)
+                for lvl in final_levels
+            ]
+            while len(final_levels) > max_levels:
+                best_i = min(
+                    range(len(final_levels) - 1),
+                    key=lambda i: lvl_counts[i] + lvl_counts[i + 1],
+                )
+                final_levels[best_i] = final_levels[best_i] + final_levels[best_i + 1]
+                lvl_counts[best_i] += lvl_counts[best_i + 1]
+                del final_levels[best_i + 1]
+                del lvl_counts[best_i + 1]
 
         return orphan_methods, final_levels, unit_to_methods
 

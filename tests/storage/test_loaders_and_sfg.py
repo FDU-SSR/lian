@@ -1828,6 +1828,64 @@ class TestBatch1StorageAuditFixes(unittest.TestCase):
         self.assertIsNone(loader.get_import_node_with_name(1, "foo"))
         self.assertEqual(loader.get_import_node_with_name(1, "baz2").symbol_id, 12)
 
+    def test_symbol_state_space_loader_compact_rows_round_trip(self):
+        from lian.common_structs import AccessPoint, State, Symbol, SymbolStateSpace
+        from lian.util.loader import SymbolStateSpaceLoader
+
+        with tempfile.TemporaryDirectory(prefix="lian_compact_sp_") as tmp_dir:
+            sp_path = os.path.join(tmp_dir, "sp")
+            loader = SymbolStateSpaceLoader(
+                SimpleNamespace(quiet=True), [], sp_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            space = SymbolStateSpace()
+            sym = Symbol(stmt_id=10, symbol_id=1, source_unit_id=2, name="x", default_data_type="int", states={1})
+            st = State(
+                stmt_id=11,
+                state_id=501,
+                value="hello",
+                data_type="str",
+                data_type_ids=frozenset({3, 7}),
+                fields={"f": {0}},
+                array=[{1}],
+                tangping_flag=True,
+                tangping_elements={2},
+                source_symbol_id=1,
+                source_state_id=500,
+                access_path=[AccessPoint(kind=1, key="x", state_id=501)],
+            )
+            space.add(sym)
+            space.add(st)
+
+            loader.save(42, space)
+            # Active bundle should store compact tuples (not dicts) and decode cleanly.
+            raw_tuple = loader.active_bundle[42].flattened_item
+            self.assertIsInstance(raw_tuple[0], tuple)
+            decoded_active = loader.get_item_by_id(42)
+            self.assertEqual(decoded_active[0].states, {1})
+            self.assertEqual(decoded_active[1].fields, {"f": {0}})
+            self.assertEqual(decoded_active[1].array, [{1}])
+            self.assertEqual(decoded_active[1].tangping_elements, {2})
+            self.assertEqual(decoded_active[1].data_type_ids, frozenset({3, 7}))
+            self.assertEqual(decoded_active[1].access_path, st.access_path)
+
+            # get_raw_item_by_id must materialize DataModel cleanly from compact tuples.
+            dm = loader.get_raw_item_by_id(42)
+            self.assertEqual(len(dm), 2)
+
+            # Export Feather and reload in a fresh loader.
+            loader.export()
+            reloaded = SymbolStateSpaceLoader(
+                SimpleNamespace(quiet=True), [], sp_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            reloaded.item_id_to_bundle_id = dict(loader.item_id_to_bundle_id)
+            decoded_disk = reloaded.get_item_by_id(42)
+            self.assertEqual(decoded_disk[0].states, {1})
+            self.assertEqual(decoded_disk[1].fields, {"f": {0}})
+            self.assertEqual(decoded_disk[1].array, [{1}])
+            self.assertEqual(decoded_disk[1].tangping_elements, {2})
+            self.assertEqual(decoded_disk[1].data_type_ids, frozenset({3, 7}))
+            self.assertEqual(decoded_disk[1].access_path, st.access_path)
+
 
 if __name__ == "__main__":
     unittest.main()

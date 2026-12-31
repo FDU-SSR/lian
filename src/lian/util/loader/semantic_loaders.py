@@ -291,6 +291,63 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
     def unflatten_item_dataframe_when_loading(self, _id, flattened_item):
         symbol_state_space = SymbolStateSpace()
+        if isinstance(flattened_item, list) and flattened_item and type(flattened_item[0]) is tuple:
+            SYM = SYMBOL_OR_STATE.SYMBOL
+            json_loads = json.loads
+            hook = json_dict_value_list_to_set_hook
+            add_item = symbol_state_space.add
+            for row in flattened_item:
+                if row[0] == SYM:
+                    states = row[7]
+                    add_item(Symbol(
+                        stmt_id=int(row[2]),
+                        symbol_id=int(row[4]),
+                        source_unit_id=int(row[3]),
+                        name=row[5],
+                        default_data_type=row[6],
+                        states={int(s) for s in states} if states else set(),
+                        symbol_or_state=SYM,
+                    ))
+                else:
+                    raw_ap = row[14]
+                    if not raw_ap or raw_ap == "[]":
+                        access_path = []
+                    else:
+                        access_path = [
+                            AccessPoint(kind=int(p["kind"]), key=p["key"], state_id=int(p["state_id"]))
+                            for p in json_loads(raw_ap)
+                        ]
+                    raw_tp = row[9]
+                    tangping_elements = set() if (not raw_tp or raw_tp == "[]") else set(json_loads(raw_tp))
+                    raw_fields = row[10]
+                    fields = {} if (not raw_fields or raw_fields == "{}") else json_loads(raw_fields, object_hook=hook)
+                    raw_array = row[11]
+                    if not raw_array or raw_array == "[]":
+                        array = []
+                    else:
+                        array = [set(slot) if isinstance(slot, list) else slot for slot in json_loads(raw_array)]
+                    raw_dt_ids = row[6]
+                    if not raw_dt_ids or raw_dt_ids == "[]":
+                        data_type_ids = frozenset()
+                    else:
+                        data_type_ids = frozenset(int(x) for x in json_loads(raw_dt_ids))
+                    add_item(State(
+                        stmt_id=int(row[2]),
+                        data_type=row[5],
+                        data_type_ids=data_type_ids,
+                        state_type=int(row[4]),
+                        state_id=int(row[3]),
+                        value=row[7],
+                        fields=fields,
+                        array=array,
+                        tangping_flag=bool(row[8]),
+                        tangping_elements=tangping_elements,
+                        source_symbol_id=int(row[12]),
+                        source_state_id=int(row[13]),
+                        access_path=access_path,
+                        symbol_or_state=row[0],
+                    ))
+            return symbol_state_space
         cols = (
             "symbol_or_state",
             "stmt_id",
@@ -429,9 +486,11 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
     def flatten_item_when_saving(self, _id, symbol_state_space: SymbolStateSpace):
         return symbol_state_space.to_dict(_id)
 
-    def _build_active_bundle_columns(self, missing=numpy.nan):
-        if self.active_bundle_length == 0:
-            return None
+    def _flatten_for_active_bundle(self, _id, symbol_state_space: SymbolStateSpace):
+        return symbol_state_space.to_compact_rows(_id)
+
+    @staticmethod
+    def _build_columns_from_rows(row_groups, missing=numpy.nan):
         c_index = []
         c_sos = []
         c_stmt_id = []
@@ -456,8 +515,57 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
         SYM = SYMBOL_OR_STATE.SYMBOL
         ST = SYMBOL_OR_STATE.STATE
         EXT_ST = SYMBOL_OR_STATE.EXTERNAL_KEY_STATE
-        for key in sorted(self.active_bundle.keys()):
-            for row in self.active_bundle[key].flattened_item:
+        for rows in row_groups:
+            for row in rows:
+                if type(row) is tuple:
+                    sos = row[0]
+                    if sos == SYM:
+                        c_sos.append(sos)
+                        c_index.append(row[1])
+                        c_stmt_id.append(row[2])
+                        c_src_unit.append(row[3])
+                        c_sym_id.append(row[4])
+                        c_name.append(row[5])
+                        c_default_dt.append(row[6])
+                        c_states.append(row[7])
+                        c_method_id.append(row[8])
+                        c_state_id.append(-1)
+                        c_dt.append(None)
+                        c_dt_ids.append(missing)
+                        c_val.append(None)
+                        c_fields.append(None)
+                        c_array.append(None)
+                        c_state_type.append(missing)
+                        c_tp_flag.append(missing)
+                        c_tp_elems.append(missing)
+                        c_src_sym.append(missing)
+                        c_src_state.append(missing)
+                        c_ap.append(missing)
+                    elif sos == ST or sos == EXT_ST:
+                        c_sos.append(sos)
+                        c_index.append(row[1])
+                        c_stmt_id.append(row[2])
+                        c_state_id.append(row[3])
+                        c_state_type.append(row[4])
+                        c_dt.append(row[5])
+                        c_dt_ids.append(row[6])
+                        c_val.append(row[7])
+                        c_tp_flag.append(row[8])
+                        c_tp_elems.append(row[9])
+                        c_fields.append(row[10])
+                        c_array.append(row[11])
+                        c_src_sym.append(row[12])
+                        c_src_state.append(row[13])
+                        c_ap.append(row[14])
+                        c_method_id.append(row[15])
+                        c_src_unit.append(missing)
+                        c_sym_id.append(missing)
+                        c_name.append(None)
+                        c_default_dt.append(None)
+                        c_states.append(None)
+                    else:
+                        return None
+                    continue
                 sos = row.get("symbol_or_state")
                 if sos == SYM:
                     c_src_unit.append(row["source_unit_id"])
@@ -517,6 +625,14 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             "access_path": c_ap,
         }
 
+    def _build_active_bundle_columns(self, missing=numpy.nan):
+        if self.active_bundle_length == 0:
+            return None
+        return self._build_columns_from_rows(
+            (self.active_bundle[key].flattened_item for key in sorted(self.active_bundle.keys())),
+            missing=missing,
+        )
+
     def convert_active_bundle_to_dataframe(self):
         if self.active_bundle_length == 0:
             return DataModel([], columns=self.item_schema)
@@ -531,13 +647,33 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             return super()._export_active_bundle_direct(bundle_path)
         return DataModel.save_columns_direct(cols_map, bundle_path)
 
+    def _flattened_item_to_data_model(self, flattened_item):
+        if isinstance(flattened_item, list) and flattened_item and type(flattened_item[0]) is tuple:
+            cols_map = self._build_columns_from_rows((flattened_item,), missing=numpy.nan)
+            if cols_map is not None:
+                return DataModel(pd.DataFrame(cols_map))
+        return super()._flattened_item_to_data_model(flattened_item)
+
     def estimate_flattened_bytes(self, flattened_item) -> int:
         if not flattened_item:
             return 0
         total = len(flattened_item) * 256
         SYM = SYMBOL_OR_STATE.SYMBOL
         for row in flattened_item:
-            if row.get("symbol_or_state") == SYM:
+            if type(row) is tuple:
+                if row[0] == SYM:
+                    states = row[7]
+                    if states:
+                        total += len(states) * 8
+                else:
+                    total += (
+                        len(row[10])
+                        + len(row[11])
+                        + len(row[9])
+                        + len(row[14])
+                        + len(row[7])
+                    )
+            elif row.get("symbol_or_state") == SYM:
                 states = row["states"]
                 if states:
                     total += len(states) * 8
