@@ -258,6 +258,12 @@ class GeneralLoader:
     def contain(self, _id):
         return self._lookup_bundle_id(_id) is not None
 
+    def _flatten_for_active_bundle(self, _id, item_content):
+        return self.flatten_item_when_saving(_id, item_content)
+
+    def _flattened_item_to_data_model(self, flattened_item):
+        return DataModel(flattened_item, columns=self.item_schema)
+
     def get_raw_item_by_id(self, _id):
         if self.item_cache.contain(_id):
             return self.item_cache.get(_id)
@@ -271,7 +277,7 @@ class GeneralLoader:
             result = self.active_bundle.get(_id, None)
             if util.is_available(result):
                 if result.data_model is None:
-                    result.data_model = DataModel(result.flattened_item, columns=self.item_schema)
+                    result.data_model = self._flattened_item_to_data_model(result.flattened_item)
                 dm = result.data_model
                 self.item_cache.put(_id, dm)
                 return dm
@@ -368,7 +374,7 @@ class GeneralLoader:
 
     def save(self, _id, item_content):
         self._ensure_index_restored()
-        flattened_item = self.flatten_item_when_saving(_id, item_content)
+        flattened_item = self._flatten_for_active_bundle(_id, item_content)
         self.item_cache.remove(_id)
         if self.decoded_cache is not None:
             self.decoded_cache.remove(_id)

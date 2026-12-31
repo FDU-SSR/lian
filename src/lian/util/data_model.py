@@ -19,7 +19,7 @@ def _dict_rows_to_columns(rows, columns=None, missing=np.nan):
         cols = list(columns.keys()) if isinstance(columns, dict) else list(columns)
         width = len(cols)
         if len(first) == width and all(type(r) is tuple and len(r) == width for r in rows):
-            return {cols[i]: [r[i] for r in rows] for i in range(width)}
+            return dict(zip(cols, zip(*rows)))
         return None
     if not isinstance(first, dict):
         return None

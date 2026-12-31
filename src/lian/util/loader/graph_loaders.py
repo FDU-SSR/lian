@@ -23,6 +23,7 @@ from lian.common_structs import (
     CallPath,
     CallSite,
     ControlFlowGraph,
+    FastDiGraph,
     SFGEdge,
     SFGNode,
     StateFlowGraph,
@@ -497,6 +498,35 @@ class ImportGraphLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = False
+        self._node_real_name_index = {}
+        self._indexed_graph_id = None
+
+    def _invalidate_edge_indexes(self):
+        self._node_real_name_index = {}
+        self._indexed_graph_id = None
+
+    def _get_node_real_name_index(self, node_id):
+        g = self.import_graph
+        if g is None:
+            return None
+        g_id = id(g)
+        if self._indexed_graph_id != g_id:
+            self._node_real_name_index = {}
+            self._indexed_graph_id = g_id
+        adj = g._adj.get(node_id) if hasattr(g, "_adj") else (g[node_id] if node_id in g else None)
+        if not adj:
+            return None
+        deg = len(adj)
+        cached = self._node_real_name_index.get(node_id)
+        if cached is not None and cached[0] == deg:
+            return cached[1]
+        by_name = {}
+        for child_id, edge_data in adj.items():
+            rn = edge_data.get("real_name")
+            if rn is not None:
+                by_name.setdefault(rn, []).append((edge_data, child_id))
+        self._node_real_name_index[node_id] = (deg, by_name)
+        return by_name
 
     def mark_lazy_restore(self):
         self._dirty = False
@@ -510,6 +540,7 @@ class ImportGraphLoader:
     def save(self, import_graph):
         self._ensure_restored()
         self.import_graph = import_graph
+        self._invalidate_edge_indexes()
         self._dirty = True
         self._lazy_db = False
         self._fully_restored = True
@@ -532,6 +563,7 @@ class ImportGraphLoader:
         # 对图节点的键按照排序规则进行排序
         self.import_graph_nodes = result
         self.symbol_id_to_import_node = symbol_id_to_symbol_node
+        self._invalidate_edge_indexes()
         self._dirty = True
 
     def save_deps(self, import_deps):
@@ -559,17 +591,41 @@ class ImportGraphLoader:
         self._ensure_restored()
         if self.import_graph is None:
             return []
+        if attr_dict and "real_name" in attr_dict:
+            by_name = self._get_node_real_name_index(node_id)
+            if not by_name:
+                return []
+            candidates = by_name.get(attr_dict["real_name"])
+            if not candidates:
+                return []
+            if len(attr_dict) == 1:
+                return [
+                    self.EdgeNodePair(edge, self.get_successor_nodes_from_ids(child_id))
+                    for edge, child_id in candidates
+                ]
+            extra_items = tuple((k, v) for k, v in attr_dict.items() if k != "real_name")
+            results = []
+            for edge, child_id in candidates:
+                if all(edge.get(k) == v for k, v in extra_items):
+                    results.append(self.EdgeNodePair(edge, self.get_successor_nodes_from_ids(child_id)))
+            return results
         edge_node_list = util.graph_successors_with_edge_attrs(self.import_graph, node_id, attr_dict)
         return [self.EdgeNodePair(edge, self.get_successor_nodes_from_ids(node_index)) for edge, node_index in edge_node_list]
 
     def get_import_node_with_name(self, unit_id, import_name):
-        """在unit中给定import_name，找到被import的节点，没有则返回None"""        
+        """在unit中给定import_name，找到被import的节点，没有则返回None"""
         self._ensure_restored()
-        result = None
-        edge_node_list = self.get_edges_and_nodes_with_edge_attrs(unit_id, {"real_name":import_name})
-        if util.is_available(edge_node_list) and edge_node_list[0].node:
-            result = edge_node_list[0].node[0]
-        return result
+        by_name = self._get_node_real_name_index(unit_id)
+        if not by_name:
+            return None
+        entries = by_name.get(import_name)
+        if not entries:
+            return None
+        for _edge, child_id in entries:
+            node = self.symbol_id_to_import_node.get(child_id)
+            if node is not None:
+                return node
+        return None
 
     def restore(self):
         if self.metadata_store is not None and self.metadata_store.exists():
@@ -612,6 +668,7 @@ class ImportGraphLoader:
                     self._dirty = False
                     self._lazy_db = False
                     self._fully_restored = True
+                    self._invalidate_edge_indexes()
                     return
 
         df = DataModel().load(self.path)
@@ -636,6 +693,7 @@ class ImportGraphLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = True
+        self._invalidate_edge_indexes()
 
     def export(self):
         if not self._dirty or util.is_empty(self.import_graph):
@@ -814,10 +872,30 @@ class SymbolGraphLoader(MethodLevelAnalysisResultLoader):
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         method_id = _id
         symbol_graph = SymbolGraph(method_id)
+        add_edge = symbol_graph.graph.add_edge
         if isinstance(item_df, list):
+            if not item_df:
+                return symbol_graph.graph
+            if type(item_df[0]) is tuple:
+                for (
+                    _mid,
+                    used_stmt_id,
+                    used_index,
+                    used_sym_id,
+                    stmt_id,
+                    def_stmt_id,
+                    def_index,
+                    def_sym_id,
+                    edge_type,
+                ) in item_df:
+                    if def_stmt_id is not None and def_stmt_id == def_stmt_id:
+                        add_edge(int(stmt_id), SymbolDefNode(int(def_index), int(def_sym_id), int(def_stmt_id)), edge_type)
+                    else:
+                        add_edge(SymbolDefNode(int(used_index), int(used_sym_id), int(used_stmt_id)), int(stmt_id), edge_type)
+                return symbol_graph.graph
             for row in item_df:
                 def_stmt_id = row.get("defined_symbol_stmt_id")
-                if util.is_available(def_stmt_id):
+                if def_stmt_id is not None and def_stmt_id == def_stmt_id:
                     key = SymbolDefNode(
                         index=int(row["defined_symbol_index"]),
                         symbol_id=int(row["defined_symbol_id"]),
@@ -832,34 +910,87 @@ class SymbolGraphLoader(MethodLevelAnalysisResultLoader):
                     )
                     symbol_graph.add_edge(key, row["stmt_id"], row["edge_type"])
             return symbol_graph.graph
-        for row in item_df:
-            if util.is_available(row.defined_symbol_stmt_id):
-                key = SymbolDefNode(
-                    index = int(row.defined_symbol_index),
-                    symbol_id = int(row.defined_symbol_id),
-                    stmt_id = int(row.defined_symbol_stmt_id)
-                )
-                symbol_graph.add_edge(row.stmt_id, key, row.edge_type)
+        cols = (
+            "stmt_id",
+            "defined_symbol_stmt_id",
+            "defined_symbol_index",
+            "defined_symbol_id",
+            "used_symbol_stmt_id",
+            "used_symbol_index",
+            "used_symbol_id",
+            "edge_type",
+        )
+        for (
+            stmt_id,
+            def_stmt_id,
+            def_index,
+            def_sym_id,
+            used_stmt_id,
+            used_index,
+            used_sym_id,
+            edge_type,
+        ) in _iter_loader_columns(item_df, cols):
+            if def_stmt_id is not None and def_stmt_id == def_stmt_id:
+                add_edge(int(stmt_id), SymbolDefNode(int(def_index), int(def_sym_id), int(def_stmt_id)), edge_type)
             else:
-                key = SymbolDefNode(
-                    index = int(row.used_symbol_index),
-                    symbol_id = int(row.used_symbol_id),
-                    stmt_id = int(row.used_symbol_stmt_id)
-                )
-                symbol_graph.add_edge(key, row.stmt_id, row.edge_type)
+                add_edge(SymbolDefNode(int(used_index), int(used_sym_id), int(used_stmt_id)), int(stmt_id), edge_type)
         return symbol_graph.graph
 
-    def flatten_item_when_saving(self, _id, symbol_graph: nx.DiGraph):
+    @staticmethod
+    def _iter_edges(symbol_graph):
+        if type(symbol_graph) is FastDiGraph:
+            for src_node, nbrs in symbol_graph._succ.items():
+                for dst_node, w in nbrs.items():
+                    yield src_node, dst_node, 0 if w is None else w
+        else:
+            for src_node, dst_node, w in symbol_graph.edges(data="weight", default=0):
+                yield src_node, dst_node, w
+
+    def _flatten_for_active_bundle(self, _id, symbol_graph):
         method_id = _id
         edges = []
-        old_edges = symbol_graph.edges(data='weight', default = 0)
-        for e in old_edges:
-            src_node = e[0]
-            dst_node = e[1]
-            edge_type = 0 if util.is_empty(e[2]) else e[2]
-            if isinstance(src_node, (int, numpy.int64)):
+        append = edges.append
+        is_empty = util.is_empty
+        int64_t = numpy.int64
+        for src_node, dst_node, w in self._iter_edges(symbol_graph):
+            edge_type = 0 if (w is None or (type(w) is not int and is_empty(w))) else w
+            if type(src_node) is int or isinstance(src_node, int64_t):
+                append((
+                    method_id,
+                    None,
+                    None,
+                    None,
+                    int(src_node),
+                    int(dst_node.stmt_id),
+                    int(dst_node.index),
+                    int(dst_node.symbol_id),
+                    edge_type,
+                ))
+            else:
+                append((
+                    method_id,
+                    int(src_node.stmt_id),
+                    int(src_node.index),
+                    int(src_node.symbol_id),
+                    int(dst_node),
+                    None,
+                    None,
+                    None,
+                    edge_type,
+                ))
+        return edges
+
+    def flatten_item_when_saving(self, _id, symbol_graph):
+        method_id = _id
+        edges = []
+        append = edges.append
+        is_empty = util.is_empty
+        int64_t = numpy.int64
+        for src_node, dst_node, w in self._iter_edges(symbol_graph):
+            edge_type = 0 if (w is None or (type(w) is not int and is_empty(w))) else w
+            if type(src_node) is int or isinstance(src_node, int64_t):
                 # defined node
-                edges.append({
+                append({
                     "method_id": method_id,
                     "stmt_id": int(src_node),
                     "defined_symbol_stmt_id": int(dst_node.stmt_id),
@@ -869,7 +1000,7 @@ class SymbolGraphLoader(MethodLevelAnalysisResultLoader):
                 })
             else:
                 # used node
-                edges.append({
+                append({
                     "method_id": method_id,
                     "used_symbol_stmt_id": int(src_node.stmt_id),
                     "used_symbol_index": int(src_node.index),

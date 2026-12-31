@@ -273,6 +273,8 @@ class EntryPointGenerator:
         self._ensure_rule_index()
         unit_path = unit_info.unit_path.replace("\\", "/")
         orig_path = (getattr(unit_info, "original_path", "") or "").replace("\\", "/")
+        unit_path_lower = unit_path.lower()
+        orig_path_lower = orig_path.lower()
         unit_name = os.path.basename(unit_path)
         module_id = unit_info.module_id
         lang_keys = (unit_info.lang, "") if unit_info.lang else ("",)
@@ -290,7 +292,7 @@ class EntryPointGenerator:
                     if rp not in unit_path and (not orig_path or rp not in orig_path):
                         return False
             if rule.is_exclude_paths_available and any(
-                ex in unit_path or (orig_path and ex in orig_path)
+                (ex_l := ex.lower()) in unit_path_lower or (orig_path_lower and ex_l in orig_path_lower)
                 for ex in rule.exclude_paths
             ):
                 return False

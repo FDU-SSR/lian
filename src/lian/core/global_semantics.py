@@ -17,6 +17,7 @@ from lian.config.constants import (
 )
 from lian.common_structs import (
     BitVectorManager,
+    FastDiGraph,
     MetaComputeFrame,
     P2ResultFlag,
     Symbol,
@@ -31,6 +32,7 @@ from lian.common_structs import (
     PathManager,
     StateDefNode,
     StateFlowGraph,
+    StmtStatus,
     CallSite,
 )
 from lian.core.global_stmt_states import GlobalStmtStates
@@ -172,32 +174,43 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         self, baseline_index, frame, status, space, defined_symbols,
         symbol_bit_vector, state_bit_vector, method_summary_template,
     ):
-        def shift_index(index):
-            return index if index == -1 else index + baseline_index
-
+        b = baseline_index
+        _SymDef = SymbolDefNode
+        _StDef = StateDefNode
         shifted_node_cache = {}
+        cache_get = shifted_node_cache.get
         shifted_set_cache = {}
         seen_sets = []
 
+        def shift_index(index):
+            return index if index == -1 else index + b
+
         def shift_definition(node):
-            if isinstance(node, (SymbolDefNode, StateDefNode)):
-                if baseline_index == 0:
-                    return node
-                cached = shifted_node_cache.get(node)
+            if b == 0:
+                return node
+            nt = type(node)
+            if nt is _SymDef:
+                cached = cache_get(node)
                 if cached is not None:
                     return cached
-                if isinstance(node, SymbolDefNode):
-                    shifted = SymbolDefNode(
-                        index=shift_index(node.index),
-                        symbol_id=node.symbol_id,
-                        stmt_id=node.stmt_id,
-                    )
-                else:
-                    shifted = StateDefNode(
-                        index=shift_index(node.index),
-                        state_id=node.state_id,
-                        stmt_id=node.stmt_id,
-                    )
+                idx = node.index
+                shifted = _SymDef(
+                    index=idx if idx == -1 else idx + b,
+                    symbol_id=node.symbol_id,
+                    stmt_id=node.stmt_id,
+                )
+                shifted_node_cache[node] = shifted
+                return shifted
+            if nt is _StDef:
+                cached = cache_get(node)
+                if cached is not None:
+                    return cached
+                idx = node.index
+                shifted = _StDef(
+                    index=idx if idx == -1 else idx + b,
+                    state_id=node.state_id,
+                    stmt_id=node.stmt_id,
+                )
                 shifted_node_cache[node] = shifted
                 return shifted
             return node
@@ -209,20 +222,44 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             cached = shifted_set_cache.get(nodes_id)
             if cached is not None:
                 return cached.copy()
-            if baseline_index == 0:
+            if b == 0:
                 res = set(nodes)
             else:
-                cache_get = shifted_node_cache.get
-                res = {
-                    c if (c := cache_get(node)) is not None else shift_definition(node)
-                    for node in nodes
-                }
+                res = set()
+                add_res = res.add
+                for node in nodes:
+                    c = cache_get(node)
+                    if c is not None:
+                        add_res(c)
+                        continue
+                    nt = type(node)
+                    if nt is _SymDef:
+                        idx = node.index
+                        c = _SymDef(
+                            index=idx if idx == -1 else idx + b,
+                            symbol_id=node.symbol_id,
+                            stmt_id=node.stmt_id,
+                        )
+                        shifted_node_cache[node] = c
+                    elif nt is _StDef:
+                        idx = node.index
+                        c = _StDef(
+                            index=idx if idx == -1 else idx + b,
+                            state_id=node.state_id,
+                            stmt_id=node.stmt_id,
+                        )
+                        shifted_node_cache[node] = c
+                    else:
+                        c = node
+                    add_res(c)
             seen_sets.append(nodes)
             shifted_set_cache[nodes_id] = res
             return res.copy()
 
         def shift_bit_vector(manager):
-            if manager is None:
+            if manager is None or not manager.bit_pos_to_id:
+                return
+            if b == 0:
                 return
             manager.bit_pos_to_id = {
                 position: shift_definition(node)
@@ -234,26 +271,27 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
             }
 
         if method_summary_template:
-            for content_record in method_summary_template.get_important_symbol_records():
-                for symbol_id, indexes in content_record.items():
-                    content_record[symbol_id] = {
-                        shift_index(index) for index in indexes
-                    }
-            method_summary_template.external_symbol_to_state = {
-                symbol_id: shift_index(index)
-                for symbol_id, index
-                in method_summary_template.external_symbol_to_state.items()
-            }
-            method_summary_template.raw_to_new_index = {
-                shift_index(raw_index): compact_index
-                for raw_index, compact_index
-                in method_summary_template.raw_to_new_index.items()
-            }
-            method_summary_template.index_to_default_value = {
-                shift_index(raw_index): default_symbol_id
-                for raw_index, default_symbol_id
-                in method_summary_template.index_to_default_value.items()
-            }
+            if b != 0:
+                for content_record in method_summary_template.get_important_symbol_records():
+                    for symbol_id, indexes in content_record.items():
+                        content_record[symbol_id] = {
+                            i if i == -1 else i + b for i in indexes
+                        }
+                method_summary_template.external_symbol_to_state = {
+                    symbol_id: (index if index == -1 else index + b)
+                    for symbol_id, index
+                    in method_summary_template.external_symbol_to_state.items()
+                }
+                method_summary_template.raw_to_new_index = {
+                    (raw_index if raw_index == -1 else raw_index + b): compact_index
+                    for raw_index, compact_index
+                    in method_summary_template.raw_to_new_index.items()
+                }
+                method_summary_template.index_to_default_value = {
+                    (raw_index if raw_index == -1 else raw_index + b): default_symbol_id
+                    for raw_index, default_symbol_id
+                    in method_summary_template.index_to_default_value.items()
+                }
 
         shift_bit_vector(symbol_bit_vector)
         shift_bit_vector(state_bit_vector)
@@ -271,50 +309,49 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         if hasattr(frame, "all_state_defs"):
             frame.all_state_defs = shift_definitions(frame.all_state_defs)
 
-        for stmt_status in status.values():
-            stmt_status.defined_symbol = shift_index(stmt_status.defined_symbol)
-            stmt_status.used_symbols = [
-                shift_index(index) for index in stmt_status.used_symbols
-            ]
-            stmt_status.implicitly_used_symbols = [
-                shift_index(index) for index in stmt_status.implicitly_used_symbols
-            ]
-            stmt_status.implicitly_defined_symbols = [
-                shift_index(index)
-                for index in stmt_status.implicitly_defined_symbols
-            ]
-            stmt_status.defined_states = {
-                shift_index(index) for index in stmt_status.defined_states
-            }
-            stmt_status.in_symbol_bits = shift_definitions(
-                stmt_status.in_symbol_bits
-            )
-            stmt_status.out_symbol_bits = shift_definitions(
-                stmt_status.out_symbol_bits
-            )
-            stmt_status.in_state_bits = shift_definitions(
-                stmt_status.in_state_bits
-            )
-            stmt_status.out_state_bits = shift_definitions(
-                stmt_status.out_state_bits
-            )
+        if b == 0:
+            for stmt_status in status.values():
+                stmt_status.used_symbols = stmt_status.used_symbols.copy() if stmt_status.used_symbols else []
+                stmt_status.implicitly_used_symbols = stmt_status.implicitly_used_symbols.copy() if stmt_status.implicitly_used_symbols else []
+                stmt_status.implicitly_defined_symbols = stmt_status.implicitly_defined_symbols.copy() if stmt_status.implicitly_defined_symbols else []
+                stmt_status.defined_states = stmt_status.defined_states.copy() if stmt_status.defined_states else set()
+                stmt_status.in_symbol_bits = shift_definitions(stmt_status.in_symbol_bits)
+                stmt_status.out_symbol_bits = shift_definitions(stmt_status.out_symbol_bits)
+                stmt_status.in_state_bits = shift_definitions(stmt_status.in_state_bits)
+                stmt_status.out_state_bits = shift_definitions(stmt_status.out_state_bits)
+        else:
+            for stmt_status in status.values():
+                ds = stmt_status.defined_symbol
+                stmt_status.defined_symbol = ds if ds == -1 else ds + b
+                us = stmt_status.used_symbols
+                stmt_status.used_symbols = [i if i == -1 else i + b for i in us] if us else []
+                ius = stmt_status.implicitly_used_symbols
+                stmt_status.implicitly_used_symbols = [i if i == -1 else i + b for i in ius] if ius else []
+                ids = stmt_status.implicitly_defined_symbols
+                stmt_status.implicitly_defined_symbols = [i if i == -1 else i + b for i in ids] if ids else []
+                dstates = stmt_status.defined_states
+                stmt_status.defined_states = {i if i == -1 else i + b for i in dstates} if dstates else set()
+                stmt_status.in_symbol_bits = shift_definitions(stmt_status.in_symbol_bits)
+                stmt_status.out_symbol_bits = shift_definitions(stmt_status.out_symbol_bits)
+                stmt_status.in_state_bits = shift_definitions(stmt_status.in_state_bits)
+                stmt_status.out_state_bits = shift_definitions(stmt_status.out_state_bits)
 
-        if space is not None:
+        if space is not None and b != 0:
             for item in space:
                 if isinstance(item, Symbol):
-                    item.states = {shift_index(index) for index in item.states}
+                    item.states = {i if i == -1 else i + b for i in item.states} if item.states else set()
                 elif isinstance(item, State):
                     item.fields = {
-                        name: {shift_index(index) for index in indexes}
+                        name: {i if i == -1 else i + b for i in indexes}
                         for name, indexes in item.fields.items()
-                    }
+                    } if item.fields else {}
                     item.array = [
-                        {shift_index(index) for index in indexes}
+                        {i if i == -1 else i + b for i in indexes}
                         for indexes in item.array
-                    ]
+                    ] if item.array else []
                     item.tangping_elements = {
-                        shift_index(index) for index in item.tangping_elements
-                    }
+                        i if i == -1 else i + b for i in item.tangping_elements
+                    } if item.tangping_elements else set()
 
     def init_compute_frame(self, frame: ComputeFrame, frame_stack: ComputeFrameStack, global_space):   
         if frame.is_meta_frame:
@@ -437,8 +474,20 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
 
         source_status = self.loader.get_stmt_status_p2(method_id)
         stmt_id_to_status = {
-            stmt_id: stmt_status.copy()
-            for stmt_id, stmt_status in (source_status or {}).items()
+            stmt_id: StmtStatus(
+                stmt_id=s.stmt_id,
+                defined_symbol=s.defined_symbol,
+                used_symbols=s.used_symbols,
+                implicitly_defined_symbols=s.implicitly_defined_symbols,
+                implicitly_used_symbols=s.implicitly_used_symbols,
+                in_symbol_bits=s.in_symbol_bits,
+                out_symbol_bits=s.out_symbol_bits,
+                defined_states=s.defined_states,
+                in_state_bits=s.in_state_bits,
+                out_state_bits=s.out_state_bits,
+                field_name=s.field_name,
+            )
+            for stmt_id, s in (source_status or {}).items()
         }
         if self.options.debug:
             source_symbol_bit_vector = self.loader.get_symbol_bit_vector_p2(method_id)
@@ -486,7 +535,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         )
         frame.external_symbol_id_to_initial_state_index = frame.method_summary_template.external_symbol_to_state
         symbol_graph = self.loader.get_method_symbol_graph_p2(method_id)
-        frame.symbol_graph.graph = symbol_graph if symbol_graph is not None else nx.DiGraph()
+        frame.symbol_graph.graph = symbol_graph if symbol_graph is not None else FastDiGraph()
         frame.method_summary_instance.copy_template_to_instance(frame.method_summary_template)
         self._compute_dead_temp_pruning_plan(frame)
         return frame

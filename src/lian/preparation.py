@@ -34,6 +34,11 @@ _REL_IMPORT_RE = re.compile(
     r"""(?:from|require\s*\(|import)\s*['"](\.{1,2}/[^'"]+)['"]"""
 )
 _SCOPE_PKG_ROOTS = ("", "src", "lib", "python")
+_C_CPP_SCOPE_EXTS = frozenset({
+    ".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".inl", ".inc"
+})
+_C_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*["<]([^">]+)[">]', re.MULTILINE)
+_C_INCLUDE_ROOTS = ("", "include", "src", "inc")
 
 
 def _extract_import_targets(file_path, root_real, lang_exts):
@@ -117,6 +122,17 @@ def _extract_import_targets(file_path, root_real, lang_exts):
                         name = item.strip().split(" as ", 1)[0].strip()
                         if name:
                             _resolve_py_mod(abs_roots, name)
+        return targets
+
+    if ext in _C_CPP_SCOPE_EXTS:
+        for m in _C_INCLUDE_RE.finditer(text):
+            inc = m.group(1).strip().replace("\\", "/")
+            if not inc:
+                continue
+            _add_if_valid(os.path.normpath(os.path.join(cur_dir, inc)))
+            for sub in _C_INCLUDE_ROOTS:
+                base_dir = os.path.join(root_real, sub) if sub else root_real
+                _add_if_valid(os.path.normpath(os.path.join(base_dir, inc)))
         return targets
 
     for m in _REL_IMPORT_RE.finditer(text):

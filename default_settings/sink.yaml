@@ -1650,22 +1650,83 @@
       name: system
       target: ["%arg0"]
       vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: std.system
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
     - operation: call_stmt
       name: popen
       target: ["%arg0"]
       vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: execl
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: execlp
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: execle
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: execv
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: execvp
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: execve
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
     - operation: call_stmt
       name: strcpy
+      target: ["%arg1"]
+      vuln_type: buffer_overflow
+    - operation: object_call_stmt
+      name: std.strcpy
       target: ["%arg1"]
       vuln_type: buffer_overflow
     - operation: call_stmt
       name: strcat
       target: ["%arg1"]
       vuln_type: buffer_overflow
-    - operation: call_stmt
-      name: sprintf
+    - operation: object_call_stmt
+      name: std.strcat
       target: ["%arg1"]
-      vuln_type: format_string
+      vuln_type: buffer_overflow
+    - operation: call_stmt
+      name: strncpy
+      target: ["%arg1"]
+      vuln_type: buffer_overflow
+    - operation: call_stmt
+      name: memcpy
+      target: ["%arg1", "%arg2"]
+      vuln_type: buffer_overflow
+    - operation: object_call_stmt
+      name: std.memcpy
+      target: ["%arg1", "%arg2"]
+      vuln_type: buffer_overflow
+    - operation: call_stmt
+      name: memmove
+      target: ["%arg1", "%arg2"]
+      vuln_type: buffer_overflow
+    - operation: object_call_stmt
+      name: std.memmove
+      target: ["%arg1", "%arg2"]
+      vuln_type: buffer_overflow
     - operation: call_stmt
       name: gets
       target: ["%arg0"]
@@ -1674,10 +1735,132 @@
       name: printf
       target: ["%arg0"]
       vuln_type: format_string
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: std.printf
+      target: ["%arg0"]
+      vuln_type: format_string
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: vprintf
+      target: ["%arg0"]
+      vuln_type: format_string
+      safe_if_const_args: ["%arg0"]
     - operation: call_stmt
       name: fprintf
       target: ["%arg1"]
       vuln_type: format_string
+      safe_if_const_args: ["%arg1"]
+    - operation: object_call_stmt
+      name: std.fprintf
+      target: ["%arg1"]
+      vuln_type: format_string
+      safe_if_const_args: ["%arg1"]
+    - operation: call_stmt
+      name: sprintf
+      target: ["%arg1"]
+      vuln_type: format_string
+      safe_if_const_args: ["%arg1"]
+    - operation: object_call_stmt
+      name: std.sprintf
+      target: ["%arg1"]
+      vuln_type: format_string
+      safe_if_const_args: ["%arg1"]
+    - operation: call_stmt
+      name: vfprintf
+      target: ["%arg1"]
+      vuln_type: format_string
+      safe_if_const_args: ["%arg1"]
+    - operation: call_stmt
+      name: vsprintf
+      target: ["%arg1"]
+      vuln_type: format_string
+      safe_if_const_args: ["%arg1"]
+    - operation: call_stmt
+      name: syslog
+      target: ["%arg1"]
+      vuln_type: format_string
+      safe_if_const_args: ["%arg1"]
+    - operation: call_stmt
+      name: snprintf
+      target: ["%arg2"]
+      vuln_type: format_string
+      safe_if_const_args: ["%arg2"]
+    - operation: object_call_stmt
+      name: std.snprintf
+      target: ["%arg2"]
+      vuln_type: format_string
+      safe_if_const_args: ["%arg2"]
+    - operation: call_stmt
+      name: fopen
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: std.fopen
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: open
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: remove
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: std.remove
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: unlink
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: rename
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: std.rename
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: chmod
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: chown
+      target: ["%arg0"]
+      vuln_type: path_traversal
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: sqlite3_exec
+      target: ["%arg1"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg1"]
+    - operation: call_stmt
+      name: mysql_query
+      target: ["%arg1"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg1"]
+    - operation: call_stmt
+      name: PQexec
+      target: ["%arg1"]
+      vuln_type: sql_injection
+      safe_if_const_args: ["%arg1"]
+    - operation: call_stmt
+      name: dlopen
+      target: ["%arg0"]
+      vuln_type: code_injection
+      safe_if_const_args: ["%arg0"]
 
 - lang: ruby
   rules:

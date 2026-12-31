@@ -6,6 +6,7 @@ from lian.config import config
 from lian.config.constants import (
     ANALYSIS_PHASE_ID,
     LIAN_INTERNAL,
+    LIAN_SYMBOL_KIND,
     SFG_EDGE_KIND,
     SFG_NODE_KIND,
     STATE_TYPE_KIND,
@@ -534,9 +535,83 @@ class StmtStatesBase:
             return True
         if state.data_type in self._NON_DECL_PRIMITIVE_DATA_TYPES:
             return False
-        if self.loader.is_class_decl(state.value):
+        val = state.value
+        if isinstance(val, str) and val.lstrip("-").isdigit():
+            val = int(val)
+        if self.loader.is_class_decl(val):
             return True
         return False
+
+    def _resolve_namespace_member_states(self, stmt_id, status, receiver_state, field_name):
+        if receiver_state.data_type != LIAN_INTERNAL.NAMESPACE_DECL or not field_name:
+            return set()
+        ns_ids = []
+        if isinstance(receiver_state.value, int) and receiver_state.value > 0:
+            ns_ids.append(receiver_state.value)
+        ns_name = receiver_state.access_path[-1].key if receiver_state.access_path else ""
+        matched_nodes = []
+        seen_sym_ids = set()
+
+        def _collect_from_ns(nid):
+            pairs = self.loader.get_edges_and_nodes_with_edge_attrs_in_import_graph(
+                nid, {"real_name": field_name}
+            )
+            for pair in pairs:
+                for node in (pair.node or ()):
+                    if (
+                        node.symbol_id > 0
+                        and node.symbol_type != LIAN_SYMBOL_KIND.UNKNOWN_KIND
+                        and node.symbol_id not in seen_sym_ids
+                    ):
+                        seen_sym_ids.add(node.symbol_id)
+                        matched_nodes.append(node)
+
+        for nid in ns_ids:
+            _collect_from_ns(nid)
+
+        # C++ namespaces may be split across .hpp and .cpp units.
+        if not matched_nodes and ns_name:
+            ns_cache = getattr(self.loader, "_ns_name_to_ids_cache", None)
+            if ns_cache is None:
+                ns_cache = {}
+                ig_loader = getattr(self.loader, "_import_graph_loader", None)
+                if ig_loader is not None:
+                    ig_loader._ensure_restored()
+                    for node in getattr(ig_loader, "import_graph_nodes", ()):
+                        if node.symbol_type == LIAN_SYMBOL_KIND.NAMESPACE_KIND and node.symbol_name:
+                            ns_cache.setdefault(node.symbol_name, []).append(node.symbol_id)
+                self.loader._ns_name_to_ids_cache = ns_cache
+            for sib_id in ns_cache.get(ns_name, ()):
+                if sib_id not in ns_ids:
+                    _collect_from_ns(sib_id)
+
+        result = set()
+        for node in matched_nodes:
+            if node.symbol_type == LIAN_SYMBOL_KIND.METHOD_KIND:
+                data_type = LIAN_INTERNAL.METHOD_DECL
+            elif node.symbol_type == LIAN_SYMBOL_KIND.CLASS_KIND:
+                data_type = LIAN_INTERNAL.CLASS_DECL
+            elif node.symbol_type == LIAN_SYMBOL_KIND.NAMESPACE_KIND:
+                data_type = LIAN_INTERNAL.NAMESPACE_DECL
+            elif node.symbol_type == LIAN_SYMBOL_KIND.VARIABLE_DECL:
+                data_type = LIAN_INTERNAL.VARIABLE_DECL
+            else:
+                continue
+            state_index = self.create_state_and_add_space(
+                status,
+                stmt_id=stmt_id,
+                source_symbol_id=node.symbol_id,
+                source_state_id=receiver_state.source_state_id,
+                data_type=data_type,
+                value=node.symbol_id,
+                access_path=self.copy_and_extend_access_path(
+                    receiver_state.access_path,
+                    AccessPoint(key=node.symbol_name),
+                ),
+            )
+            self.update_access_path_state_id(state_index)
+            result.add(state_index)
+        return result
 
     def is_state_a_unit(self, state):
         if state.data_type == LIAN_INTERNAL.UNIT:
@@ -547,7 +622,10 @@ class StmtStatesBase:
             return True
         if state.data_type in self._NON_DECL_PRIMITIVE_DATA_TYPES:
             return False
-        if self.loader is not None and self.loader.is_method_decl(state.value):
+        val = state.value
+        if isinstance(val, str) and val.lstrip("-").isdigit():
+            val = int(val)
+        if self.loader is not None and self.loader.is_method_decl(val):
             return True
         return False
 
@@ -590,20 +668,26 @@ class StmtStatesBase:
             value=value,
             source_symbol_id=source_symbol_id,
             source_state_id=source_state_id,
-            data_type=str(data_type),
+            data_type=data_type if type(data_type) is str else str(data_type),
             state_type=state_type,
             access_path=[] if access_path is None else access_path,
             fields={},
             array=[]
         )
 
-        index = self.frame.symbol_state_space.add(item)
-        state_def_node = StateDefNode(index=index, state_id=item.state_id, stmt_id=stmt_id)
-        util.add_to_dict_with_default_set(
-            self.frame.defined_states,
-            item.state_id,
-            state_def_node
-        )
+        space = self.frame.symbol_state_space
+        space_list = space.space
+        index = len(space_list)
+        space_list.append(item)
+        sid = item.state_id
+        space.state_index_to_id[index] = sid
+        state_def_node = StateDefNode(index=index, state_id=sid, stmt_id=stmt_id)
+        defined_states = self.frame.defined_states
+        bucket = defined_states.get(sid)
+        if bucket is None:
+            defined_states[sid] = {state_def_node}
+        else:
+            bucket.add(state_def_node)
         if self.sfg:
             if parent_state:
                 self.sfg.add_edge(

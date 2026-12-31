@@ -6,7 +6,7 @@ import networkx as nx
 import numpy
 
 from lian.util import util
-from lian.common_structs.graph import BasicGraphWithSelfCircle
+from lian.common_structs.graph import BasicGraphWithSelfCircle, FastDiGraph
 
 @dataclasses.dataclass(slots=True)
 class StateDefNode:
@@ -193,12 +193,16 @@ class BitVectorManager:
 
 class SymbolGraph(BasicGraphWithSelfCircle):
     def __init__(self, method_id):
-        super().__init__()
         self.method_id = method_id
-        self.graph = nx.DiGraph()
+        self.graph = FastDiGraph()
 
     def add_edge(self, src_node, dst_node, weight = None):
+        ts = type(src_node)
+        td = type(dst_node)
+        if (ts is int and src_node >= 0 or ts is SymbolDefNode) and (td is int or td is SymbolDefNode):
+            self.graph.add_edge(src_node, dst_node, weight)
+            return
         if util.is_empty(src_node) or util.is_empty(dst_node):
             return
-        
+
         self._add_one_edge(src_node, dst_node, weight)

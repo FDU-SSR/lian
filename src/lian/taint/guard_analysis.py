@@ -29,7 +29,7 @@ _EXT_TO_LANG: dict[str, str] = {
     ".rb": "ruby",
     ".rs": "rust",
     ".c": "c", ".h": "c",
-    ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp",
+    ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp", ".hxx": "cpp", ".c++": "cpp",
 }
 _SKIP_LITERAL_CALLS = frozenset({
     "open", "io.open", "codecs.open", "os.path.join", "Environment", "urllib.parse.urljoin",

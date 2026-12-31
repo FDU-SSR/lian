@@ -7,6 +7,7 @@ from lian.config.config import LANG_SO_DIR
 from lian.lang import (
     abc_parser,
     c_parser,
+    cpp_parser,
     csharp_parser,
     go_parser,
     java_parser,
@@ -33,7 +34,7 @@ class LangConfig:
 LANG_TABLE = [
     LangConfig(name = "abc", extension = [".txt"], parser = abc_parser.Parser),
     LangConfig(name = "c", extension = [".c", ".h", ".i",], parser = c_parser.Parser),
-    LangConfig(name = "cpp", extension = [".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".ii"], parser = c_parser.Parser),
+    LangConfig(name = "cpp", extension = [".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".ii"], parser = cpp_parser.Parser),
     LangConfig(name = "csharp", extension = [".cs"], parser = csharp_parser.Parser),
     LangConfig(name = "go", extension = [".go"], parser = go_parser.Parser),
     LangConfig(name = "java", extension = [".java"], parser = java_parser.Parser),

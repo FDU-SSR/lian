@@ -216,3 +216,63 @@
     - operation: object_call_stmt
       name: Path.file_name
       unset: true
+
+- lang: cpp
+  rules:
+    - operation: call_stmt
+      name: atoi
+      unset: true
+    - operation: call_stmt
+      name: atol
+      unset: true
+    - operation: call_stmt
+      name: atoll
+      unset: true
+    - operation: call_stmt
+      name: strtol
+      unset: true
+    - operation: call_stmt
+      name: strtoul
+      unset: true
+    - operation: call_stmt
+      name: strtoll
+      unset: true
+    - operation: call_stmt
+      name: strtoull
+      unset: true
+    - operation: call_stmt
+      name: strtod
+      unset: true
+    - operation: call_stmt
+      name: strtof
+      unset: true
+    - operation: object_call_stmt
+      name: std.stoi
+      unset: true
+    - operation: object_call_stmt
+      name: std.stol
+      unset: true
+    - operation: object_call_stmt
+      name: std.stoll
+      unset: true
+    - operation: object_call_stmt
+      name: std.stoul
+      unset: true
+    - operation: object_call_stmt
+      name: std.stoull
+      unset: true
+    - operation: object_call_stmt
+      name: std.stof
+      unset: true
+    - operation: object_call_stmt
+      name: std.stod
+      unset: true
+    - operation: object_call_stmt
+      name: std.stold
+      unset: true
+    - operation: object_call_stmt
+      name: std.atoi
+      unset: true
+    - operation: object_call_stmt
+      name: std.strtol
+      unset: true

@@ -82,6 +82,46 @@ class BitVectorManagerLoader(MethodLevelAnalysisResultLoader):
         return bit_vector_manager.to_dict(method_id)
 
 
+_STMT_STATUS_COLS = (
+    "method_id",
+    "stmt_id",
+    "defined_symbol",
+    "used_symbols",
+    "implicitly_defined_symbols",
+    "implicitly_used_symbols",
+    "in_symbol_bits",
+    "out_symbol_bits",
+    "defined_states",
+    "in_state_bits",
+    "out_state_bits",
+    "field",
+)
+
+_S2SPACE_COLS = (
+    "index",
+    "symbol_or_state",
+    "stmt_id",
+    "source_unit_id",
+    "symbol_id",
+    "name",
+    "default_data_type",
+    "states",
+    "state_id",
+    "data_type",
+    "data_type_ids",
+    "value",
+    "fields",
+    "array",
+    "method_id",
+    "state_type",
+    "tangping_flag",
+    "tangping_elements",
+    "source_symbol_id",
+    "source_state_id",
+    "access_path",
+)
+
+
 class StmtStatusLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
     _DELTA_MIN_BITS = 8
@@ -94,12 +134,15 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
             return 0
         total = 0
         for row in flattened_item:
-            total += (
-                len(row["in_symbol_bits"])
-                + len(row["out_symbol_bits"])
-                + len(row["in_state_bits"])
-                + len(row["out_state_bits"])
-            )
+            if type(row) is tuple:
+                total += len(row[6]) + len(row[7]) + len(row[9]) + len(row[10])
+            else:
+                total += (
+                    len(row["in_symbol_bits"])
+                    + len(row["out_symbol_bits"])
+                    + len(row["in_state_bits"])
+                    + len(row["out_state_bits"])
+                )
         return total
 
     def unflatten_item_dataframe_when_loading(self, method_id, flattened_item):
@@ -144,6 +187,41 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
 
         def _parse_int_list(raw):
             return [] if (not raw or raw == "[]") else json.loads(raw)
+
+        if isinstance(flattened_item, list) and flattened_item and type(flattened_item[0]) is tuple:
+            for row in flattened_item:
+                stmt_id = row[1]
+                in_sym_bits = _parse_def_bits(
+                    row[6], prev_sym_set, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache
+                )
+                prev_sym_set = in_sym_bits
+                out_sym_bits = _parse_def_bits(
+                    row[7], prev_sym_set, SymbolDefNode, "symbol_id", sym_bits_str_cache, sym_node_cache
+                )
+                prev_sym_set = out_sym_bits
+                in_st_bits = _parse_def_bits(
+                    row[9], prev_state_set, StateDefNode, "state_id", state_bits_str_cache, state_node_cache
+                )
+                prev_state_set = in_st_bits
+                out_st_bits = _parse_def_bits(
+                    row[10], prev_state_set, StateDefNode, "state_id", state_bits_str_cache, state_node_cache
+                )
+                prev_state_set = out_st_bits
+                def_states_raw = row[8]
+                stmt_to_status[stmt_id] = StmtStatus(
+                    stmt_id = int(stmt_id),
+                    defined_symbol = int(row[2]),
+                    used_symbols = _parse_int_list(row[3]),
+                    implicitly_defined_symbols = _parse_int_list(row[4]),
+                    implicitly_used_symbols = _parse_int_list(row[5]),
+                    in_symbol_bits = in_sym_bits,
+                    out_symbol_bits = out_sym_bits,
+                    defined_states = set() if (not def_states_raw or def_states_raw == "[]") else set(json.loads(def_states_raw)),
+                    in_state_bits = in_st_bits,
+                    out_state_bits = out_st_bits,
+                    field_name = row[11],
+                )
+            return stmt_to_status
 
         cols = (
             "stmt_id",
@@ -202,7 +280,7 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
             )
         return stmt_to_status
 
-    def flatten_item_when_saving(self, method_id, stmt_to_status: dict[int, StmtStatus]):
+    def _serialize_stmt_status_rows(self, method_id, stmt_to_status: dict[int, StmtStatus], as_tuple: bool):
         sym_node_str, state_node_str = {}, {}
         sym_bits_cache, state_bits_cache = {}, {}
         # Hold references to cached bit sets for the duration of the loop so
@@ -210,33 +288,52 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
         kept_sets = []
         prev_sym_set = set()
         prev_state_set = set()
+        sym_cls = SymbolDefNode
+        st_cls = StateDefNode
+        delta_min = self._DELTA_MIN_BITS
 
         def _dump_int_seq(seq):
             if not seq:
                 return "[]"
             parts = []
             for x in seq:
-                if isinstance(x, (int, numpy.integer)):
+                if type(x) is int:
+                    parts.append(str(x))
+                elif isinstance(x, numpy.integer):
                     parts.append(str(int(x)))
                 else:
                     return json.dumps(list(seq) if isinstance(seq, set) else seq)
             return "[" + ", ".join(parts) + "]"
 
-        def _fmt_node(b, cls, id_key, node_cache):
-            s = node_cache.get(b)
+        def _fmt_sym_node(b):
+            s = sym_node_str.get(b)
             if s is None:
-                if isinstance(b, cls):
-                    s = f"[{int(b.index)},{int(getattr(b, id_key))},{int(b.stmt_id)}]"
+                if type(b) is sym_cls:
+                    s = f"[{b.index},{b.symbol_id},{b.stmt_id}]"
+                elif isinstance(b, sym_cls):
+                    s = f"[{int(b.index)},{int(b.symbol_id)},{int(b.stmt_id)}]"
                 else:
                     s = json.dumps(b.to_simple_dict())
-                node_cache[b] = s
+                sym_node_str[b] = s
             return s
 
-        def _dump_def_bits(bit_set, prev_set, cls, id_key, node_cache, bits_cache):
+        def _fmt_state_node(b):
+            s = state_node_str.get(b)
+            if s is None:
+                if type(b) is st_cls:
+                    s = f"[{b.index},{b.state_id},{b.stmt_id}]"
+                elif isinstance(b, st_cls):
+                    s = f"[{int(b.index)},{int(b.state_id)},{int(b.stmt_id)}]"
+                else:
+                    s = json.dumps(b.to_simple_dict())
+                state_node_str[b] = s
+            return s
+
+        def _dump_def_bits(bit_set, prev_set, fmt_node, bits_cache):
             if not bit_set:
                 return "[]", ()
             n = len(bit_set)
-            if n >= self._DELTA_MIN_BITS and prev_set:
+            if n >= delta_min and prev_set:
                 if bit_set is prev_set or (n == len(prev_set) and bit_set == prev_set):
                     return "=", prev_set
                 added = bit_set - prev_set
@@ -244,53 +341,159 @@ class StmtStatusLoader(MethodLevelAnalysisResultLoader):
                 if len(added) + len(removed) < n:
                     parts = []
                     if added:
-                        parts.append('"a":[' + ",".join(_fmt_node(b, cls, id_key, node_cache) for b in added) + "]")
+                        parts.append('"a":[' + ",".join(fmt_node(b) for b in added) + "]")
                     if removed:
-                        parts.append('"r":[' + ",".join(_fmt_node(b, cls, id_key, node_cache) for b in removed) + "]")
+                        parts.append('"r":[' + ",".join(fmt_node(b) for b in removed) + "]")
                     return "{" + ",".join(parts) + "}", bit_set
             sid = id(bit_set)
             cached = bits_cache.get(sid)
             if cached is None:
-                cached = "[" + ",".join(_fmt_node(b, cls, id_key, node_cache) for b in bit_set) + "]"
+                cached = "[" + ",".join(fmt_node(b) for b in bit_set) + "]"
                 kept_sets.append(bit_set)
                 bits_cache[sid] = cached
             return cached, bit_set
 
         all_status = []
-        for _, status in stmt_to_status.items():
-            in_sym_s, prev_sym_set = _dump_def_bits(
-                status.in_symbol_bits, prev_sym_set, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache
-            )
-            out_sym_s, prev_sym_set = _dump_def_bits(
-                status.out_symbol_bits, prev_sym_set, SymbolDefNode, "symbol_id", sym_node_str, sym_bits_cache
-            )
-            in_st_s, prev_state_set = _dump_def_bits(
-                status.in_state_bits, prev_state_set, StateDefNode, "state_id", state_node_str, state_bits_cache
-            )
-            out_st_s, prev_state_set = _dump_def_bits(
-                status.out_state_bits, prev_state_set, StateDefNode, "state_id", state_node_str, state_bits_cache
-            )
-            all_status.append({
-                "method_id"                 : method_id,
-                "stmt_id"                   : status.stmt_id,
-                "defined_symbol"            : status.defined_symbol,
-                "used_symbols"              : _dump_int_seq(status.used_symbols),
-                "implicitly_defined_symbols": _dump_int_seq(status.implicitly_defined_symbols),
-                "implicitly_used_symbols"   : _dump_int_seq(status.implicitly_used_symbols),
-                "in_symbol_bits"            : in_sym_s,
-                "out_symbol_bits"           : out_sym_s,
-                "defined_states"            : _dump_int_seq(status.defined_states),
-                "in_state_bits"             : in_st_s,
-                "out_state_bits"            : out_st_s,
-                "field"                     : status.field_name,
-            })
+        append = all_status.append
+        if as_tuple:
+            for status in stmt_to_status.values():
+                in_sym_s, prev_sym_set = _dump_def_bits(status.in_symbol_bits, prev_sym_set, _fmt_sym_node, sym_bits_cache)
+                out_sym_s, prev_sym_set = _dump_def_bits(status.out_symbol_bits, prev_sym_set, _fmt_sym_node, sym_bits_cache)
+                in_st_s, prev_state_set = _dump_def_bits(status.in_state_bits, prev_state_set, _fmt_state_node, state_bits_cache)
+                out_st_s, prev_state_set = _dump_def_bits(status.out_state_bits, prev_state_set, _fmt_state_node, state_bits_cache)
+                append((
+                    method_id,
+                    status.stmt_id,
+                    status.defined_symbol,
+                    _dump_int_seq(status.used_symbols),
+                    _dump_int_seq(status.implicitly_defined_symbols),
+                    _dump_int_seq(status.implicitly_used_symbols),
+                    in_sym_s,
+                    out_sym_s,
+                    _dump_int_seq(status.defined_states),
+                    in_st_s,
+                    out_st_s,
+                    status.field_name,
+                ))
+        else:
+            for status in stmt_to_status.values():
+                in_sym_s, prev_sym_set = _dump_def_bits(status.in_symbol_bits, prev_sym_set, _fmt_sym_node, sym_bits_cache)
+                out_sym_s, prev_sym_set = _dump_def_bits(status.out_symbol_bits, prev_sym_set, _fmt_sym_node, sym_bits_cache)
+                in_st_s, prev_state_set = _dump_def_bits(status.in_state_bits, prev_state_set, _fmt_state_node, state_bits_cache)
+                out_st_s, prev_state_set = _dump_def_bits(status.out_state_bits, prev_state_set, _fmt_state_node, state_bits_cache)
+                append({
+                    "method_id"                 : method_id,
+                    "stmt_id"                   : status.stmt_id,
+                    "defined_symbol"            : status.defined_symbol,
+                    "used_symbols"              : _dump_int_seq(status.used_symbols),
+                    "implicitly_defined_symbols": _dump_int_seq(status.implicitly_defined_symbols),
+                    "implicitly_used_symbols"   : _dump_int_seq(status.implicitly_used_symbols),
+                    "in_symbol_bits"            : in_sym_s,
+                    "out_symbol_bits"           : out_sym_s,
+                    "defined_states"            : _dump_int_seq(status.defined_states),
+                    "in_state_bits"             : in_st_s,
+                    "out_state_bits"            : out_st_s,
+                    "field"                     : status.field_name,
+                })
         return all_status
+
+    def flatten_item_when_saving(self, method_id, stmt_to_status: dict[int, StmtStatus]):
+        return self._serialize_stmt_status_rows(method_id, stmt_to_status, as_tuple=False)
+
+    def _flatten_for_active_bundle(self, method_id, stmt_to_status: dict[int, StmtStatus]):
+        return self._serialize_stmt_status_rows(method_id, stmt_to_status, as_tuple=True)
+
+    def _build_active_bundle_columns(self):
+        if self.active_bundle_length == 0:
+            return None
+        flat_rows = []
+        for key in sorted(self.active_bundle.keys()):
+            flat_rows.extend(self.active_bundle[key].flattened_item)
+        if not flat_rows:
+            return {c: [] for c in _STMT_STATUS_COLS}
+        if type(flat_rows[0]) is tuple and len(flat_rows[0]) == 12 and all(type(r) is tuple and len(r) == 12 for r in flat_rows):
+            return dict(zip(_STMT_STATUS_COLS, zip(*flat_rows)))
+        return None
+
+    def convert_active_bundle_to_dataframe(self):
+        cols_map = self._build_active_bundle_columns()
+        if cols_map is None:
+            return super().convert_active_bundle_to_dataframe()
+        return DataModel(pd.DataFrame(cols_map))
+
+    def _export_active_bundle_direct(self, bundle_path):
+        cols_map = self._build_active_bundle_columns()
+        if cols_map is None:
+            return super()._export_active_bundle_direct(bundle_path)
+        return DataModel.save_columns_direct(cols_map, bundle_path)
+
+    def _flattened_item_to_data_model(self, flattened_item):
+        if isinstance(flattened_item, list) and flattened_item and type(flattened_item[0]) is tuple and len(flattened_item[0]) == 12:
+            return DataModel(pd.DataFrame(dict(zip(_STMT_STATUS_COLS, zip(*flattened_item)))))
+        return super()._flattened_item_to_data_model(flattened_item)
 
 
 class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
     supports_active_unflatten = True
     def unflatten_item_dataframe_when_loading(self, _id, flattened_item):
         symbol_state_space = SymbolStateSpace()
+        if isinstance(flattened_item, list) and flattened_item and type(flattened_item[0]) is tuple:
+            SYM = SYMBOL_OR_STATE.SYMBOL
+            json_loads = json.loads
+            hook = json_dict_value_list_to_set_hook
+            add_item = symbol_state_space.add
+            for row in flattened_item:
+                if row[1] == SYM:
+                    states = row[7]
+                    add_item(Symbol(
+                        stmt_id=int(row[2]),
+                        symbol_id=int(row[4]),
+                        source_unit_id=int(row[3]),
+                        name=row[5],
+                        default_data_type=row[6],
+                        states={int(s) for s in states} if states else set(),
+                        symbol_or_state=SYM,
+                    ))
+                else:
+                    raw_ap = row[20]
+                    if not raw_ap or raw_ap == "[]":
+                        access_path = []
+                    else:
+                        access_path = [
+                            AccessPoint(kind=int(p["kind"]), key=p["key"], state_id=int(p["state_id"]))
+                            for p in json_loads(raw_ap)
+                        ]
+                    raw_tp = row[17]
+                    tangping_elements = set() if (not raw_tp or raw_tp == "[]") else set(json_loads(raw_tp))
+                    raw_fields = row[12]
+                    fields = {} if (not raw_fields or raw_fields == "{}") else json_loads(raw_fields, object_hook=hook)
+                    raw_array = row[13]
+                    if not raw_array or raw_array == "[]":
+                        array = []
+                    else:
+                        array = [set(slot) if isinstance(slot, list) else slot for slot in json_loads(raw_array)]
+                    raw_dt_ids = row[10]
+                    if not raw_dt_ids or raw_dt_ids == "[]":
+                        data_type_ids = frozenset()
+                    else:
+                        data_type_ids = frozenset(int(x) for x in json_loads(raw_dt_ids))
+                    add_item(State(
+                        stmt_id=int(row[2]),
+                        data_type=row[9],
+                        data_type_ids=data_type_ids,
+                        state_type=int(row[15]),
+                        state_id=int(row[8]),
+                        value=row[11],
+                        fields=fields,
+                        array=array,
+                        tangping_flag=bool(row[16]),
+                        tangping_elements=tangping_elements,
+                        source_symbol_id=int(row[18]),
+                        source_state_id=int(row[19]),
+                        access_path=access_path,
+                        symbol_or_state=row[1],
+                    ))
+            return symbol_state_space
         cols = (
             "symbol_or_state",
             "stmt_id",
@@ -429,9 +632,21 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
     def flatten_item_when_saving(self, _id, symbol_state_space: SymbolStateSpace):
         return symbol_state_space.to_dict(_id)
 
-    def _build_active_bundle_columns(self, missing=numpy.nan):
-        if self.active_bundle_length == 0:
-            return None
+    def _flatten_for_active_bundle(self, _id, symbol_state_space: SymbolStateSpace):
+        return symbol_state_space.to_compact_rows(_id)
+
+    @staticmethod
+    def _build_columns_from_rows(row_groups, missing=numpy.nan):
+        flat_rows = []
+        for rows in row_groups:
+            if rows:
+                flat_rows.extend(rows)
+        if not flat_rows:
+            return {c: [] for c in _S2SPACE_COLS}
+        first = flat_rows[0]
+        if type(first) is tuple and len(first) == 21 and all(type(r) is tuple and len(r) == 21 for r in flat_rows):
+            return dict(zip(_S2SPACE_COLS, zip(*flat_rows)))
+
         c_index = []
         c_sos = []
         c_stmt_id = []
@@ -456,43 +671,44 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
         SYM = SYMBOL_OR_STATE.SYMBOL
         ST = SYMBOL_OR_STATE.STATE
         EXT_ST = SYMBOL_OR_STATE.EXTERNAL_KEY_STATE
-        for key in sorted(self.active_bundle.keys()):
-            for row in self.active_bundle[key].flattened_item:
-                sos = row.get("symbol_or_state")
-                if sos == SYM:
-                    c_src_unit.append(row["source_unit_id"])
-                    c_sym_id.append(row["symbol_id"])
-                    c_state_type.append(missing)
-                    c_tp_flag.append(missing)
-                    c_tp_elems.append(missing)
-                    c_src_sym.append(missing)
-                    c_src_state.append(missing)
-                    c_ap.append(missing)
-                    c_dt_ids.append(missing)
-                elif sos == ST or sos == EXT_ST:
-                    c_src_unit.append(missing)
-                    c_sym_id.append(missing)
-                    c_state_type.append(row["state_type"])
-                    c_tp_flag.append(row["tangping_flag"])
-                    c_tp_elems.append(row["tangping_elements"])
-                    c_src_sym.append(row["source_symbol_id"])
-                    c_src_state.append(row["source_state_id"])
-                    c_ap.append(row["access_path"])
-                    c_dt_ids.append(row.get("data_type_ids", "[]"))
-                else:
-                    return None
-                c_index.append(row["index"])
-                c_sos.append(sos)
-                c_stmt_id.append(row["stmt_id"])
-                c_state_id.append(row["state_id"])
-                c_name.append(row["name"])
-                c_default_dt.append(row["default_data_type"])
-                c_states.append(row["states"])
-                c_dt.append(row["data_type"])
-                c_val.append(row["value"])
-                c_fields.append(row["fields"])
-                c_array.append(row["array"])
-                c_method_id.append(row["method_id"])
+        for row in flat_rows:
+            if type(row) is tuple:
+                return None
+            sos = row.get("symbol_or_state")
+            if sos == SYM:
+                c_src_unit.append(row["source_unit_id"])
+                c_sym_id.append(row["symbol_id"])
+                c_state_type.append(missing)
+                c_tp_flag.append(missing)
+                c_tp_elems.append(missing)
+                c_src_sym.append(missing)
+                c_src_state.append(missing)
+                c_ap.append(missing)
+                c_dt_ids.append(missing)
+            elif sos == ST or sos == EXT_ST:
+                c_src_unit.append(missing)
+                c_sym_id.append(missing)
+                c_state_type.append(row["state_type"])
+                c_tp_flag.append(row["tangping_flag"])
+                c_tp_elems.append(row["tangping_elements"])
+                c_src_sym.append(row["source_symbol_id"])
+                c_src_state.append(row["source_state_id"])
+                c_ap.append(row["access_path"])
+                c_dt_ids.append(row.get("data_type_ids", "[]"))
+            else:
+                return None
+            c_index.append(row["index"])
+            c_sos.append(sos)
+            c_stmt_id.append(row["stmt_id"])
+            c_state_id.append(row["state_id"])
+            c_name.append(row["name"])
+            c_default_dt.append(row["default_data_type"])
+            c_states.append(row["states"])
+            c_dt.append(row["data_type"])
+            c_val.append(row["value"])
+            c_fields.append(row["fields"])
+            c_array.append(row["array"])
+            c_method_id.append(row["method_id"])
         return {
             "index": c_index,
             "symbol_or_state": c_sos,
@@ -517,6 +733,14 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             "access_path": c_ap,
         }
 
+    def _build_active_bundle_columns(self, missing=numpy.nan):
+        if self.active_bundle_length == 0:
+            return None
+        return self._build_columns_from_rows(
+            (self.active_bundle[key].flattened_item for key in sorted(self.active_bundle.keys())),
+            missing=missing,
+        )
+
     def convert_active_bundle_to_dataframe(self):
         if self.active_bundle_length == 0:
             return DataModel([], columns=self.item_schema)
@@ -531,13 +755,33 @@ class SymbolStateSpaceLoader(MethodLevelAnalysisResultLoader):
             return super()._export_active_bundle_direct(bundle_path)
         return DataModel.save_columns_direct(cols_map, bundle_path)
 
+    def _flattened_item_to_data_model(self, flattened_item):
+        if isinstance(flattened_item, list) and flattened_item and type(flattened_item[0]) is tuple:
+            cols_map = self._build_columns_from_rows((flattened_item,), missing=numpy.nan)
+            if cols_map is not None:
+                return DataModel(pd.DataFrame(cols_map))
+        return super()._flattened_item_to_data_model(flattened_item)
+
     def estimate_flattened_bytes(self, flattened_item) -> int:
         if not flattened_item:
             return 0
         total = len(flattened_item) * 256
         SYM = SYMBOL_OR_STATE.SYMBOL
         for row in flattened_item:
-            if row.get("symbol_or_state") == SYM:
+            if type(row) is tuple:
+                if row[1] == SYM:
+                    states = row[7]
+                    if states:
+                        total += len(states) * 8
+                else:
+                    total += (
+                        len(row[12])
+                        + len(row[13])
+                        + len(row[17])
+                        + len(row[20])
+                        + len(row[11])
+                    )
+            elif row.get("symbol_or_state") == SYM:
                 states = row["states"]
                 if states:
                     total += len(states) * 8

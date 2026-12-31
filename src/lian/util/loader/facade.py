@@ -204,6 +204,9 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p1_path, config.SYMBOL_NAME_TO_SCOPE_IDS_PATH),
             config.LRU_CACHE_CAPACITY,
             config.BUNDLE_CACHE_CAPACITY,
+            decoded_cache_capacity=config.LRU_CACHE_CAPACITY,
+            copy_on_hit=False,
+            cache_on_save=True,
             metadata_store=self._metadata_store,
         )
 
@@ -213,6 +216,9 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p1_path, config.SCOPE_ID_TO_SYMBOL_INFO_PATH),
             config.LRU_CACHE_CAPACITY,
             config.BUNDLE_CACHE_CAPACITY,
+            decoded_cache_capacity=config.LRU_CACHE_CAPACITY,
+            copy_on_hit=False,
+            cache_on_save=True,
             metadata_store=self._metadata_store,
         )
 
@@ -222,6 +228,9 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p1_path, config.SCOPE_ID_TO_AVAILABLE_SCOPE_IDS_PATH),
             config.LRU_CACHE_CAPACITY,
             config.BUNDLE_CACHE_CAPACITY,
+            decoded_cache_capacity=config.LRU_CACHE_CAPACITY,
+            copy_on_hit=False,
+            cache_on_save=True,
             metadata_store=self._metadata_store,
         )
 
@@ -882,6 +891,9 @@ class Loader(LoaderQueryMixin):
 
     def save_unit_id_to_namespace_ids(self, unit_id, namespace_ids):
         return self._unit_id_to_namespace_id_loader.save(unit_id, namespace_ids)
+
+    def is_namespace_decl(self, stmt_id):
+        return self._unit_id_to_namespace_id_loader.is_namespace_decl(stmt_id)
 
     def convert_class_id_to_class_name(self, class_id):
         return self._class_id_to_class_name_loader.convert_many_to_one(class_id)

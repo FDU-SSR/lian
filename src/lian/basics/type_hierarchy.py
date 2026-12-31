@@ -4,8 +4,10 @@ import re
 
 from lian.core.resolver import Resolver
 from lian.config.constants import (
+    EVENT_KIND,
     LIAN_SYMBOL_KIND,
 )
+from lian.events.handler_template import EventData
 
 from lian.common_structs import (
     BasicGraph,
@@ -17,9 +19,11 @@ from lian.util import util
 from lian.util.loader import Loader
 
 class TypeHierarchy:
-    def __init__(self, loader, resolver, unit_list):
+    def __init__(self, loader, resolver, unit_list, event_manager=None):
         self.loader: Loader = loader
         self.resolver: Resolver = resolver
+        self.event_manager = event_manager if event_manager is not None else getattr(resolver, "event_manager", None)
+        self.plugin_state = {}
         self.type_graph = BasicGraph()
         self.analyzed_type_hierarchy_ids = set()
         self.analyzed_class_ids = set()
@@ -175,6 +179,28 @@ class TypeHierarchy:
     def run(self):
         for unit_id in self.unit_list:
             self.analyze_type_hierarchy(unit_id)
+
+        if self.event_manager is not None:
+            units_by_lang = {}
+            for unit_id in self.unit_list:
+                lang = self.loader.convert_unit_id_to_lang_name(unit_id)
+                if lang:
+                    units_by_lang.setdefault(lang, []).append(unit_id)
+            for lang, lang_units in units_by_lang.items():
+                if self.event_manager.has_handlers(EVENT_KIND.P1_TYPE_HIERARCHY_AFTER, lang):
+                    self.event_manager.notify(
+                        EventData(
+                            lang,
+                            EVENT_KIND.P1_TYPE_HIERARCHY_AFTER,
+                            {
+                                "type_hierarchy": self,
+                                "loader": self.loader,
+                                "resolver": self.resolver,
+                                "unit_list": lang_units,
+                                "all_unit_list": self.unit_list,
+                            },
+                        )
+                    )
 
         # adjust methods in class and save
         for each_node in self.type_graph.graph.nodes():

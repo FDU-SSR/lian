@@ -285,9 +285,33 @@
     - operation: call_stmt
       name: scanf
     - operation: call_stmt
+      name: fscanf
+    - operation: call_stmt
       name: read
     - operation: call_stmt
+      name: pread
+    - operation: call_stmt
       name: recv
+    - operation: call_stmt
+      name: recvfrom
+    - operation: call_stmt
+      name: recvmsg
+    - operation: call_stmt
+      name: getline
+    - operation: call_stmt
+      name: SSL_read
+    - operation: call_stmt
+      name: BIO_read
+    - operation: object_call_stmt
+      name: std.getenv
+    - operation: object_call_stmt
+      name: std.getline
+    - operation: object_call_stmt
+      name: cin.getline
+    - operation: object_call_stmt
+      name: cin.get
+    - operation: object_call_stmt
+      name: cin.read
 
 - lang: ruby
   rules:

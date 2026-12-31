@@ -22,7 +22,6 @@ from lian.config.constants import EVENT_KIND
 from lian.events.handler_template import EventData
 from lian.util.loader import Loader
 from lian.incremental.unit_level_incremental_checker import UnitLevelIncrementalChecker
-from lian.lang.code_preprocessor import prepare_code
 
 EXTENSIONS_LANG = lang_config.EXTENSIONS_LANG
 
@@ -344,10 +343,13 @@ class GIRParser:
         if self.options.debug and self.options.print_stmts:
             pprint.pprint(gir_statements, compact=True, sort_dicts=False)
 
-        event = EventData(lang_option, EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED, gir_statements)
+        event = EventData(
+            lang_option,
+            EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED,
+            gir_statements,
+            context={"anonymous_func_to_scope": self.anonymous_func_to_scope},
+        )
         self.event_manager.notify(event)
-        if lang_option == "abc":
-            event.out_data = prepare_code(self.anonymous_func_to_scope).run(event.out_data)
         return event.out_data
 
     def flatten_unit_gir(self, current_node_id, lang_option, unflattened_gir):
@@ -359,8 +361,6 @@ class GIRParser:
 
         event = EventData(lang_option, EVENT_KIND.GIR_LIST_GENERATED, flatten_nodes)
         self.event_manager.notify(event)
-        if lang_option == "abc":
-            event.out_data = prepare_code().find_lex_var(event.out_data)
         if self.options.debug and self.options.print_stmts:
             pprint.pprint(event.out_data, compact=True, sort_dicts=False)
 
