@@ -202,6 +202,24 @@ class Parser(common_parser.Parser):
 
         return self._parse_unhandled_node_gen(node, statements, replacement)
 
+    def _is_false_preproc_condition(self, cond_node) -> bool:
+        text = (self.read_node_text(cond_node) or "").strip()
+        while len(text) >= 2 and text[0] == "(" and text[-1] == ")":
+            depth = 0
+            balanced = True
+            for i, ch in enumerate(text[:-1]):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        balanced = False
+                        break
+            if not balanced:
+                break
+            text = text[1:-1].strip()
+        return text in ("0", "false")
+
     def _parse_unhandled_node_gen(self, node, statements, replacement):
         last_result = None
         pending = [node]
@@ -219,9 +237,17 @@ class Parser(common_parser.Parser):
                 last_result = yield _ParseCall(current, statements, replacement)
                 continue
 
-            children = current.named_children
-            if current.type == "parenthesized_expression":
-                children = children[:1]
+            if current.type in ("preproc_if", "preproc_elif"):
+                cond = self.find_child_by_field(current, "condition")
+                if cond is not None and self._is_false_preproc_condition(cond):
+                    alt = self.find_child_by_field(current, "alternative")
+                    children = [alt] if alt is not None else []
+                else:
+                    children = current.named_children
+            else:
+                children = current.named_children
+                if current.type == "parenthesized_expression":
+                    children = children[:1]
             if not children:
                 last_result = None
                 continue
@@ -1475,7 +1501,15 @@ class Parser(common_parser.Parser):
                     nested = [c for c in item.named_children if c.type == "case_statement"]
                     if nested:
                         yield from _iter_switch_cases(nested)
-                elif item.type in ("preproc_ifdef", "preproc_if", "preproc_else", "preproc_elif"):
+                elif item.type in ("preproc_if", "preproc_elif"):
+                    cond = self.find_child_by_field(item, "condition")
+                    if cond is not None and self._is_false_preproc_condition(cond):
+                        alt = self.find_child_by_field(item, "alternative")
+                        if alt is not None:
+                            yield from _iter_switch_cases([alt])
+                    else:
+                        yield from _iter_switch_cases(item.named_children)
+                elif item.type in ("preproc_ifdef", "preproc_else"):
                     yield from _iter_switch_cases(item.named_children)
 
         # 对每个case_statement都遍历一遍c中，每个case标签只能有一个

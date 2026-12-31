@@ -170,6 +170,35 @@ class TestEventPluginArchitecture(unittest.TestCase):
                                     offenders.append(f"{rel}:{node.lineno} checks {elt.value!r}")
         self.assertEqual(offenders, [], f"Hardcoded language branches found in core:\n" + "\n".join(offenders))
 
+    def test_entry_points_exclude_paths_case_insensitive(self):
+        from lian.basics.entry_points import EntryPointGenerator
+
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        default_settings = os.path.join(repo_root, "default_settings")
+        options = SimpleNamespace(
+            default_settings=default_settings,
+            additional_settings="",
+            entry_methods=None,
+            scope_files=None,
+            auto_entry_on_scope=False,
+            lang=["cpp"],
+        )
+        ep = EntryPointGenerator(options, None, None)
+
+        def _make_unit(rel_path):
+            return SimpleNamespace(
+                unit_path=f"/ws/{rel_path}",
+                original_path=f"/repo/{rel_path}",
+                module_id=1,
+                lang="cpp",
+            )
+
+        self.assertEqual(ep.filter_rule_by_unit_info(_make_unit("cmake/detect_libcpp_version.cpp")), [])
+        self.assertEqual(ep.filter_rule_by_unit_info(_make_unit("CMake/check.cpp")), [])
+        self.assertEqual(ep.filter_rule_by_unit_info(_make_unit("db/foo_test.cc")), [])
+        self.assertEqual(ep.filter_rule_by_unit_info(_make_unit("db/foo_test.cpp")), [])
+        self.assertTrue(ep.filter_rule_by_unit_info(_make_unit("db/leveldbutil.cc")))
+
 
 if __name__ == "__main__":
     unittest.main()

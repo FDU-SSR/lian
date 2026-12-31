@@ -497,6 +497,35 @@ class ImportGraphLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = False
+        self._real_name_index = None
+        self._indexed_graph_id = None
+        self._indexed_edge_count = -1
+
+    def _invalidate_edge_indexes(self):
+        self._real_name_index = None
+        self._indexed_graph_id = None
+        self._indexed_edge_count = -1
+
+    def _ensure_real_name_index(self):
+        if self.import_graph is None:
+            return {}
+        g_id = id(self.import_graph)
+        edge_count = self.import_graph.number_of_edges()
+        if (
+            self._real_name_index is not None
+            and self._indexed_graph_id == g_id
+            and self._indexed_edge_count == edge_count
+        ):
+            return self._real_name_index
+        idx = {}
+        for u, v, data in self.import_graph.edges(data=True):
+            rn = data.get("real_name")
+            if rn is not None:
+                idx.setdefault((u, rn), []).append((data, v))
+        self._real_name_index = idx
+        self._indexed_graph_id = g_id
+        self._indexed_edge_count = edge_count
+        return idx
 
     def mark_lazy_restore(self):
         self._dirty = False
@@ -510,6 +539,7 @@ class ImportGraphLoader:
     def save(self, import_graph):
         self._ensure_restored()
         self.import_graph = import_graph
+        self._invalidate_edge_indexes()
         self._dirty = True
         self._lazy_db = False
         self._fully_restored = True
@@ -532,6 +562,7 @@ class ImportGraphLoader:
         # 对图节点的键按照排序规则进行排序
         self.import_graph_nodes = result
         self.symbol_id_to_import_node = symbol_id_to_symbol_node
+        self._invalidate_edge_indexes()
         self._dirty = True
 
     def save_deps(self, import_deps):
@@ -559,17 +590,37 @@ class ImportGraphLoader:
         self._ensure_restored()
         if self.import_graph is None:
             return []
+        if attr_dict and "real_name" in attr_dict:
+            candidates = self._ensure_real_name_index().get((node_id, attr_dict["real_name"]))
+            if not candidates:
+                return []
+            if len(attr_dict) == 1:
+                return [
+                    self.EdgeNodePair(edge, self.get_successor_nodes_from_ids(child_id))
+                    for edge, child_id in candidates
+                ]
+            extra_items = tuple((k, v) for k, v in attr_dict.items() if k != "real_name")
+            results = []
+            for edge, child_id in candidates:
+                if all(edge.get(k) == v for k, v in extra_items):
+                    results.append(self.EdgeNodePair(edge, self.get_successor_nodes_from_ids(child_id)))
+            return results
         edge_node_list = util.graph_successors_with_edge_attrs(self.import_graph, node_id, attr_dict)
         return [self.EdgeNodePair(edge, self.get_successor_nodes_from_ids(node_index)) for edge, node_index in edge_node_list]
 
     def get_import_node_with_name(self, unit_id, import_name):
-        """在unit中给定import_name，找到被import的节点，没有则返回None"""        
+        """在unit中给定import_name，找到被import的节点，没有则返回None"""
         self._ensure_restored()
-        result = None
-        edge_node_list = self.get_edges_and_nodes_with_edge_attrs(unit_id, {"real_name":import_name})
-        if util.is_available(edge_node_list) and edge_node_list[0].node:
-            result = edge_node_list[0].node[0]
-        return result
+        if self.import_graph is None:
+            return None
+        entries = self._ensure_real_name_index().get((unit_id, import_name))
+        if not entries:
+            return None
+        for _edge, child_id in entries:
+            node = self.symbol_id_to_import_node.get(child_id)
+            if node is not None:
+                return node
+        return None
 
     def restore(self):
         if self.metadata_store is not None and self.metadata_store.exists():
@@ -612,6 +663,7 @@ class ImportGraphLoader:
                     self._dirty = False
                     self._lazy_db = False
                     self._fully_restored = True
+                    self._invalidate_edge_indexes()
                     return
 
         df = DataModel().load(self.path)
@@ -636,6 +688,7 @@ class ImportGraphLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = True
+        self._invalidate_edge_indexes()
 
     def export(self):
         if not self._dirty or util.is_empty(self.import_graph):

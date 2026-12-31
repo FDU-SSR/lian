@@ -1792,6 +1792,42 @@ class TestBatch1StorageAuditFixes(unittest.TestCase):
         self.assertIs(src.access_path[0], dst.access_path[0])
         self.assertEqual(data["weight"], edge)
 
+    def test_import_graph_loader_real_name_index_and_invalidation(self):
+        from lian.common_structs import SymbolNodeInImportGraph
+        from lian.util.loader.graph_loaders import ImportGraphLoader
+
+        loader = ImportGraphLoader("/tmp/nonexistent_ig_index_test")
+        loader._lazy_db = False
+        loader._fully_restored = True
+        g = nx.DiGraph()
+        g.add_edge(1, 10, real_name="foo", weight=1, site=100)
+        g.add_edge(1, 11, real_name="bar", weight=2, site=101)
+        nodes = {
+            10: SymbolNodeInImportGraph(scope_id=0, symbol_type=1, symbol_id=10, symbol_name="foo", unit_id=2),
+            11: SymbolNodeInImportGraph(scope_id=0, symbol_type=1, symbol_id=11, symbol_name="bar", unit_id=2),
+            12: SymbolNodeInImportGraph(scope_id=0, symbol_type=1, symbol_id=12, symbol_name="baz", unit_id=3),
+        }
+        loader.save(g)
+        loader.save_nodes(nodes)
+
+        self.assertEqual(loader.get_import_node_with_name(1, "foo").symbol_id, 10)
+        self.assertIsNone(loader.get_import_node_with_name(1, "missing"))
+        pairs = loader.get_edges_and_nodes_with_edge_attrs(1, {"real_name": "bar", "weight": 2})
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0].node[0].symbol_id, 11)
+        self.assertEqual(loader.get_edges_and_nodes_with_edge_attrs(1, {"real_name": "bar", "weight": 99}), [])
+
+        # In-place add_edge updates edge_count and invalidates the lazy index automatically.
+        g.add_edge(1, 12, real_name="baz", weight=1, site=102)
+        self.assertEqual(loader.get_import_node_with_name(1, "baz").symbol_id, 12)
+
+        # Replacing graph via save() invalidates index as well.
+        g2 = nx.DiGraph()
+        g2.add_edge(1, 12, real_name="baz2", weight=1, site=200)
+        loader.save(g2)
+        self.assertIsNone(loader.get_import_node_with_name(1, "foo"))
+        self.assertEqual(loader.get_import_node_with_name(1, "baz2").symbol_id, 12)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -59,11 +59,14 @@
     - "/fuzz/"
     - "/fuzzer/"
     - "/CMake/"
+    - "/cmake/"
 
 - lang: cpp
   method_list: ["main"]
   exclude_paths:
     - "_test.c"
+    - "_test.cc"
+    - "_test.cpp"
     - "/test.c"
     - "/test.cpp"
     - "/test.cc"
@@ -80,3 +83,4 @@
     - "/fuzz/"
     - "/fuzzer/"
     - "/CMake/"
+    - "/cmake/"

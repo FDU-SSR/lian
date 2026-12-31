@@ -347,6 +347,27 @@ void modern(int a, int b) {
         assert_valid_gir_invariants(self, rows, "cpp-deep")
         self.assertGreaterEqual(len(_ops(rows, "field_read")), 4000)
 
+    def test_skips_unconditionally_false_preproc_if_blocks(self):
+        code = """
+#if 0
+int main() { return 0; }
+#else
+int live_fn() { return 1; }
+#endif
+#if (0)
+int dead_elif() { return 0; }
+#elif 1
+int live_elif() { return 2; }
+#endif
+"""
+        rows = parse_stage1("cpp", code)
+        assert_valid_gir_invariants(self, rows, "cpp-if0")
+        names = {m["name"] for m in _ops(rows, "method_decl")}
+        self.assertNotIn("main", names)
+        self.assertNotIn("dead_elif", names)
+        self.assertIn("live_fn", names)
+        self.assertIn("live_elif", names)
+
 
 if __name__ == "__main__":
     unittest.main()
