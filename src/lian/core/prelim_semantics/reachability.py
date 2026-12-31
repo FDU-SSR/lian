@@ -64,6 +64,73 @@ _RECEIVER_ONLY_OPS = frozenset({
 })
 
 
+def _tarjan_scc_ranks(cfg):
+    adj = getattr(cfg, "_succ", None)
+    if adj is None:
+        adj = {n: cfg[n] for n in cfg}
+    index_map = {}
+    lowlink = {}
+    on_stack = set()
+    tarjan_stack = []
+    next_index = 0
+    sccs = []
+    call_stack = []
+    for source in adj:
+        if source in index_map:
+            continue
+        index_map[source] = next_index
+        lowlink[source] = next_index
+        next_index += 1
+        tarjan_stack.append(source)
+        on_stack.add(source)
+        call_stack.append((source, iter(adj[source])))
+        while call_stack:
+            v, nbr_iter = call_stack[-1]
+            try:
+                w = next(nbr_iter)
+            except StopIteration:
+                call_stack.pop()
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    if lowlink[v] < lowlink[parent]:
+                        lowlink[parent] = lowlink[v]
+                if lowlink[v] == index_map[v]:
+                    scc = []
+                    while True:
+                        u = tarjan_stack.pop()
+                        on_stack.discard(u)
+                        scc.append(u)
+                        if u == v:
+                            break
+                    sccs.append(scc)
+                continue
+            if w not in index_map:
+                index_map[w] = next_index
+                lowlink[w] = next_index
+                next_index += 1
+                tarjan_stack.append(w)
+                on_stack.add(w)
+                call_stack.append((w, iter(adj.get(w, ()))))
+            elif w in on_stack and index_map[w] < lowlink[v]:
+                lowlink[v] = index_map[w]
+
+    node_rank = {}
+    node_trivial = {}
+    max_rank = len(sccs) - 1
+    for scc_idx, scc in enumerate(sccs):
+        rank = max_rank - scc_idx
+        if len(scc) == 1:
+            n = scc[0]
+            node_rank[n] = rank
+            nbrs = adj.get(n)
+            node_trivial[n] = not nbrs or n not in nbrs
+        else:
+            for n in scc:
+                node_rank[n] = rank
+                node_trivial[n] = False
+    return node_rank, node_trivial
+
+
 class ReachabilityMixin:
     def adjust_defined_symbols_and_init_bit_vector(self, frame: ComputeFrame, method_id):
         symbol_id_to_stmt_ids = self.loader.get_method_defined_symbols_p1(method_id)
@@ -164,6 +231,8 @@ class ReachabilityMixin:
                     excluded_symbol_ids.add(int(p_entry))
 
         space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
         unit_gir = frame.unit_gir
         local_symbol_ids = frame.all_local_symbol_ids or set()
         temp_prefix = LIAN_INTERNAL.VARIABLE_DECL_PREF
@@ -175,8 +244,9 @@ class ReachabilityMixin:
 
         for stmt_id, status in frame.stmt_id_to_status.items():
             def_sym_id = -1
-            if status.defined_symbol >= 0:
-                def_sym = space[status.defined_symbol]
+            def_idx = status.defined_symbol
+            if def_idx >= 0:
+                def_sym = space_list[def_idx] if (type(def_idx) is int and def_idx < space_len) else space[def_idx]
                 if (
                     isinstance(def_sym, Symbol)
                     and def_sym.symbol_id in local_symbol_ids
@@ -193,8 +263,9 @@ class ReachabilityMixin:
             is_addr_of = stmt_op == "addr_of"
             is_receiver_op = stmt_op in _RECEIVER_ONLY_OPS
 
+            used_len = len(status.used_symbols)
             for pos, sym_idx in enumerate((*status.used_symbols, *status.implicitly_used_symbols)):
-                u_sym = space[sym_idx]
+                u_sym = space_list[sym_idx] if (type(sym_idx) is int and 0 <= sym_idx < space_len) else space[sym_idx]
                 if isinstance(u_sym, Symbol):
                     u_sym_id = u_sym.symbol_id
                     uses_by_sym.setdefault(u_sym_id, set()).add(stmt_id)
@@ -203,7 +274,7 @@ class ReachabilityMixin:
                     if is_addr_of:
                         addr_of_sym_ids.add(u_sym_id)
                     if u_sym_id != def_sym_id:
-                        is_recv_pos = is_receiver_op and pos == 0 and pos < len(status.used_symbols)
+                        is_recv_pos = is_receiver_op and pos == 0 and pos < used_len
                         if not is_recv_pos:
                             escape_use_stmts.setdefault(u_sym_id, set()).add(stmt_id)
 
@@ -212,15 +283,7 @@ class ReachabilityMixin:
                 cache[cache_key] = ({}, {}, set())
             return
 
-        sccs = list(nx.strongly_connected_components(frame.cfg))
-        cond = nx.condensation(frame.cfg, sccs)
-        mapping = cond.graph["mapping"]
-        scc_rank = {scc_idx: rank for rank, scc_idx in enumerate(nx.topological_sort(cond))}
-        node_rank = {n: scc_rank[mapping[n]] for n in frame.cfg}
-        node_trivial = {
-            n: (len(sccs[mapping[n]]) == 1 and not frame.cfg.has_edge(n, n))
-            for n in frame.cfg
-        }
+        node_rank, node_trivial = _tarjan_scc_ranks(frame.cfg)
 
         for sym_id, def_stmts in def_stmts_by_sym.items():
             if sym_id in excluded_symbol_ids or sym_id not in local_symbol_ids:
@@ -331,8 +394,15 @@ class ReachabilityMixin:
         target_state_ids = set()
         tracked_owners = getattr(frame, "tracked_dead_temp_owners", None)
         defined_states_map = frame.defined_states
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
         for defined_state_index in defined_states:
-            defined_state: State = frame.symbol_state_space[defined_state_index]
+            defined_state: State = (
+                space_list[defined_state_index]
+                if (type(defined_state_index) is int and 0 <= defined_state_index < space_len)
+                else space[defined_state_index]
+            )
             if not isinstance(defined_state, State):
                 continue
             state_id = defined_state.state_id
@@ -407,14 +477,16 @@ class ReachabilityMixin:
         status.out_state_bits = state_current_bits
 
         # 若本句语句的defined_symbol没有被解析出任何状态，生成一个UNSOLVED状态给它。并不加入到out_state_bits
-        if defined_symbol := frame.symbol_state_space[status.defined_symbol]:
+        def_idx = status.defined_symbol
+        defined_symbol = space_list[def_idx] if (type(def_idx) is int and 0 <= def_idx < space_len) else space[def_idx]
+        if defined_symbol:
             if isinstance(defined_symbol, Symbol) and len(defined_symbol.states) == 0:
                 new_state = State(
                     stmt_id = stmt_id,
                     source_symbol_id = defined_symbol.symbol_id,
                     state_type = STATE_TYPE_KIND.UNSOLVED
                 )
-                defined_symbol.states.add(frame.symbol_state_space.add(new_state))
+                defined_symbol.states.add(space.add(new_state))
 
         return new_defined_state_set
 
@@ -427,7 +499,13 @@ class ReachabilityMixin:
             self.update_used_symbols_to_symbol_graph(stmt_id, stmt, frame)
 
         if status.out_symbol_bits != old_out_symbol_bits or def_changed:
-            frame.stmts_with_symbol_update.add(util.graph_successors(frame.cfg, stmt_id))
+            succ = getattr(frame.cfg, "_succ", None)
+            if succ is not None:
+                nbrs = succ.get(stmt_id)
+                if nbrs:
+                    frame.stmts_with_symbol_update.add(nbrs)
+            else:
+                frame.stmts_with_symbol_update.add(util.graph_successors(frame.cfg, stmt_id))
 
     def _prune_dead_temp_symbol_bits(self, stmt_id, frame: ComputeFrame, status: StmtStatus, current_bits, copy_on_mutate=True):
         dead_syms_map = getattr(frame, "dead_temp_symbols_after_stmt", None)
@@ -470,7 +548,8 @@ class ReachabilityMixin:
         old_in_symbol_bits = status.in_symbol_bits
 
         # collect parent stmts
-        parent_stmt_ids = util.graph_predecessors(frame.cfg, stmt_id)
+        pred = getattr(frame.cfg, "_pred", None)
+        parent_stmt_ids = pred.get(stmt_id, ()) if pred is not None else util.graph_predecessors(frame.cfg, stmt_id)
         if stmt.operation in LOOP_OPERATIONS:
             new_parent_stmt_ids = []
             for each_parent_stmt_id in parent_stmt_ids:
@@ -494,9 +573,16 @@ class ReachabilityMixin:
 
         current_bits = status.in_symbol_bits
         out_copied = False
-        all_defined_symbols = [status.defined_symbol] + status.implicitly_defined_symbols
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
+        all_defined_symbols = [status.defined_symbol] + status.implicitly_defined_symbols if status.implicitly_defined_symbols else (status.defined_symbol,)
         for tmp_counter, defined_symbol_index in enumerate(all_defined_symbols):
-            defined_symbol = frame.symbol_state_space[defined_symbol_index]
+            defined_symbol = (
+                space_list[defined_symbol_index]
+                if (type(defined_symbol_index) is int and 0 <= defined_symbol_index < space_len)
+                else space[defined_symbol_index]
+            )
             if not isinstance(defined_symbol, Symbol):
                 continue
             symbol_id = defined_symbol.symbol_id
@@ -546,7 +632,13 @@ class ReachabilityMixin:
         if self.analysis_phase_id == ANALYSIS_PHASE_ID.PRELIM_SEMANTICS:
             if frame.is_first_round[stmt_id]:
                 self.update_used_symbols_to_symbol_graph(stmt_id, stmt, frame)
-                frame.stmts_with_symbol_update.add(util.graph_successors(frame.cfg, stmt_id))
+                succ = getattr(frame.cfg, "_succ", None)
+                if succ is not None:
+                    nbrs = succ.get(stmt_id)
+                    if nbrs:
+                        frame.stmts_with_symbol_update.add(nbrs)
+                else:
+                    frame.stmts_with_symbol_update.add(util.graph_successors(frame.cfg, stmt_id))
             else:
                 self.update_symbols_if_changed(stmt_id, stmt, frame, status, old_in_symbol_bits, old_out_symbol_bits)
 
@@ -559,8 +651,15 @@ class ReachabilityMixin:
         current_bits = status.out_symbol_bits
         out_copied = False
         all_defined_symbols = status.implicitly_defined_symbols
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
         for defined_symbol_index in all_defined_symbols:
-            defined_symbol = frame.symbol_state_space[defined_symbol_index]
+            defined_symbol = (
+                space_list[defined_symbol_index]
+                if (type(defined_symbol_index) is int and 0 <= defined_symbol_index < space_len)
+                else space[defined_symbol_index]
+            )
             if not isinstance(defined_symbol, Symbol):
                 continue
             symbol_id = defined_symbol.symbol_id
@@ -631,8 +730,15 @@ class ReachabilityMixin:
         else:
             all_used_symbols = status.used_symbols + status.implicitly_used_symbols
 
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
         for pos, used_symbol_index in enumerate(all_used_symbols):
-            used_content = frame.symbol_state_space[used_symbol_index]
+            used_content = (
+                space_list[used_symbol_index]
+                if (type(used_symbol_index) is int and 0 <= used_symbol_index < space_len)
+                else space[used_symbol_index]
+            )
             if isinstance(used_content, State):
                 if frame.state_flow_graph:
                     frame.state_flow_graph.add_edge(

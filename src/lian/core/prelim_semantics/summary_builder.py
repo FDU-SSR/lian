@@ -111,8 +111,11 @@ class SummaryBuilderMixin:
     def group_states_with_state_ids(self, frame: ComputeFrame, state_indexes: set):
         state_id_to_indexes = {}
         space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
         for index in state_indexes:
-            if not isinstance(state := space[index], State):
+            state = space_list[index] if (type(index) is int and 0 <= index < space_len) else space[index]
+            if not isinstance(state, State):
                 continue
             state_id = state.state_id
             util.add_to_dict_with_default_set(state_id_to_indexes, state_id, index)

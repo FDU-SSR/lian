@@ -2013,5 +2013,143 @@ class TestFastDiGraphAndSymbolGraphLoader(unittest.TestCase):
         self.assertEqual(set(cfg.edges()), {(10, 11), (11, -1)})
 
 
+class TestBatch2SerializationTarjanAndUtil(unittest.TestCase):
+    def test_tarjan_scc_ranks_matches_networkx_condensation(self):
+        from lian.core.prelim_semantics.reachability import _tarjan_scc_ranks
+
+        def _nx_ref(g):
+            sccs = list(nx.strongly_connected_components(g))
+            cond = nx.condensation(g, sccs)
+            mapping = cond.graph["mapping"]
+            scc_rank = {idx: r for r, idx in enumerate(nx.topological_sort(cond))}
+            node_rank = {n: scc_rank[mapping[n]] for n in g}
+            node_trivial = {n: (len(sccs[mapping[n]]) == 1 and not g.has_edge(n, n)) for n in g}
+            return node_rank, node_trivial
+
+        graphs = []
+        # Diamond
+        g1 = nx.DiGraph()
+        g1.add_edges_from([(1, 2), (1, 3), (2, 4), (3, 4)])
+        graphs.append(g1)
+        # Self-loop + loop
+        g2 = nx.DiGraph()
+        g2.add_edges_from([(1, 2), (2, 3), (3, 2), (3, 4), (4, 4), (4, 5)])
+        graphs.append(g2)
+        # Nested cycles + disconnected component
+        g3 = nx.DiGraph()
+        g3.add_edges_from([(1, 2), (2, 3), (3, 1), (3, 4), (4, 5), (5, 4), (5, 6), (10, 11), (11, 10)])
+        g3.add_node(99)
+        graphs.append(g3)
+
+        for g in graphs:
+            got_rank, got_trivial = _tarjan_scc_ranks(g)
+            ref_rank, ref_trivial = _nx_ref(g)
+            self.assertEqual(set(got_rank.keys()), set(ref_rank.keys()))
+            self.assertEqual(got_trivial, ref_trivial)
+            for u, v in g.edges():
+                if got_rank[u] != got_rank[v]:
+                    self.assertLess(got_rank[u], got_rank[v])
+                    self.assertLess(ref_rank[u], ref_rank[v])
+                else:
+                    self.assertEqual(ref_rank[u], ref_rank[v])
+
+    def test_stmt_status_and_s2space_uniform_tuple_roundtrip(self):
+        from lian.util.loader import StmtStatusLoader, SymbolStateSpaceLoader
+
+        with tempfile.TemporaryDirectory(prefix="lian_b2_ser_") as tmp_dir:
+            # StmtStatusLoader with delta bit sets (>=8 bits) and empty sets
+            ss_path = os.path.join(tmp_dir, "ss")
+            ss_loader = StmtStatusLoader(
+                SimpleNamespace(quiet=True), [], ss_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            sym_nodes = [SymbolDefNode(index=i, symbol_id=100 + i, stmt_id=i + 1) for i in range(10)]
+            st_nodes = [StateDefNode(index=i, state_id=200 + i, stmt_id=i + 1) for i in range(10)]
+            base_sym = set(sym_nodes[:9])
+            next_sym = set(sym_nodes[1:])
+            base_st = set(st_nodes[:9])
+            next_st = set(st_nodes[1:])
+            ss_map = {
+                1: StmtStatus(
+                    stmt_id=1, defined_symbol=0, used_symbols=[1, 2],
+                    implicitly_defined_symbols=[3], implicitly_used_symbols=[],
+                    in_symbol_bits=base_sym, out_symbol_bits=base_sym,
+                    defined_states={10, 11}, in_state_bits=base_st, out_state_bits=next_st,
+                    field_name="fld",
+                ),
+                2: StmtStatus(
+                    stmt_id=2, defined_symbol=-1, used_symbols=[],
+                    in_symbol_bits=next_sym, out_symbol_bits=set(),
+                    defined_states=set(), in_state_bits=set(), out_state_bits=next_st,
+                    field_name="",
+                ),
+            }
+            ss_loader.save(7, ss_map)
+            raw_ss = ss_loader.active_bundle[7].flattened_item
+            self.assertIsInstance(raw_ss[0], tuple)
+            self.assertEqual(len(raw_ss[0]), 12)
+            active_ss = ss_loader.get_item_by_id(7)
+            dm_ss = ss_loader.get_raw_item_by_id(7)
+            self.assertEqual(len(dm_ss), 2)
+            ss_loader.export()
+
+            ss_reloaded = StmtStatusLoader(
+                SimpleNamespace(quiet=True), [], ss_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            ss_reloaded.item_id_to_bundle_id = dict(ss_loader.item_id_to_bundle_id)
+            disk_ss = ss_reloaded.get_item_by_id(7)
+            for k in (1, 2):
+                self.assertEqual(active_ss[k], ss_map[k])
+                self.assertEqual(disk_ss[k], ss_map[k])
+
+            # SymbolStateSpaceLoader uniform 21-tuple check
+            sp_path = os.path.join(tmp_dir, "sp")
+            sp_loader = SymbolStateSpaceLoader(
+                SimpleNamespace(quiet=True), [], sp_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            sp = SymbolStateSpace()
+            sp.add(Symbol(stmt_id=1, symbol_id=50, source_unit_id=2, name="a", default_data_type="int", states={1}))
+            sp.add(State(
+                stmt_id=2, state_id=60, value="v", data_type="str",
+                data_type_ids=frozenset({4, 5}),
+                fields={"k": {1}}, array=[{1}], tangping_flag=True, tangping_elements={2},
+                source_symbol_id=50, source_state_id=59,
+                access_path=[AccessPoint(kind=1, key="p", state_id=61)],
+            ))
+            sp_loader.save(9, sp)
+            raw_sp = sp_loader.active_bundle[9].flattened_item
+            self.assertEqual(len(raw_sp[0]), 21)
+            self.assertEqual(len(raw_sp[1]), 21)
+            self.assertEqual(raw_sp[0][8], -1)
+            active_sp = sp_loader.get_item_by_id(9)
+            self.assertEqual(active_sp[0].states, {1})
+            self.assertEqual(active_sp[1].access_path, sp[1].access_path)
+            sp_loader.export()
+            sp_reloaded = SymbolStateSpaceLoader(
+                SimpleNamespace(quiet=True), [], sp_path, 8, 4, cache_on_export=False, max_rows=1000
+            )
+            sp_reloaded.item_id_to_bundle_id = dict(sp_loader.item_id_to_bundle_id)
+            disk_sp = sp_reloaded.get_item_by_id(9)
+            self.assertEqual(disk_sp[0].states, {1})
+            self.assertEqual(disk_sp[1].data_type_ids, frozenset({4, 5}))
+            self.assertEqual(disk_sp[1].access_path, sp[1].access_path)
+
+    def test_util_is_empty_and_add_to_dict_edge_cases(self):
+        import numpy as np
+        import pandas as pd
+
+        for empty_val in (None, float("nan"), pd.NA, pd.NaT, np.nan, "", [], {}, set(), (), frozenset(), pd.DataFrame(), np.array([])):
+            self.assertTrue(util.is_empty(empty_val), f"expected empty: {empty_val!r}")
+        for non_empty_val in (0, False, True, -1, 1.5, np.int64(0), np.bool_(False), "x", [0], {0: 0}, {0}, (0,), np.array([1])):
+            self.assertFalse(util.is_empty(non_empty_val), f"expected non-empty: {non_empty_val!r}")
+
+        d = {"none_bucket": None}
+        util.add_to_dict_with_default_set(d, "a", 1)
+        util.add_to_dict_with_default_set(d, "a", [2, 3])
+        util.add_to_dict_with_default_set(d, "a", {3, 4})
+        util.add_to_dict_with_default_set(d, "none_bucket", 5)
+        self.assertEqual(d["a"], {1, 2, 3, 4})
+        self.assertEqual(d["none_bucket"], {5})
+
+
 if __name__ == "__main__":
     unittest.main()

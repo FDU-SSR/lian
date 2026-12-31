@@ -90,18 +90,40 @@ def _dump_array(arr):
 
 
 def _dump_access_path(ap_list):
+    n = len(ap_list)
+    if n == 1:
+        ap = ap_list[0]
+        if type(ap) is AccessPoint and type(ap.kind) is int and type(ap.state_id) is int:
+            k = ap.key
+            if type(k) is str:
+                k_json = _encode_json_str(k)
+                return f'[{{"kind": {ap.kind}, "key": {k_json}, "state_id": {ap.state_id}}}]'
+            if type(k) is int:
+                return f'[{{"kind": {ap.kind}, "key": {k}, "state_id": {ap.state_id}}}]'
     parts = []
     for ap in ap_list:
-        if type(ap) is not AccessPoint or not _is_int_like(ap.kind) or not _is_int_like(ap.state_id):
+        if type(ap) is not AccessPoint:
             return None
+        kind = ap.kind
+        state_id = ap.state_id
+        if type(kind) is not int:
+            if not _is_int_like(kind):
+                return None
+            kind = int(kind)
+        if type(state_id) is not int:
+            if not _is_int_like(state_id):
+                return None
+            state_id = int(state_id)
         k = ap.key
         if type(k) is str:
             k_json = _encode_json_str(k)
+        elif type(k) is int:
+            k_json = str(k)
         elif _is_int_like(k):
             k_json = str(int(k))
         else:
             return None
-        parts.append(f'{{"kind": {int(ap.kind)}, "key": {k_json}, "state_id": {int(ap.state_id)}}}')
+        parts.append(f'{{"kind": {kind}, "key": {k_json}, "state_id": {state_id}}}')
     return "[" + ", ".join(parts) + "]"
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -308,22 +330,27 @@ class State(BasicElement):
     def to_compact_row(self, counter, _id):
         dt_ids_str, safe_val, tangping_str, fields_str, array_str, ap_str = self._serialize_fields_tuple()
         return (
-            self.symbol_or_state,
             counter,
+            self.symbol_or_state,
             self.stmt_id,
+            None,
+            None,
+            None,
+            None,
+            None,
             self.state_id,
-            self.state_type,
             self.data_type,
             dt_ids_str,
             safe_val,
-            self.tangping_flag,
-            tangping_str,
             fields_str,
             array_str,
+            _id,
+            self.state_type,
+            self.tangping_flag,
+            tangping_str,
             self.source_symbol_id,
             self.source_state_id,
             ap_str,
-            _id,
         )
 
     def to_dict(self, counter, _id):
@@ -549,15 +576,27 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
                 append(element.to_compact_row(counter, _id))
             elif t is sym_cls:
                 append((
-                    element.symbol_or_state,
                     counter,
+                    element.symbol_or_state,
                     element.stmt_id,
                     element.source_unit_id,
                     element.symbol_id,
                     element.name,
                     element.default_data_type,
                     list(element.states),
+                    -1,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
                     _id,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
                 ))
             else:
                 append(element.to_dict(counter, _id))

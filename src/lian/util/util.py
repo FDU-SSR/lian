@@ -16,6 +16,8 @@ import yaml
 from lian.config import config
 
 _CONTAINER_TYPES = {str, list, dict, set, tuple, frozenset}
+_PD_NA = pd.NA
+_PD_NAT = pd.NaT
 _YAML_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
@@ -24,15 +26,17 @@ def yaml_safe_load(stream):
 
 
 def is_empty(element):
-    if element is None or element is pd.NA or element is pd.NaT:
+    if element is None:
         return True
     t = type(element)
     if t is int or t is bool:
         return False
-    if t is float:
-        return element != element
     if t in _CONTAINER_TYPES:
         return not element
+    if t is float:
+        return element != element
+    if element is _PD_NA or element is _PD_NAT:
+        return True
     if isinstance(element, (np.integer, np.bool_)):
         return False
     if isinstance(element, (np.floating, float)):
@@ -395,16 +399,16 @@ def read_stmt_field(stmt_field, default=""):
     return stmt_field
 
 def add_to_dict_with_default_set(d, key, value):
-    if key not in d:
-        d[key] = set()
-    else:
-        if d[key] is None:
-            d[key] = set()
+    bucket = d.get(key)
+    if bucket is None:
+        bucket = set()
+        d[key] = bucket
 
-    if isinstance(value, (set, list)):
-        d[key].update(value)
+    tv = type(value)
+    if tv is set or tv is list or isinstance(value, (set, list)):
+        bucket.update(value)
     else:
-        d[key].add(value)
+        bucket.add(value)
 
 def add_to_list_with_default_set(l: list, index, value, max_len=None):
     if index < 0 and index + len(l) < 0:
