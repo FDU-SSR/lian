@@ -242,6 +242,23 @@ class Parser(common_parser.Parser):
     # 判断是不是“表达式”类型
     # 处理“表达式”类型，找到对应的方法并执行
     # "表达式"类型分发方法
+    def _extract_subscript_index_node(self, node):
+        index_node = self.find_child_by_field(node, "index")
+        if index_node is not None:
+            return index_node
+        indices = self.find_child_by_field(node, "indices")
+        if indices is None:
+            return None
+        named = [c for c in indices.named_children if not self.is_comment(c)]
+        if len(named) == 1:
+            return named[0]
+        if len(named) > 1:
+            return indices
+        return None
+
+    def _extract_field_name(self, field_node):
+        return self.read_node_text(field_node) if field_node is not None else ""
+
     def assignment_expression(self, node, statements):
         left = self.find_child_by_field(node, "left")
         if left is None:
@@ -264,7 +281,7 @@ class Parser(common_parser.Parser):
         if left.type == "subscript_expression":
             array_node = self.find_child_by_field(left, "argument")
             shadow_array = yield _ParseCall(array_node, statements)
-            index_node = self.find_child_by_field(left, "index")
+            index_node = self._extract_subscript_index_node(left)
             shadow_index = yield _ParseCall(index_node, statements)
             # 只有=时
             if not shadow_operator:
@@ -288,7 +305,7 @@ class Parser(common_parser.Parser):
             argument_node = self.find_child_by_field(left, "argument")
             shadow_argument = yield _ParseCall(argument_node, statements)
             field_node = self.find_child_by_field(left, "field")
-            shadow_field = self.read_node_text(field_node)
+            shadow_field = self._extract_field_name(field_node)
             # 只有=时
             if not shadow_operator:
                 self.append_stmts(statements,  node, {"field_write": {"receiver_object": shadow_argument, "field": shadow_field, "source": shadow_right}})
@@ -321,6 +338,9 @@ class Parser(common_parser.Parser):
                 "target": tmp_var2, "operator": shadow_operator, "operand": tmp_var, "operand2": shadow_right}})
             self.append_stmts(statements,  node, {"mem_write": {"address": shadow_argument, "source": tmp_var2}})
             return tmp_var2
+
+        if left.type == "qualified_identifier" and hasattr(self, "_assign_qualified_identifier"):
+            return self._assign_qualified_identifier(node, left, shadow_operator, shadow_right, statements)
 
         # 其他情况直接解析左侧
         shadow_left = yield _ParseCall(left, statements)
@@ -371,7 +391,7 @@ class Parser(common_parser.Parser):
     def parse_array(self, node, statements):
         array = self.find_child_by_field(node, "argument")
         shadow_array = self.parse(array, statements)
-        index = self.find_child_by_field(node, "index")
+        index = self._extract_subscript_index_node(node)
         shadow_index = self.parse(index, statements)
         return (shadow_array, shadow_index)
 
@@ -380,7 +400,7 @@ class Parser(common_parser.Parser):
         tmp_var = self.tmp_variable()
         array = self.find_child_by_field(node, "argument")
         shadow_array = yield _ParseCall(array, statements)
-        index = self.find_child_by_field(node, "index")
+        index = self._extract_subscript_index_node(node)
         shadow_index = yield _ParseCall(index, statements)
         self.append_stmts(statements,  node, {"array_read": {"target": tmp_var, "array": shadow_array, "index": shadow_index}})
         return tmp_var
@@ -391,7 +411,7 @@ class Parser(common_parser.Parser):
         # argument中可能还有多层嵌套，比如a.b.c.d。此处处理逻辑区别于java(java需对super进行处理，而这里直接交给parse递归解析即可)
         shadow_argument = self.parse(argument, statements)
         field = self.find_child_by_field(node, "field")
-        shadow_field = self.read_node_text(field)
+        shadow_field = self._extract_field_name(field)
         return (shadow_argument, shadow_field)
 
     # 用于处理表达式中的字段类型，将字段内容读出保存到一个临时变量中 如 %1=a.b
@@ -400,7 +420,7 @@ class Parser(common_parser.Parser):
         argument = self.find_child_by_field(node, "argument")
         shadow_argument = yield _ParseCall(argument, statements)
         field = self.find_child_by_field(node, "field")
-        shadow_field = self.read_node_text(field)
+        shadow_field = self._extract_field_name(field)
         self.append_stmts(statements,  node, {"field_read": {"target": tmp_var, "receiver_object": shadow_argument, "field": shadow_field}})
         return tmp_var
 
@@ -414,7 +434,7 @@ class Parser(common_parser.Parser):
 
         if function is not None and function.type == "field_expression":
             shadow_object = yield _ParseCall(self.find_child_by_field(function, "argument"), statements)
-            shadow_field = self.read_node_text(self.find_child_by_field(function, "field"))
+            shadow_field = self._extract_field_name(self.find_child_by_field(function, "field"))
             is_object_call = True
         elif function is not None and function.type == "qualified_identifier":
             scope = self.find_child_by_field(function, "scope")
@@ -487,7 +507,7 @@ class Parser(common_parser.Parser):
             argument_node = self.find_child_by_field(expression, "argument")
             shadow_object = yield _ParseCall(argument_node, statements)
             field_node = self.find_child_by_field(expression, "field")
-            field = self.read_node_text(field_node)
+            field = self._extract_field_name(field_node)
 
             self.append_stmts(statements,  node, {"field_read": {"target": tmp_var, "receiver_object": shadow_object, "field": field}})
             tmp_var2 = self.tmp_variable()
@@ -503,7 +523,7 @@ class Parser(common_parser.Parser):
         if expression.type == "subscript_expression":
             array_node = self.find_child_by_field(expression, "argument")
             shadow_array = yield _ParseCall(array_node, statements)
-            index_node = self.find_child_by_field(expression, "index")
+            index_node = self._extract_subscript_index_node(expression)
             shadow_index = yield _ParseCall(index_node, statements)
 
             self.append_stmts(statements,  node, {"array_read": {"target": tmp_var, "array": shadow_array, "index": shadow_index}})
