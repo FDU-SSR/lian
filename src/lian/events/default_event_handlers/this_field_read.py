@@ -14,16 +14,26 @@ from lian.util import util
 from lian.util.loader import Loader
 
 def is_this_receiver(receiver_symbol, receiver_states, frame):
-    this_flag = False
-    if len(receiver_states) != 0:
+    if getattr(receiver_symbol, "name", None) == LIAN_INTERNAL.THIS:
+        return True
+    if receiver_states:
+        space = frame.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
+        state_cls = State
+        this_type = LIAN_INTERNAL.THIS
         for each_receiver_state_index in receiver_states:
-            each_receiver_state : State = frame.symbol_state_space[each_receiver_state_index]
-            if hasattr(each_receiver_state, "data_type") and each_receiver_state.data_type == LIAN_INTERNAL.THIS:
-                this_flag = True
-                break
-    if getattr(receiver_symbol, "name", None) != LIAN_INTERNAL.THIS and not this_flag:
-        return False
-    return True
+            each_receiver_state = (
+                space_list[each_receiver_state_index]
+                if (type(each_receiver_state_index) is int and 0 <= each_receiver_state_index < space_len)
+                else space[each_receiver_state_index]
+            )
+            if type(each_receiver_state) is state_cls:
+                if each_receiver_state.data_type == this_type:
+                    return True
+            elif hasattr(each_receiver_state, "data_type") and each_receiver_state.data_type == this_type:
+                return True
+    return False
 
 check_this_read = is_this_receiver
 

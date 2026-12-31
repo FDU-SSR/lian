@@ -57,17 +57,24 @@ class EventManager:
         return matched
 
     def has_handlers(self, event, lang) -> bool:
+        cached = self._dispatch_cache.get((event, lang))
+        if cached is not None:
+            return bool(cached)
         return bool(self._get_handlers(event, lang))
 
     def notify(self, data: EventData):
         event_return = er.config_event_unprocessed()
-        handlers = self._get_handlers(data.event, data.lang)
+        key = (data.event, data.lang)
+        handlers = self._dispatch_cache.get(key)
+        if handlers is None:
+            handlers = self._get_handlers(data.event, data.lang)
         data.out_data = data.in_data
 
         if not handlers:
             return event_return
 
-        debug = getattr(self.options, "debug", False)
+        opts = self.options
+        debug = bool(opts and getattr(opts, "debug", False))
         for handler in handlers:
             if debug:
                 util.debug("Handling the event: ", EVENT_KIND[data.event], " with the handler: ", handler)

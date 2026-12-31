@@ -204,7 +204,7 @@ class State(BasicElement):
         Best-effort stringification that won't crash on huge int decimal conversion.
         Keeps plain strings unchanged (no added quotes), to preserve prior behavior.
         """
-        if isinstance(obj, str):
+        if type(obj) is str:
             return obj
         if isinstance(obj, int):
             try:
@@ -286,11 +286,14 @@ class State(BasicElement):
 
     def _serialize_fields_tuple(self):
         if self.fields:
-            self._adjust_fields()
             fast = _dump_fields(self.fields)
-            fields_str = fast if fast is not None else json.dumps(
-                self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)
-            )
+            if fast is not None:
+                fields_str = fast
+            else:
+                self._adjust_fields()
+                fields_str = json.dumps(
+                    self.fields, default=lambda x: x.item() if hasattr(x, "item") else list(x)
+                )
         else:
             fields_str = "{}"
 
@@ -325,9 +328,37 @@ class State(BasicElement):
         else:
             dt_ids_str = "[]"
 
-        return dt_ids_str, self._safe_str(self.value), tangping_str, fields_str, array_str, ap_str
+        val = self.value
+        safe_val = val if type(val) is str else self._safe_str(val)
+        return dt_ids_str, safe_val, tangping_str, fields_str, array_str, ap_str
 
     def to_compact_row(self, counter, _id):
+        if not (self.fields or self.tangping_elements or self.array or self.access_path or self.data_type_ids):
+            val = self.value
+            safe_val = val if type(val) is str else self._safe_str(val)
+            return (
+                counter,
+                self.symbol_or_state,
+                self.stmt_id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                self.state_id,
+                self.data_type,
+                "[]",
+                safe_val,
+                "{}",
+                "[]",
+                _id,
+                self.state_type,
+                self.tangping_flag,
+                "[]",
+                self.source_symbol_id,
+                self.source_state_id,
+                "[]",
+            )
         dt_ids_str, safe_val, tangping_str, fields_str, array_str, ap_str = self._serialize_fields_tuple()
         return (
             counter,
@@ -416,22 +447,27 @@ class State(BasicElement):
             )
             tp_copy = self.tangping_elements.copy() if self.tangping_elements else set()
 
-        return State(
-            stmt_id = stmt_id,
-            state_id = self.state_id,
-            symbol_or_state = self.symbol_or_state,
-            state_type = self.state_type,
-            data_type = self.data_type,
-            data_type_ids = self.data_type_ids,
-            value = self.value,
-            fields = fields_copy,
-            array = array_copy,
-            tangping_elements = tp_copy,
-            tangping_flag = self.tangping_flag,
-            source_symbol_id = self.source_symbol_id,
-            source_state_id= self.source_state_id,
-            access_path = self.access_path.copy() if self.access_path else [],
-        )
+        new_state = object.__new__(State)
+        new_state.stmt_id = stmt_id
+        sid = self.state_id
+        if sid == -1:
+            global global_state_id
+            sid = global_state_id
+            global_state_id += global_state_id_step
+        new_state.state_id = sid
+        new_state.symbol_or_state = self.symbol_or_state
+        new_state.state_type = self.state_type
+        new_state.data_type = self.data_type
+        new_state.data_type_ids = self.data_type_ids
+        new_state.value = self.value
+        new_state.fields = fields_copy
+        new_state.array = array_copy
+        new_state.tangping_elements = tp_copy
+        new_state.tangping_flag = self.tangping_flag
+        new_state.source_symbol_id = self.source_symbol_id
+        new_state.source_state_id = sid if self.source_state_id == -1 else self.source_state_id
+        new_state.access_path = self.access_path.copy() if self.access_path else []
+        return new_state
 
     def __hash__(self):
         return hash((self.stmt_id, self.state_id))
@@ -810,75 +846,96 @@ class SymbolStateSpace(BasicSpace, ShiftIndexResult):
         return new_indexes
 
     def extract_related_elements_to_new_space(self, target_list):
-        results = []
-        old_index_to_new_index = {}
-        new_index_to_old_index = {}
+        src_space = self.space
+        src_len = len(src_space)
+        state_cls = State
+        sym_cls = Symbol
         all_indexes = set()
         target_list_copy = set(target_list)
 
         # scanning all needed elements
-        while len(target_list_copy) != 0:
+        while target_list_copy:
             index = target_list_copy.pop()
             if index in all_indexes:
                 continue
-            if not isinstance(index, (int, numpy.integer)) or int(index) < 0 or int(index) >= len(self.space):
+            if type(index) is int:
+                if index < 0 or index >= src_len:
+                    continue
+            elif not isinstance(index, numpy.integer) or int(index) < 0 or int(index) >= src_len:
                 continue
-            content = self.space[index]
-            if not util.is_available(content):
+            content = src_space[index]
+            if content is None:
                 continue
-            all_indexes.add(index)
-            if isinstance(content, State):
-                for each_value in content.fields.values():
-                    target_list_copy.update(each_value)
-                target_list_copy.update(content.tangping_elements)
-                for each_value in content.array:
-                    target_list_copy.update(each_value)
-            elif isinstance(content, Symbol):
-                # Symbol: states
-                target_list_copy.update(content.states)
+            t = type(content)
+            if t is state_cls or (t is not sym_cls and isinstance(content, state_cls)):
+                all_indexes.add(index)
+                if content.fields:
+                    for each_value in content.fields.values():
+                        target_list_copy.update(each_value)
+                if content.tangping_elements:
+                    target_list_copy.update(content.tangping_elements)
+                if content.array:
+                    for each_value in content.array:
+                        target_list_copy.update(each_value)
+            elif t is sym_cls or isinstance(content, sym_cls):
+                all_indexes.add(index)
+                if content.states:
+                    target_list_copy.update(content.states)
+            elif not util.is_empty(content):
+                all_indexes.add(index)
 
-        # copy target elements
-        for index in sorted(all_indexes):
-            content = self.space[index]
-            results.append(content.copy())
-            new_index = len(results) - 1
-            old_index_to_new_index[index] = new_index
-            new_index_to_old_index[new_index] = index
+        sorted_indexes = sorted(all_indexes)
+        old_index_to_new_index = {}
+        new_index_to_old_index = {}
+        for new_idx, old_idx in enumerate(sorted_indexes):
+            old_index_to_new_index[old_idx] = new_idx
+            new_index_to_old_index[new_idx] = old_idx
 
         def _remap_index_set(old_indexes):
-            if isinstance(old_indexes, set):
-                return {
-                    old_index_to_new_index[i]
-                    for i in old_indexes
-                    if i in old_index_to_new_index
-                }
-            if isinstance(old_indexes, list):
-                return [
-                    old_index_to_new_index[i]
-                    for i in old_indexes
-                    if i in old_index_to_new_index
-                ]
-            if isinstance(old_indexes, (int, numpy.integer)):
+            if not old_indexes:
+                return set() if type(old_indexes) is set else ([] if type(old_indexes) is list else old_indexes)
+            ti = type(old_indexes)
+            if ti is set or isinstance(old_indexes, set):
+                return {old_index_to_new_index[i] for i in old_indexes if i in old_index_to_new_index}
+            if ti is list or isinstance(old_indexes, list):
+                return [old_index_to_new_index[i] for i in old_indexes if i in old_index_to_new_index]
+            if ti is int or isinstance(old_indexes, numpy.integer):
                 return old_index_to_new_index.get(old_indexes, old_indexes)
             return old_indexes
 
-        # adjust ids
-        for element in results:
-            if isinstance(element, State):
-                element.tangping_elements = _remap_index_set(element.tangping_elements)
-                for each_field in list(element.fields.keys()):
-                    element.fields[each_field] = _remap_index_set(element.fields[each_field])
-                new_array = []
-                for index_group in element.array:
-                    new_array.append(_remap_index_set(index_group))
-                element.array = new_array
-            # Symbol
-            elif isinstance(element, Symbol):
-                element.states = _remap_index_set(element.states)
+        results = []
+        results_append = results.append
+        state_idx_map = {}
+        for new_idx, old_idx in enumerate(sorted_indexes):
+            content = src_space[old_idx]
+            t = type(content)
+            if t is state_cls or (t is not sym_cls and isinstance(content, state_cls)):
+                copied = content.copy(copy_containers=False)
+                if content.tangping_elements:
+                    copied.tangping_elements = _remap_index_set(content.tangping_elements)
+                if content.fields:
+                    copied.fields = {k: _remap_index_set(v) for k, v in content.fields.items()}
+                if content.array:
+                    copied.array = [_remap_index_set(slot) for slot in content.array]
+                state_idx_map[new_idx] = copied.state_id
+                results_append(copied)
+            elif t is sym_cls or isinstance(content, sym_cls):
+                copied = Symbol(
+                    stmt_id=content.stmt_id,
+                    name=content.name,
+                    default_data_type=content.default_data_type,
+                    states=_remap_index_set(content.states) if content.states else set(),
+                    symbol_or_state=content.symbol_or_state,
+                    symbol_id=content.symbol_id,
+                    source_unit_id=content.source_unit_id,
+                )
+                results_append(copied)
+            else:
+                results_append(content.copy())
 
         space = SymbolStateSpace()
         space.space = results
-        space.rescan()
+        space.state_index_to_id = state_idx_map
         space.old_index_to_new_index = old_index_to_new_index
         space.new_index_to_old_index = new_index_to_old_index
         return space

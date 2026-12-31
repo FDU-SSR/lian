@@ -334,10 +334,13 @@ class BasicStmtsMixin:
         return set()
 
     def assign_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
+        space = self.frame.symbol_state_space
+        space_list = space.space
         operand_index = status.used_symbols[0]
-        operand_symbol = self.frame.symbol_state_space[operand_index]
+        operand_symbol = space_list[operand_index] if (type(operand_index) is int and 0 <= operand_index < len(space_list)) else space[operand_index]
         operand_states = self.read_used_states(operand_index, in_states)
-        defined_symbol = self.frame.symbol_state_space[status.defined_symbol]
+        def_idx = status.defined_symbol
+        defined_symbol = space_list[def_idx] if (type(def_idx) is int and 0 <= def_idx < len(space_list)) else space[def_idx]
         if not isinstance(defined_symbol, Symbol):
             return P2ResultFlag()
 
@@ -349,7 +352,7 @@ class BasicStmtsMixin:
             if isinstance(operand_symbol, Symbol):
                 self.sfg.add_edge(
                     self.make_used_symbol_sfg_node(operand_index),
-                    self.make_symbol_sfg_node(status.defined_symbol),
+                    self.make_symbol_sfg_node(def_idx),
                     self.make_stmt_sfg_edge(stmt_id, SFG_EDGE_KIND.SYMBOL_FLOW, name=stmt.operation)
                 )
 
@@ -365,7 +368,7 @@ class BasicStmtsMixin:
 
             tmp_index = self.create_state_and_add_space(
                 status,
-                stmt.stmt_id,
+                stmt_id,
                 value=None,
                 data_type="",
                 source_symbol_id=source_symbol_id,
@@ -381,12 +384,12 @@ class BasicStmtsMixin:
         new_states = set()
         regular_op1 = []
         for operand_state_index in operand_states:
-            operand_state = self.frame.symbol_state_space[operand_state_index]
+            operand_state = space_list[operand_state_index] if (type(operand_state_index) is int and 0 <= operand_state_index < len(space_list)) else space[operand_state_index]
             if isinstance(operand_state, State) and operand_state.state_type == STATE_TYPE_KIND.REGULAR:
                 regular_op1.append(operand_state)
         regular_op2 = []
         for operand2_state_index in operand2_states:
-            operand2_state = self.frame.symbol_state_space[operand2_state_index]
+            operand2_state = space_list[operand2_state_index] if (type(operand2_state_index) is int and 0 <= operand2_state_index < len(space_list)) else space[operand2_state_index]
             if isinstance(operand2_state, State) and operand2_state.state_type == STATE_TYPE_KIND.REGULAR:
                 regular_op2.append(operand2_state)
 
@@ -412,7 +415,7 @@ class BasicStmtsMixin:
         # if new_states is empty
         if not new_states:
             state_index = self.create_state_and_add_space(
-                status, stmt.stmt_id,
+                status, stmt_id,
                 value=None,
                 data_type="",
                 source_symbol_id=source_symbol_id,

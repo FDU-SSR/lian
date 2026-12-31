@@ -849,6 +849,8 @@ class SummaryApplyMixin:
                     )
 
             space = self.frame.symbol_state_space
+            space_list = space.space
+            state_index_to_id = space.state_index_to_id
             state_visited = set()
             work_stack = [(idx, 0) for idx in top_state_index_set if idx >= 0]
 
@@ -870,7 +872,7 @@ class SummaryApplyMixin:
                 for idx in status.defined_states:
                     if idx < 0:
                         continue
-                    st = space[idx]
+                    st = space_list[idx] if (type(idx) is int and idx < len(space_list)) else space[idx]
                     if isinstance(st, State):
                         _enqueue_children(st, 1)
 
@@ -885,7 +887,11 @@ class SummaryApplyMixin:
                 if current_state_index in state_visited or current_state_index < 0:
                     continue
                 state_visited.add(current_state_index)
-                current_state: State = space[current_state_index]
+                current_state: State = (
+                    space_list[current_state_index]
+                    if (type(current_state_index) is int and current_state_index < len(space_list))
+                    else space[current_state_index]
+                )
                 if not current_state or isinstance(current_state, Symbol):
                     continue
                 sid = current_state.state_id
@@ -922,7 +928,7 @@ class SummaryApplyMixin:
 
             if defined_state_id_set:
                 for each_state_index in status.defined_states.copy():
-                    if space.convert_state_index_to_state_id(each_state_index) in defined_state_id_set:
+                    if state_index_to_id.get(each_state_index, -1) in defined_state_id_set:
                         status.defined_states.discard(each_state_index)
             status.defined_states.update(defined_states)
 

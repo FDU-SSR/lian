@@ -2151,5 +2151,106 @@ class TestBatch2SerializationTarjanAndUtil(unittest.TestCase):
         self.assertEqual(d["none_bucket"], {5})
 
 
+class TestBatch3P2Optimizations(unittest.TestCase):
+    def test_state_copy_slots_isolation_and_auto_id(self):
+        from lian.config.constants import SYMBOL_OR_STATE
+
+        orig = State(
+            stmt_id=10, state_id=42, symbol_or_state=SYMBOL_OR_STATE.STATE,
+            state_type=3, data_type="obj", data_type_ids=frozenset({1, 2}),
+            value="v", fields={"f": {7}}, array=[{8}],
+            tangping_elements={9}, tangping_flag=True,
+            source_symbol_id=11, source_state_id=41,
+            access_path=[AccessPoint(kind=1, key="k", state_id=42)],
+        )
+        cp = orig.copy(stmt_id=20)
+        self.assertEqual(cp.stmt_id, 20)
+        self.assertEqual(cp.state_id, 42)
+        self.assertEqual(cp.source_state_id, 41)
+        self.assertEqual(cp.data_type_ids, frozenset({1, 2}))
+        self.assertEqual(cp.fields, {"f": {7}})
+        self.assertEqual(cp.array, [{8}])
+        self.assertEqual(cp.tangping_elements, {9})
+        self.assertEqual(cp.tangping_flag, True)
+        self.assertEqual(cp.access_path, orig.access_path)
+        cp.fields["f"].add(99)
+        cp.array[0].add(88)
+        cp.tangping_elements.add(77)
+        cp.access_path.append(AccessPoint(kind=1, key="k2", state_id=43))
+        self.assertEqual(orig.fields, {"f": {7}})
+        self.assertEqual(orig.array, [{8}])
+        self.assertEqual(orig.tangping_elements, {9})
+        self.assertEqual(len(orig.access_path), 1)
+
+        # Unallocated state_id == -1 must allocate a fresh id on copy.
+        raw_st = object.__new__(State)
+        raw_st.stmt_id = 1
+        raw_st.state_id = -1
+        raw_st.symbol_or_state = SYMBOL_OR_STATE.STATE
+        raw_st.state_type = 0
+        raw_st.data_type = ""
+        raw_st.data_type_ids = frozenset()
+        raw_st.value = ""
+        raw_st.fields = {}
+        raw_st.array = []
+        raw_st.tangping_elements = set()
+        raw_st.tangping_flag = False
+        raw_st.source_symbol_id = -1
+        raw_st.source_state_id = -1
+        raw_st.access_path = []
+        raw_cp = raw_st.copy()
+        self.assertGreater(raw_cp.state_id, 0)
+        self.assertEqual(raw_cp.source_state_id, raw_cp.state_id)
+
+    def test_extract_related_elements_single_pass_remap(self):
+        sp = SymbolStateSpace()
+        unused = State(stmt_id=1, state_id=100, value="drop")
+        leaf = State(stmt_id=2, state_id=101, value="leaf")
+        root = State(
+            stmt_id=3, state_id=102, value="root",
+            fields={"f": {1}}, array=[{1}], tangping_elements={1}, tangping_flag=True,
+        )
+        sym = Symbol(stmt_id=4, symbol_id=50, name="s", states={2})
+        sp.add(unused)  # 0
+        sp.add(leaf)    # 1
+        sp.add(root)    # 2
+        sp.add(sym)     # 3
+
+        sub = sp.extract_related_elements_to_new_space([3])
+        self.assertEqual(len(sub), 3)
+        self.assertEqual(sub.old_index_to_new_index, {1: 0, 2: 1, 3: 2})
+        self.assertEqual(sub.new_index_to_old_index, {0: 1, 1: 2, 2: 3})
+        self.assertEqual(sub.state_index_to_id, {0: 101, 1: 102})
+        self.assertEqual(sub[2].states, {1})
+        self.assertEqual(sub[1].fields, {"f": {0}})
+        self.assertEqual(sub[1].array, [{0}])
+        self.assertEqual(sub[1].tangping_elements, {0})
+        # Source must stay unmutated.
+        self.assertEqual(sp[2].fields, {"f": {1}})
+        self.assertEqual(sp[3].states, {2})
+
+    def test_state_to_compact_row_empty_fast_path_matches_to_dict(self):
+        st = State(stmt_id=5, state_id=55, value="abc", data_type="str", state_type=1, source_symbol_id=9, source_state_id=54)
+        row = st.to_compact_row(3, 77)
+        d = st.to_dict(3, 77)
+        self.assertEqual(len(row), 21)
+        self.assertEqual(row[0], d["index"])
+        self.assertEqual(row[1], d["symbol_or_state"])
+        self.assertEqual(row[2], d["stmt_id"])
+        self.assertEqual(row[8], d["state_id"])
+        self.assertEqual(row[9], d["data_type"])
+        self.assertEqual(row[10], d["data_type_ids"])
+        self.assertEqual(row[11], d["value"])
+        self.assertEqual(row[12], d["fields"])
+        self.assertEqual(row[13], d["array"])
+        self.assertEqual(row[14], d["method_id"])
+        self.assertEqual(row[15], d["state_type"])
+        self.assertEqual(row[16], d["tangping_flag"])
+        self.assertEqual(row[17], d["tangping_elements"])
+        self.assertEqual(row[18], d["source_symbol_id"])
+        self.assertEqual(row[19], d["source_state_id"])
+        self.assertEqual(row[20], d["access_path"])
+
+
 if __name__ == "__main__":
     unittest.main()

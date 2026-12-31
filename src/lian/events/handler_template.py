@@ -5,17 +5,22 @@ from types import SimpleNamespace
 
 
 class EventData:
+    __slots__ = ("lang", "event", "in_data", "out_data", "context")
+
     def __init__(self, lang="", event=-1, in_data=None, out_data=None, context=None):
         self.lang = lang
         self.event = event
         if in_data is None:
             self.in_data = SimpleNamespace()
-        elif isinstance(in_data, dict):
+        elif type(in_data) is dict:
             self.in_data = SimpleNamespace(**in_data)
         else:
             self.in_data = in_data
-        self.out_data = SimpleNamespace() if out_data is None else out_data
-        if isinstance(context, dict):
+        if out_data is None:
+            self.out_data = self.in_data if type(self.in_data) is SimpleNamespace else SimpleNamespace()
+        else:
+            self.out_data = out_data
+        if type(context) is dict:
             self.context = SimpleNamespace(**context)
         else:
             self.context = context

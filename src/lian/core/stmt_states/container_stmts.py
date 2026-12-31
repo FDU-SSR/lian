@@ -902,16 +902,18 @@ class ContainerStmtsMixin:
         receiver_symbol.states.add(receiver_state_index)
 
     def field_read_stmt_state(self, stmt_id, stmt, status: StmtStatus, in_states):
+        space = self.frame.symbol_state_space
+        space_list = space.space
         receiver_symbol_index = status.used_symbols[0]
         field_index = status.used_symbols[1]
-        receiver_symbol: Symbol = self.frame.symbol_state_space[receiver_symbol_index]
-        field_symbol: Symbol = self.frame.symbol_state_space[field_index]
+        receiver_symbol: Symbol = space_list[receiver_symbol_index] if (type(receiver_symbol_index) is int and 0 <= receiver_symbol_index < len(space_list)) else space[receiver_symbol_index]
+        field_symbol: Symbol = space_list[field_index] if (type(field_index) is int and 0 <= field_index < len(space_list)) else space[field_index]
         if not isinstance(receiver_symbol, Symbol):  # TODO: 暂时未处理<string>.format的形式
             return
         receiver_states = self.read_used_states(receiver_symbol_index, in_states)
         field_states = self.read_used_states(field_index, in_states)
         defined_symbol_index = status.defined_symbol
-        defined_symbol = self.frame.symbol_state_space[defined_symbol_index]
+        defined_symbol = space_list[defined_symbol_index] if (type(defined_symbol_index) is int and 0 <= defined_symbol_index < len(space_list)) else space[defined_symbol_index]
         if not isinstance(defined_symbol, Symbol):
             return P2ResultFlag()
 
@@ -945,13 +947,13 @@ class ContainerStmtsMixin:
 
         for receiver_state_index in receiver_states:
             each_defined_states = set()
-            each_receiver_state = self.frame.symbol_state_space[receiver_state_index]
+            each_receiver_state = space_list[receiver_state_index] if (type(receiver_state_index) is int and 0 <= receiver_state_index < len(space_list)) else space[receiver_state_index]
             if not isinstance(each_receiver_state, State):
                 continue
             if isinstance(receiver_symbol, Symbol):
                 self.tag_key_state_flag(stmt_id, receiver_symbol.symbol_id, receiver_state_index)
             for each_field_state_index in field_states:
-                each_field_state = self.frame.symbol_state_space[each_field_state_index]
+                each_field_state = space_list[each_field_state_index] if (type(each_field_state_index) is int and 0 <= each_field_state_index < len(space_list)) else space[each_field_state_index]
                 if not isinstance(each_field_state, State):
                     continue
 

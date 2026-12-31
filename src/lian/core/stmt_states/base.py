@@ -668,20 +668,26 @@ class StmtStatesBase:
             value=value,
             source_symbol_id=source_symbol_id,
             source_state_id=source_state_id,
-            data_type=str(data_type),
+            data_type=data_type if type(data_type) is str else str(data_type),
             state_type=state_type,
             access_path=[] if access_path is None else access_path,
             fields={},
             array=[]
         )
 
-        index = self.frame.symbol_state_space.add(item)
-        state_def_node = StateDefNode(index=index, state_id=item.state_id, stmt_id=stmt_id)
-        util.add_to_dict_with_default_set(
-            self.frame.defined_states,
-            item.state_id,
-            state_def_node
-        )
+        space = self.frame.symbol_state_space
+        space_list = space.space
+        index = len(space_list)
+        space_list.append(item)
+        sid = item.state_id
+        space.state_index_to_id[index] = sid
+        state_def_node = StateDefNode(index=index, state_id=sid, stmt_id=stmt_id)
+        defined_states = self.frame.defined_states
+        bucket = defined_states.get(sid)
+        if bucket is None:
+            defined_states[sid] = {state_def_node}
+        else:
+            bucket.add(state_def_node)
         if self.sfg:
             if parent_state:
                 self.sfg.add_edge(
