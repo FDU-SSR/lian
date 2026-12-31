@@ -568,6 +568,17 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
         return change_flag
 
     def get_next_stmts_for_state_analysis(self, stmt_id, symbol_graph):
+        succ = getattr(symbol_graph, "_succ", None)
+        if succ is not None:
+            nbrs = succ.get(stmt_id)
+            if not nbrs:
+                return set()
+            results = set()
+            for tmp_id in nbrs:
+                tmp_nbrs = succ.get(tmp_id)
+                if tmp_nbrs:
+                    results.update(tmp_nbrs)
+            return results
         if not symbol_graph.has_node(stmt_id):
             return set()
 

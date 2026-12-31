@@ -204,6 +204,9 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p1_path, config.SYMBOL_NAME_TO_SCOPE_IDS_PATH),
             config.LRU_CACHE_CAPACITY,
             config.BUNDLE_CACHE_CAPACITY,
+            decoded_cache_capacity=config.LRU_CACHE_CAPACITY,
+            copy_on_hit=False,
+            cache_on_save=True,
             metadata_store=self._metadata_store,
         )
 
@@ -213,6 +216,9 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p1_path, config.SCOPE_ID_TO_SYMBOL_INFO_PATH),
             config.LRU_CACHE_CAPACITY,
             config.BUNDLE_CACHE_CAPACITY,
+            decoded_cache_capacity=config.LRU_CACHE_CAPACITY,
+            copy_on_hit=False,
+            cache_on_save=True,
             metadata_store=self._metadata_store,
         )
 
@@ -222,6 +228,9 @@ class Loader(LoaderQueryMixin):
             os.path.join(self.semantic_p1_path, config.SCOPE_ID_TO_AVAILABLE_SCOPE_IDS_PATH),
             config.LRU_CACHE_CAPACITY,
             config.BUNDLE_CACHE_CAPACITY,
+            decoded_cache_capacity=config.LRU_CACHE_CAPACITY,
+            copy_on_hit=False,
+            cache_on_save=True,
             metadata_store=self._metadata_store,
         )
 

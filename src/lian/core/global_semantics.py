@@ -17,6 +17,7 @@ from lian.config.constants import (
 )
 from lian.common_structs import (
     BitVectorManager,
+    FastDiGraph,
     MetaComputeFrame,
     P2ResultFlag,
     Symbol,
@@ -534,7 +535,7 @@ class P3GlobalSemanticAnalysis(P2PrelimSemanticAnalysis):
         )
         frame.external_symbol_id_to_initial_state_index = frame.method_summary_template.external_symbol_to_state
         symbol_graph = self.loader.get_method_symbol_graph_p2(method_id)
-        frame.symbol_graph.graph = symbol_graph if symbol_graph is not None else nx.DiGraph()
+        frame.symbol_graph.graph = symbol_graph if symbol_graph is not None else FastDiGraph()
         frame.method_summary_instance.copy_template_to_instance(frame.method_summary_template)
         self._compute_dead_temp_pruning_plan(frame)
         return frame

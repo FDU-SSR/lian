@@ -85,15 +85,9 @@ class ControlFlowAnalysis:
         return self.cfg.graph
 
     def merge_multiple_edges_between_two_nodes(self):
-        # multiple_edges_exist_flag = False
         old_graph = self.cfg.graph
-        # for u, v in old_graph.edges():
-        #     if old_graph.number_of_edges(u, v) > 1:
-        #         multiple_edges_exist_flag = True
-        #         break
-
-        # if not multiple_edges_exist_flag:
-        #     return
+        if not isinstance(old_graph, nx.MultiDiGraph):
+            return
 
         new_graph = nx.DiGraph()
         for u, v in old_graph.edges():

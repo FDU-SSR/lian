@@ -1887,5 +1887,131 @@ class TestBatch1StorageAuditFixes(unittest.TestCase):
             self.assertEqual(decoded_disk[1].access_path, st.access_path)
 
 
+class TestFastDiGraphAndSymbolGraphLoader(unittest.TestCase):
+    def test_fast_digraph_contract_and_copy_isolation(self):
+        from lian.common_structs import FastDiGraph, StateFlowGraph, SymbolGraph, ControlFlowGraph
+
+        fg = FastDiGraph()
+        self.assertTrue(util.is_empty(fg))
+        self.assertEqual(len(fg), 0)
+        self.assertEqual(fg.number_of_edges(), 0)
+
+        fg.add_edge(1, 2, weight=5)
+        fg.add_edge(2, 3)
+        self.assertFalse(util.is_empty(fg))
+        self.assertEqual(len(fg), 3)
+        self.assertEqual(fg.number_of_edges(), 2)
+        self.assertTrue(fg.has_node(3))
+        self.assertIn(1, fg)
+        self.assertTrue(fg.has_edge(1, 2))
+        self.assertFalse(fg.has_edge(2, 1))
+        self.assertEqual(set(fg.nodes()), {1, 2, 3})
+        self.assertEqual(list(fg.successors(1)), [2])
+        self.assertEqual(util.graph_successors(fg, 1), [2])
+        self.assertEqual(util.graph_successors(fg, 99), [])
+
+        self.assertEqual(set(fg.edges()), {(1, 2), (2, 3)})
+        self.assertEqual(set(fg.edges(data="weight", default=0)), {(1, 2, 5), (2, 3, 0)})
+        self.assertEqual(
+            {(u, v, tuple(sorted(d.items()))) for u, v, d in fg.edges(data=True)},
+            {(1, 2, (("weight", 5),)), (2, 3, ())},
+        )
+        self.assertEqual(set(fg.edges(data="other", default=9)), {(1, 2, 9), (2, 3, 9)})
+
+        copied = fg.copy()
+        copied.add_edge(3, 4, weight=7)
+        self.assertFalse(fg.has_edge(3, 4))
+        self.assertFalse(fg.has_node(4))
+
+        nxg = fg.to_nx()
+        self.assertIsInstance(nxg, nx.DiGraph)
+        self.assertEqual(set(nxg.nodes()), set(fg.nodes()))
+        self.assertEqual(set(nxg.edges(data="weight", default=0)), set(fg.edges(data="weight", default=0)))
+
+        # Verify SymbolGraph uses FastDiGraph, StateFlowGraph stays nx.DiGraph, CFG uses nx.DiGraph.
+        sg = SymbolGraph(1)
+        self.assertIsInstance(sg.graph, FastDiGraph)
+        sg.add_edge(-1, 5, 1)
+        self.assertFalse(sg.graph.has_node(-1))
+        sg.add_edge(10, SymbolDefNode(index=0, symbol_id=20, stmt_id=10), 2)
+        self.assertEqual(sg.graph.number_of_edges(), 1)
+
+        sfg = StateFlowGraph(1)
+        self.assertIsInstance(sfg.graph, nx.DiGraph)
+        cfg = ControlFlowGraph(1)
+        self.assertIsInstance(cfg.graph, nx.DiGraph)
+        self.assertNotIsInstance(cfg.graph, nx.MultiDiGraph)
+
+    def test_symbol_graph_loader_roundtrip_fast_and_nx(self):
+        from lian.common_structs import FastDiGraph
+        from lian.config import schema
+        from lian.util.loader import SymbolGraphLoader
+
+        node_a = SymbolDefNode(index=0, symbol_id=10, stmt_id=5)
+        node_b = SymbolDefNode(index=1, symbol_id=11, stmt_id=6)
+        with tempfile.TemporaryDirectory(prefix="lian_sg_fast_") as tmp_dir:
+            sg_loader = SymbolGraphLoader(
+                SimpleNamespace(quiet=True),
+                schema.symbol_graph_schema_p2,
+                os.path.join(tmp_dir, "sg"),
+                8,
+                4,
+                max_rows=1000,
+                copy_on_hit=True,
+            )
+            fg = FastDiGraph()
+            fg.add_edge(5, node_a, weight=1)
+            fg.add_edge(node_a, 6, weight=2)
+            sg_loader.save(1, fg)
+            self.assertIsInstance(sg_loader.active_bundle[1].flattened_item[0], tuple)
+            self.assertEqual(len(sg_loader.active_bundle[1].flattened_item[0]), 9)
+            active_fg = sg_loader.get_item_by_id(1)
+            self.assertIsInstance(active_fg, FastDiGraph)
+            self.assertEqual(set(active_fg.edges(data="weight", default=0)), {(5, node_a, 1), (node_a, 6, 2)})
+
+            nxg = nx.DiGraph()
+            nxg.add_edge(7, node_b, weight=3)
+            sg_loader.save(2, nxg)
+            dm = sg_loader.get_raw_item_by_id(2)
+            self.assertEqual(len(dm), 1)
+
+            sg_loader.export()
+            reloaded = SymbolGraphLoader(
+                SimpleNamespace(quiet=True),
+                schema.symbol_graph_schema_p2,
+                os.path.join(tmp_dir, "sg"),
+                8,
+                4,
+                max_rows=1000,
+                copy_on_hit=True,
+            )
+            reloaded.item_id_to_bundle_id = dict(sg_loader.item_id_to_bundle_id)
+            disk_1 = reloaded.get_item_by_id(1)
+            disk_2 = reloaded.get_item_by_id(2)
+            self.assertIsInstance(disk_1, FastDiGraph)
+            self.assertEqual(set(disk_1.edges(data="weight", default=0)), {(5, node_a, 1), (node_a, 6, 2)})
+            self.assertEqual(set(disk_2.edges(data="weight", default=0)), {(7, node_b, 3)})
+
+    def test_cfg_analysis_produces_digraph_edges(self):
+        from lian.basics.control_flow import ControlFlowAnalysis
+        from lian.util.data_model import DataModel
+        from lian.util.gir_block import GIRBlockViewer
+
+        body = DataModel([
+            {"stmt_id": 10, "operation": "assign_stmt", "target": "a", "operand": "1"},
+            {"stmt_id": 11, "operation": "assign_stmt", "target": "b", "operand": "a"},
+        ])
+        empty_dm = DataModel([])
+        saved = {}
+        loader = SimpleNamespace(
+            get_method_cfg=lambda _mid: None,
+            save_method_cfg=lambda mid, g: saved.__setitem__(mid, g),
+        )
+        cfg = ControlFlowAnalysis(loader, 1, GIRBlockViewer(empty_dm), GIRBlockViewer(body)).analyze()
+        self.assertIsInstance(cfg, nx.DiGraph)
+        self.assertNotIsInstance(cfg, nx.MultiDiGraph)
+        self.assertEqual(set(cfg.edges()), {(10, 11), (11, -1)})
+
+
 if __name__ == "__main__":
     unittest.main()

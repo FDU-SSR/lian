@@ -2,6 +2,7 @@
 
 import dataclasses
 from collections import defaultdict
+import networkx as nx
 
 from lian.config.constants import SFG_NODE_KIND
 from lian.util import readable_gir, util
@@ -11,7 +12,8 @@ from lian.common_structs.dataflow import SymbolGraph
 
 class StateFlowGraph(SymbolGraph):
     def __init__(self, method_id):
-        super().__init__(method_id)
+        self.method_id = method_id
+        self.graph = nx.DiGraph()
         self.state_index_to_nodes = defaultdict(set)
 
     def _index_state_node(self, node):

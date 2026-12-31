@@ -23,6 +23,7 @@ from lian.common_structs import (
     CallPath,
     CallSite,
     ControlFlowGraph,
+    FastDiGraph,
     SFGEdge,
     SFGNode,
     StateFlowGraph,
@@ -871,10 +872,30 @@ class SymbolGraphLoader(MethodLevelAnalysisResultLoader):
     def unflatten_item_dataframe_when_loading(self, _id, item_df):
         method_id = _id
         symbol_graph = SymbolGraph(method_id)
+        add_edge = symbol_graph.graph.add_edge
         if isinstance(item_df, list):
+            if not item_df:
+                return symbol_graph.graph
+            if type(item_df[0]) is tuple:
+                for (
+                    _mid,
+                    used_stmt_id,
+                    used_index,
+                    used_sym_id,
+                    stmt_id,
+                    def_stmt_id,
+                    def_index,
+                    def_sym_id,
+                    edge_type,
+                ) in item_df:
+                    if def_stmt_id is not None and def_stmt_id == def_stmt_id:
+                        add_edge(int(stmt_id), SymbolDefNode(int(def_index), int(def_sym_id), int(def_stmt_id)), edge_type)
+                    else:
+                        add_edge(SymbolDefNode(int(used_index), int(used_sym_id), int(used_stmt_id)), int(stmt_id), edge_type)
+                return symbol_graph.graph
             for row in item_df:
                 def_stmt_id = row.get("defined_symbol_stmt_id")
-                if util.is_available(def_stmt_id):
+                if def_stmt_id is not None and def_stmt_id == def_stmt_id:
                     key = SymbolDefNode(
                         index=int(row["defined_symbol_index"]),
                         symbol_id=int(row["defined_symbol_id"]),
@@ -889,34 +910,87 @@ class SymbolGraphLoader(MethodLevelAnalysisResultLoader):
                     )
                     symbol_graph.add_edge(key, row["stmt_id"], row["edge_type"])
             return symbol_graph.graph
-        for row in item_df:
-            if util.is_available(row.defined_symbol_stmt_id):
-                key = SymbolDefNode(
-                    index = int(row.defined_symbol_index),
-                    symbol_id = int(row.defined_symbol_id),
-                    stmt_id = int(row.defined_symbol_stmt_id)
-                )
-                symbol_graph.add_edge(row.stmt_id, key, row.edge_type)
+        cols = (
+            "stmt_id",
+            "defined_symbol_stmt_id",
+            "defined_symbol_index",
+            "defined_symbol_id",
+            "used_symbol_stmt_id",
+            "used_symbol_index",
+            "used_symbol_id",
+            "edge_type",
+        )
+        for (
+            stmt_id,
+            def_stmt_id,
+            def_index,
+            def_sym_id,
+            used_stmt_id,
+            used_index,
+            used_sym_id,
+            edge_type,
+        ) in _iter_loader_columns(item_df, cols):
+            if def_stmt_id is not None and def_stmt_id == def_stmt_id:
+                add_edge(int(stmt_id), SymbolDefNode(int(def_index), int(def_sym_id), int(def_stmt_id)), edge_type)
             else:
-                key = SymbolDefNode(
-                    index = int(row.used_symbol_index),
-                    symbol_id = int(row.used_symbol_id),
-                    stmt_id = int(row.used_symbol_stmt_id)
-                )
-                symbol_graph.add_edge(key, row.stmt_id, row.edge_type)
+                add_edge(SymbolDefNode(int(used_index), int(used_sym_id), int(used_stmt_id)), int(stmt_id), edge_type)
         return symbol_graph.graph
 
-    def flatten_item_when_saving(self, _id, symbol_graph: nx.DiGraph):
+    @staticmethod
+    def _iter_edges(symbol_graph):
+        if type(symbol_graph) is FastDiGraph:
+            for src_node, nbrs in symbol_graph._succ.items():
+                for dst_node, w in nbrs.items():
+                    yield src_node, dst_node, 0 if w is None else w
+        else:
+            for src_node, dst_node, w in symbol_graph.edges(data="weight", default=0):
+                yield src_node, dst_node, w
+
+    def _flatten_for_active_bundle(self, _id, symbol_graph):
         method_id = _id
         edges = []
-        old_edges = symbol_graph.edges(data='weight', default = 0)
-        for e in old_edges:
-            src_node = e[0]
-            dst_node = e[1]
-            edge_type = 0 if util.is_empty(e[2]) else e[2]
-            if isinstance(src_node, (int, numpy.int64)):
+        append = edges.append
+        is_empty = util.is_empty
+        int64_t = numpy.int64
+        for src_node, dst_node, w in self._iter_edges(symbol_graph):
+            edge_type = 0 if (w is None or (type(w) is not int and is_empty(w))) else w
+            if type(src_node) is int or isinstance(src_node, int64_t):
+                append((
+                    method_id,
+                    None,
+                    None,
+                    None,
+                    int(src_node),
+                    int(dst_node.stmt_id),
+                    int(dst_node.index),
+                    int(dst_node.symbol_id),
+                    edge_type,
+                ))
+            else:
+                append((
+                    method_id,
+                    int(src_node.stmt_id),
+                    int(src_node.index),
+                    int(src_node.symbol_id),
+                    int(dst_node),
+                    None,
+                    None,
+                    None,
+                    edge_type,
+                ))
+        return edges
+
+    def flatten_item_when_saving(self, _id, symbol_graph):
+        method_id = _id
+        edges = []
+        append = edges.append
+        is_empty = util.is_empty
+        int64_t = numpy.int64
+        for src_node, dst_node, w in self._iter_edges(symbol_graph):
+            edge_type = 0 if (w is None or (type(w) is not int and is_empty(w))) else w
+            if type(src_node) is int or isinstance(src_node, int64_t):
                 # defined node
-                edges.append({
+                append({
                     "method_id": method_id,
                     "stmt_id": int(src_node),
                     "defined_symbol_stmt_id": int(dst_node.stmt_id),
@@ -926,7 +1000,7 @@ class SymbolGraphLoader(MethodLevelAnalysisResultLoader):
                 })
             else:
                 # used node
-                edges.append({
+                append({
                     "method_id": method_id,
                     "used_symbol_stmt_id": int(src_node.stmt_id),
                     "used_symbol_index": int(src_node.index),

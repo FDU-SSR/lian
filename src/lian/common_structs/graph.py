@@ -96,6 +96,123 @@ class BasicSpace:
     def get_length(self):
         return len(self.space)
 
+def _norm_int_node_id(x):
+    if type(x) is int:
+        return x
+    if isinstance(x, numpy.int64):
+        return int(x)
+    if isinstance(x, (float, numpy.floating)):
+        if util.is_empty(x):
+            return None
+        if float(x).is_integer():
+            return int(x)
+        return None
+    if isinstance(x, str):
+        s = x.strip()
+        if not s:
+            return None
+        if s.lstrip('-').isdigit():
+            return int(s)
+        return None
+    return None
+
+
+def _normalize_stmt_id(stmt):
+    t = type(stmt)
+    if t is int or t is str or t is list:
+        return stmt
+    if isinstance(stmt, numpy.int64):
+        return stmt
+    if isinstance(stmt, (float, numpy.floating)):
+        if util.is_empty(stmt):
+            return None
+        if float(stmt).is_integer():
+            return int(stmt)
+        return stmt
+    if hasattr(stmt, "stmt_id"):
+        return stmt.stmt_id
+    return None
+
+
+class FastDiGraph:
+    __slots__ = ("_succ",)
+
+    def __init__(self):
+        self._succ = {}
+
+    def add_edge(self, u, v, weight=None):
+        succ = self._succ
+        nbrs = succ.get(u)
+        if nbrs is None:
+            succ[u] = {v: weight}
+        else:
+            nbrs[v] = weight
+        if v not in succ:
+            succ[v] = {}
+
+    def has_edge(self, u, v):
+        nbrs = self._succ.get(u)
+        return nbrs is not None and v in nbrs
+
+    def has_node(self, n):
+        return n in self._succ
+
+    def __contains__(self, n):
+        return n in self._succ
+
+    def __len__(self):
+        return len(self._succ)
+
+    def __bool__(self):
+        return bool(self._succ)
+
+    def nodes(self):
+        return self._succ.keys()
+
+    def successors(self, u):
+        return iter(self._succ[u])
+
+    def number_of_edges(self):
+        return sum(len(nbrs) for nbrs in self._succ.values())
+
+    def edges(self, data=False, default=None):
+        succ = self._succ
+        if data is False:
+            for u, nbrs in succ.items():
+                for v in nbrs:
+                    yield (u, v)
+        elif data is True:
+            for u, nbrs in succ.items():
+                for v, w in nbrs.items():
+                    yield (u, v, {"weight": w} if w is not None else {})
+        elif data == "weight":
+            for u, nbrs in succ.items():
+                for v, w in nbrs.items():
+                    yield (u, v, default if w is None else w)
+        else:
+            for u, nbrs in succ.items():
+                for v in nbrs:
+                    yield (u, v, default)
+
+    def copy(self):
+        copied = FastDiGraph()
+        copied._succ = {u: nbrs.copy() for u, nbrs in self._succ.items()}
+        return copied
+
+    def to_nx(self):
+        g = nx.DiGraph()
+        for u, nbrs in self._succ.items():
+            if not nbrs:
+                g.add_node(u)
+            else:
+                for v, w in nbrs.items():
+                    if w is None:
+                        g.add_edge(u, v)
+                    else:
+                        g.add_edge(u, v, weight=w)
+        return g
+
+
 class BasicGraph:
     def __init__(self):
         self.graph = nx.MultiDiGraph()
@@ -106,26 +223,8 @@ class BasicGraph:
     def _add_one_edge(self, src_stmt_id, dst_stmt_id, weight):
         if src_stmt_id == dst_stmt_id:
             return
-        def _norm_id(x):
-            if isinstance(x, (int, numpy.int64)):
-                return int(x)
-            if isinstance(x, (float, numpy.floating)):
-                if util.is_empty(x):
-                    return None
-                if float(x).is_integer():
-                    return int(x)
-                return None
-            if isinstance(x, str):
-                s = x.strip()
-                if not s:
-                    return None
-                if s.lstrip('-').isdigit():
-                    return int(s)
-                return None
-            return None
-
-        src_id = _norm_id(src_stmt_id)
-        dst_id = _norm_id(dst_stmt_id)
+        src_id = _norm_int_node_id(src_stmt_id)
+        dst_id = _norm_int_node_id(dst_stmt_id)
         if src_id is None or dst_id is None:
             return
         if src_id < 0:
@@ -142,31 +241,10 @@ class BasicGraph:
 
     @profile
     def add_edge(self, src_stmt, dst_stmt, weight = None):
-        src_stmt_id = -1
-        dst_stmt_id = -1
         if util.is_empty(src_stmt) or util.is_empty(dst_stmt) :
             return
 
-        def normalize_stmt_id(stmt):
-            if isinstance(stmt, list):
-                return stmt
-
-            if isinstance(stmt, (int, numpy.int64, str)):
-                return stmt
-
-            if isinstance(stmt, (float, numpy.floating)):
-                if util.is_empty(stmt):
-                    return None
-                if float(stmt).is_integer():
-                    return int(stmt)
-                return stmt
-
-            if hasattr(stmt, "stmt_id"):
-                return stmt.stmt_id
-
-            return None
-
-        src_stmt_id = normalize_stmt_id(src_stmt)
+        src_stmt_id = _normalize_stmt_id(src_stmt)
         if isinstance(src_stmt_id, list):
             for src in src_stmt_id:
                 self.add_edge(src, dst_stmt, weight)
@@ -174,7 +252,7 @@ class BasicGraph:
         if src_stmt_id is None:
             return
 
-        dst_stmt_id = normalize_stmt_id(dst_stmt)
+        dst_stmt_id = _normalize_stmt_id(dst_stmt)
         if dst_stmt_id is None or isinstance(dst_stmt_id, list):
             return
 
@@ -403,10 +481,16 @@ class CFGNode:
 class ControlFlowGraph(BasicGraph):
     def __init__(self, method_id):
         self.method_id = method_id
-        self.graph = nx.MultiDiGraph()
+        self.graph = nx.DiGraph()
 
     def add_edge(self, src_stmt, dst_stmt, control_flow_type = None):
-        if isinstance(src_stmt, CFGNode):
-            self.add_edge(src_stmt.stmt, dst_stmt, src_stmt.edge)
-        else:
-            super().add_edge(src_stmt, dst_stmt, control_flow_type)
+        if type(src_stmt) is CFGNode:
+            control_flow_type = src_stmt.edge
+            src_stmt = src_stmt.stmt
+        if src_stmt is None or dst_stmt is None:
+            return
+        if type(src_stmt) is int and type(dst_stmt) is int:
+            if src_stmt != dst_stmt and src_stmt >= 0 and not self.graph.has_edge(src_stmt, dst_stmt):
+                self.graph.add_edge(src_stmt, dst_stmt, weight = control_flow_type)
+            return
+        super().add_edge(src_stmt, dst_stmt, control_flow_type)
