@@ -104,7 +104,7 @@ def matches(location, endpoint):
 
 
 def _match_use_nodes(symbols, use_edges, use, location):
-    """Match read/use sites, falling back to a function parameter_decl line if no read matched."""
+    """Match read/use sites, falling back to any matching DEF symbol node on the anchor line."""
     use_nodes = set()
     use_stmt_ids = defaultdict(list)
     for start, stmt_id in use_edges:
@@ -116,7 +116,7 @@ def _match_use_nodes(symbols, use_edges, use, location):
             if node.name != use["symbol"]:
                 continue
             pos = location(node.def_stmt_id)
-            if pos and pos["operation"] == "parameter_decl" and matches(pos, use):
+            if pos and matches(pos, use):
                 use_nodes.add(node)
     return use_nodes, use_stmt_ids
 
@@ -234,7 +234,7 @@ CONTAINER_WRITE_OPS = {
     "array_append", "array_extend", "array_insert", "record_extend",
 }
 CONTAINER_READ_OPS = {"field_read", "array_read", "slice_read"}
-EXPR_PROPAGATION_OPS = {"assign_stmt", "type_cast_stmt", "await_stmt"} | CONTAINER_WRITE_OPS | CONTAINER_READ_OPS
+EXPR_PROPAGATION_OPS = {"assign_stmt", "type_cast_stmt", "await_stmt", "forin_stmt", "new_object", "new_array", "new_record"} | CONTAINER_WRITE_OPS | CONTAINER_READ_OPS
 
 
 def _build_symbol_maps(graph, location, call_sites):
@@ -387,17 +387,23 @@ def _build_symbol_maps(graph, location, call_sites):
     return symbols, outgoing, up_edges, down_edges, use_edges
 
 
-def forward_entry(graph, source, location, call_sites):
-    """All read sites reachable from a source definition inside one entry graph."""
-    symbols, outgoing, up_edges, down_edges, use_edges = _build_symbol_maps(graph, location, call_sites)
+def _forward_entry_from_maps(symbols, outgoing, up_edges, down_edges, use_edges, source, location):
     source_nodes = [node for node in symbols
                     if node.name == source["symbol"] and matches(location(node.def_stmt_id), source)]
+    anchor_use_stmts = set()
+    if not source_nodes:
+        for start, stmt_id in use_edges:
+            if start.name == source["symbol"] and matches(location(stmt_id), source):
+                source_nodes.append(start)
+                anchor_use_stmts.add(stmt_id)
     parents = _forward_bfs(source_nodes, outgoing, up_edges, down_edges)
     uses = []
     paths = []
     seen_uses = set()
     seen_paths = set()
     for start, stmt_id in use_edges:
+        if stmt_id in anchor_use_stmts:
+            continue
         reached = _pick_reached_state(start, parents)
         if reached is None:
             continue
@@ -424,9 +430,13 @@ def forward_entry(graph, source, location, call_sites):
     return bool(source_nodes), uses, paths
 
 
-def backward_entry(graph, use, location, call_sites):
-    """All definition sites that can reach a use inside one entry graph."""
+def forward_entry(graph, source, location, call_sites):
+    """All read sites reachable from a source definition (or use fallback) inside one entry graph."""
     symbols, outgoing, up_edges, down_edges, use_edges = _build_symbol_maps(graph, location, call_sites)
+    return _forward_entry_from_maps(symbols, outgoing, up_edges, down_edges, use_edges, source, location)
+
+
+def _backward_entry_from_maps(symbols, outgoing, up_edges, down_edges, use_edges, use, location):
     use_nodes, use_stmt_ids = _match_use_nodes(symbols, use_edges, use, location)
     rev_out = defaultdict(list)
     rev_up = defaultdict(list)
@@ -475,6 +485,9 @@ def backward_entry(graph, use, location, call_sites):
     for node in sorted(visited_nodes, key=node_order):
         if str(node.name).startswith("%"):
             continue
+        # Do not echo a DEF/parameter anchor back as its own upstream source when it had no read edges.
+        if node in use_nodes and node not in use_stmt_ids:
+            continue
         position = location(node.def_stmt_id)
         if not position:
             continue
@@ -507,6 +520,20 @@ def backward_entry(graph, use, location, call_sites):
     return bool(use_nodes), sources, paths
 
 
+def backward_entry(graph, use, location, call_sites):
+    """All definition sites that can reach a use (or DEF fallback) inside one entry graph."""
+    symbols, outgoing, up_edges, down_edges, use_edges = _build_symbol_maps(graph, location, call_sites)
+    return _backward_entry_from_maps(symbols, outgoing, up_edges, down_edges, use_edges, use, location)
+
+
+def _merge_flow_items(dest, seen, items):
+    for item in items:
+        key = (item["file"], item["line"], item["symbol"], item["operation"])
+        if key not in seen:
+            seen.add(key)
+            dest.append(item)
+
+
 def _merge_flow_paths(paths, seen_paths, entry_paths):
     for path in entry_paths:
         key = tuple((step["file"], step["line"], step["operation"]) for step in path)
@@ -515,79 +542,57 @@ def _merge_flow_paths(paths, seen_paths, entry_paths):
             paths.append(path)
 
 
-def flows_from_graphs(loader, root, source):
-    """Forward reachability: where a defined value can be read."""
+def _build_flow_result(found, anchor, items, paths, *, is_forward):
+    items.sort(key=lambda item: (item["file"], item["line"], item["symbol"]))
+    item_key, flag_key, anchor_key = ("uses", "source_found", "source") if is_forward else ("sources", "use_found", "use")
+    return {
+        "status": "observed" if items else ("no_path_observed" if found else "insufficient_evidence"),
+        flag_key: found,
+        anchor_key: anchor,
+        item_key: items[:100],
+        f"{item_key}_omitted": max(0, len(items) - 100),
+        "paths": paths[:20],
+        "paths_omitted": max(0, len(paths) - 20),
+    }
+
+
+def _run_flow_graphs(loader, root, anchor, *, want_fwd=True, want_bwd=True):
+    """Run forward and/or backward reachability over one shared SFG symbol-map pass per entry."""
     location = evidence_locations(loader, root)
     call_sites = {site.call_stmt_id for path in loader.get_call_paths_p3() for site in path}
-    found_source = False
-    uses = []
-    seen_uses = set()
-    paths = []
-    seen_paths = set()
+    found_src = found_use = False
+    uses, seen_uses, fpaths, seen_fpaths = [], set(), [], set()
+    sources, seen_sources, bpaths, seen_bpaths = [], set(), [], set()
     for entry in sorted(loader.get_entry_points()):
         graph = loader.get_global_sfg_by_entry_point(entry)
         if not graph:
             continue
-        has_source, entry_uses, entry_paths = forward_entry(graph, source, location, call_sites)
-        found_source |= has_source
-        for item in entry_uses:
-            key = (item["file"], item["line"], item["symbol"], item["operation"])
-            if key not in seen_uses:
-                seen_uses.add(key)
-                uses.append(item)
-        _merge_flow_paths(paths, seen_paths, entry_paths)
-    if uses:
-        status = "observed"
-    elif found_source:
-        status = "no_path_observed"
-    else:
-        status = "insufficient_evidence"
-    uses.sort(key=lambda item: (item["file"], item["line"], item["symbol"]))
-    return {
-        "status": status,
-        "source_found": found_source,
-        "source": source,
-        "uses": uses[:100],
-        "uses_omitted": max(0, len(uses) - 100),
-        "paths": paths[:20],
-        "paths_omitted": max(0, len(paths) - 20),
-    }
+        maps = _build_symbol_maps(graph, location, call_sites)
+        if want_fwd:
+            hs, e_uses, e_fp = _forward_entry_from_maps(*maps, anchor, location)
+            found_src |= hs
+            _merge_flow_items(uses, seen_uses, e_uses)
+            _merge_flow_paths(fpaths, seen_fpaths, e_fp)
+        if want_bwd:
+            hu, e_srcs, e_bp = _backward_entry_from_maps(*maps, anchor, location)
+            found_use |= hu
+            _merge_flow_items(sources, seen_sources, e_srcs)
+            _merge_flow_paths(bpaths, seen_bpaths, e_bp)
+    fwd = _build_flow_result(found_src, anchor, uses, fpaths, is_forward=True) if want_fwd else None
+    bwd = _build_flow_result(found_use, anchor, sources, bpaths, is_forward=False) if want_bwd else None
+    return fwd, bwd
+
+
+def trace_both_graphs(loader, root, anchor):
+    """Compute forward and backward reachability over one shared SFG symbol-map pass per entry."""
+    return _run_flow_graphs(loader, root, anchor, want_fwd=True, want_bwd=True)
+
+
+def flows_from_graphs(loader, root, source):
+    """Forward reachability: where a defined value can be read."""
+    return _run_flow_graphs(loader, root, source, want_fwd=True, want_bwd=False)[0]
 
 
 def flows_to_graphs(loader, root, use):
     """Backward reachability: definitions that can reach a use."""
-    location = evidence_locations(loader, root)
-    call_sites = {site.call_stmt_id for path in loader.get_call_paths_p3() for site in path}
-    use_found = False
-    sources = []
-    seen_sources = set()
-    paths = []
-    seen_paths = set()
-    for entry in sorted(loader.get_entry_points()):
-        graph = loader.get_global_sfg_by_entry_point(entry)
-        if not graph:
-            continue
-        has_use, entry_sources, entry_paths = backward_entry(graph, use, location, call_sites)
-        use_found |= has_use
-        for item in entry_sources:
-            key = (item["file"], item["line"], item["symbol"], item["operation"])
-            if key not in seen_sources:
-                seen_sources.add(key)
-                sources.append(item)
-        _merge_flow_paths(paths, seen_paths, entry_paths)
-    if sources:
-        status = "observed"
-    elif use_found:
-        status = "no_path_observed"
-    else:
-        status = "insufficient_evidence"
-    sources.sort(key=lambda item: (item["file"], item["line"], item["symbol"]))
-    return {
-        "status": status,
-        "use_found": use_found,
-        "use": use,
-        "sources": sources[:100],
-        "sources_omitted": max(0, len(sources) - 100),
-        "paths": paths[:20],
-        "paths_omitted": max(0, len(paths) - 20),
-    }
+    return _run_flow_graphs(loader, root, use, want_fwd=False, want_bwd=True)[1]

@@ -4,7 +4,7 @@
 - lang: python
   rules:
     - operation: assign_stmt
-      src: operand1
+      src: operand
       dst: ["%target"]
     - operation: field_read
       src: receiver

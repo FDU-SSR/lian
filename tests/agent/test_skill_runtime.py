@@ -1196,7 +1196,7 @@ class TestSkillEndToEnd(unittest.TestCase):
 
     def test_security_slice_recursion_sinks_and_sibling_precision(self):
         from lian.config.constants import LIAN_SYMBOL_KIND
-        from lian.taint.guard_analysis import extract_unguarded_sinks
+        from lian.taint.sink_scanner import extract_unguarded_sinks
         from lian_skill_runtime.agent.security_slice import extract_recursion_cycles
         from lian_skill_runtime.agent.sibling_parity import extract_gir_sibling_parity
 
@@ -1380,7 +1380,7 @@ class TestSkillEndToEnd(unittest.TestCase):
                 self.assertEqual(q_res, ["ok"] * 12)
 
     def test_unguarded_sinks_loads_multilang_rules_from_sink_yaml(self):
-        from lian.taint.guard_analysis import extract_unguarded_sinks
+        from lian.taint.sink_scanner import extract_unguarded_sinks
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1572,7 +1572,7 @@ class TestSkillEndToEnd(unittest.TestCase):
         import networkx as nx
         from types import SimpleNamespace
         from lian.config.constants import LIAN_SYMBOL_KIND
-        from lian.taint.guard_analysis import _classify_sink_stmt
+        from lian.taint.sink_scanner import _classify_sink_stmt
         from lian_skill_runtime.agent.security_slice import extract_recursion_cycles
         from lian_skill_runtime.agent.sibling_parity import extract_gir_sibling_parity
         from lian_skill_runtime import api as lian_api

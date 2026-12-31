@@ -10,8 +10,8 @@ import threading
 from collections import defaultdict
 from pathlib import Path
 
-from lian_skill_runtime.agent.errors import EXIT_QUERY, EXIT_STATE, LianError
-from lian_skill_runtime.agent.value_trace import flows_from_graphs, flows_to_graphs, trace_graphs
+from lian_skill_runtime.agent.errors import EXIT_QUERY, EXIT_STATE, EXIT_USAGE, LianError
+from lian_skill_runtime.agent.value_trace import flows_from_graphs, flows_to_graphs, trace_both_graphs, trace_graphs
 from lian_skill_runtime.agent.workspace import Workspace, run_key
 
 _QUIET_LOCK = threading.RLock()
@@ -103,12 +103,13 @@ class QueryService:
         return os.path.relpath(file, root) if root else file
 
     def file_matches(self, path, query):
-        query = (query or "").strip()
+        query = (query or "").strip().replace("\\", "/")
         if not query:
             return True
-        return (path == os.path.abspath(os.path.expanduser(query))
-                or os.path.basename(path) == query
-                or path.endswith(os.sep + query.lstrip(os.sep)))
+        norm_q = query[2:] if query.startswith("./") else query
+        return (path == os.path.abspath(os.path.expanduser(norm_q))
+                or os.path.basename(path) == norm_q
+                or path.endswith(os.sep + norm_q.lstrip(os.sep)))
 
     def method_info(self, loader, method_id):
         stmt = loader.get_stmt_gir(method_id)
@@ -123,7 +124,8 @@ class QueryService:
 
     def real_path(self, loader, stmt_id):
         unit_id = loader.convert_stmt_id_to_unit_id(stmt_id)
-        return loader.convert_module_id_to_module_info(unit_id).original_path
+        mod = loader.convert_module_id_to_module_info(unit_id)
+        return mod.original_path if mod is not None else ""
 
     def where(self, loader, method_id):
         info = self.method_info(loader, method_id)
@@ -377,10 +379,15 @@ class QueryService:
         root = Path(path).resolve()
         if root.is_file():
             root = root.parent
+        endpoint = self._build_trace_endpoint(loader, root, path)
+        return path, run, loader, root, endpoint
+
+    def _build_trace_endpoint(self, loader, root: Path, analyzed_path: str):
         with _quiet():
             files = {
-                Path(loader.convert_module_id_to_module_info(unit).original_path).resolve()
+                Path(mod.original_path).resolve()
                 for unit in loader.get_all_unit_ids()
+                if (mod := loader.convert_module_id_to_module_info(unit)) is not None and getattr(mod, "original_path", None)
             }
 
         def endpoint(file, line, symbol):
@@ -389,10 +396,10 @@ class QueryService:
                 raise LianError("Use a positive line number and a valid variable name for each endpoint.")
             full = (root / Path(file).expanduser()).resolve()
             if full not in files:
-                raise LianError(f"{file} is not part of this analysis. Pass an analyzed file from {path}.")
+                raise LianError(f"{file} is not part of this analysis. Pass an analyzed file from {analyzed_path}.")
             return {"file": os.path.relpath(full, root).replace(os.sep, "/"), "line": line, "symbol": symbol}
 
-        return path, run, loader, root, endpoint
+        return endpoint
 
     def trace_value(self, path: str, source_file: str, source_line: int, source_symbol: str,
                     use_file: str, use_line: int, use_symbol: str, language: str | None = None) -> dict:
@@ -421,6 +428,63 @@ class QueryService:
             result = flows_to_graphs(loader, root, use)
         self.ws.ensure_fresh(run)
         return {"analyzed": path, "analysis_finished": run["finished"], **result}
+
+    def trace_dataflow(
+        self,
+        path: str | None,
+        file: str,
+        line: int,
+        symbol: str,
+        *,
+        direction: str = "both",
+        language: str | None = None,
+        max_items: int = 12,
+    ) -> dict:
+        """Unified forward/backward value-flow query over Lian's state flow graphs."""
+        dir_norm = str(direction or "both").strip().lower()
+        if dir_norm not in ("forward", "backward", "both"):
+            raise LianError(f"invalid direction: {direction!r} (expected forward|backward|both)", code=EXIT_USAGE)
+        cap = max(1, int(max_items or 12))
+        path_cap = min(cap, 8)
+        if path and (self._run is None or os.path.abspath(path) != os.path.abspath(self._run.get("path", ""))):
+            analyzed_path, run, loader, root, endpoint = self._trace_setup(path, language=language)
+        else:
+            run = self.active_run()
+            self.ws.ensure_fresh(run)
+            loader = self.ws.get_loader(run)
+            analyzed_path = os.path.abspath(run.get("path", ""))
+            root = Path(analyzed_path).resolve()
+            if root.is_file():
+                root = root.parent
+            endpoint = self._build_trace_endpoint(loader, root, analyzed_path)
+        anchor = endpoint(file, line, symbol)
+        out: dict = {"analyzed": analyzed_path, "file": file, "line": int(line), "symbol": symbol, "direction": dir_norm}
+
+        def _cap_side(side: dict, item_key: str, omit_key: str) -> dict:
+            d = dict(side)
+            items = d.get(item_key)
+            if isinstance(items, list):
+                total = len(items) + int(d.get(omit_key) or 0)
+                d[item_key] = items[:cap]
+                d[omit_key] = max(0, total - len(d[item_key]))
+            paths = d.get("paths")
+            if isinstance(paths, list):
+                total_p = len(paths) + int(d.get("paths_omitted") or 0)
+                d["paths"] = paths[:path_cap]
+                d["paths_omitted"] = max(0, total_p - len(d["paths"]))
+            return d
+
+        with _quiet():
+            if dir_norm == "both":
+                fwd_raw, bwd_raw = trace_both_graphs(loader, root, anchor)
+                out["forward"] = _cap_side(fwd_raw, "uses", "uses_omitted")
+                out["backward"] = _cap_side(bwd_raw, "sources", "sources_omitted")
+            elif dir_norm == "forward":
+                out["forward"] = _cap_side(flows_from_graphs(loader, root, anchor), "uses", "uses_omitted")
+            else:
+                out["backward"] = _cap_side(flows_to_graphs(loader, root, anchor), "sources", "sources_omitted")
+        self.ws.ensure_fresh(run)
+        return out
 
     def list_taint_flows(self, file: str = "") -> dict:
         run = self.active_run()
@@ -457,6 +521,8 @@ class QueryService:
                               for s in (flow.get("data_flow") or []) if s["stmt_id"] != flow["sink_stmt_id"]],
                     "guards_on_path": guards,
                     "unguarded": bool(flow.get("unguarded", not any(g["is_security_guard"] for g in guards))),
+                    "confidence": str(flow.get("confidence") or "medium"),
+                    "source_kind": str(flow.get("source_kind") or ""),
                 })
         return {"total_flows": len(flows), "shown": len(result), "folder": self.ws.root, "flows": result}
 
@@ -579,14 +645,15 @@ class QueryService:
         from lian.config.constants import LIAN_SYMBOL_KIND
         from lian.taint.guard_analysis import (
             _split_method_attrs,
+            class_base_names,
             enrich_flow_with_guards,
-            extract_unguarded_sinks,
             format_guards_rel,
             loader_get,
             rel_path,
             resolve_file_path,
             safe_line,
         )
+        from lian.taint.sink_scanner import extract_unguarded_sinks
 
         run = self.active_run()
         loader = self.loader()
@@ -606,8 +673,11 @@ class QueryService:
             # Build quick scope lookup for decorators and class-name fallback
             sh_by_uid: dict[int, list] = {}
             cls_of_mid: dict[int, str] = {}
+            cls_id_of_mid: dict[int, int] = {}
+            cls_attrs_of_mid: dict[int, list[str]] = {}
             attrs_by_mid: dict[int, list[str]] = {}
             class_methods_by_name: dict[str, list[int]] = {}
+            tg_cache: dict[int, set[str]] = {}
             for uid in loader.get_all_unit_ids():
                 mod = loader.convert_module_id_to_module_info(uid)
                 if mod is not None and getattr(mod, "is_extern", False):
@@ -630,6 +700,8 @@ class QueryService:
                         cname = cls_names.get(sc_id, "")
                         if cname:
                             cls_of_mid[mid_i] = cname
+                            cls_id_of_mid[mid_i] = sc_id
+                            cls_attrs_of_mid[mid_i] = list(cls_attrs_by_cid.get(sc_id, []))
                             if in_target_file:
                                 mname = str(getattr(r, "name", "") or "")
                                 if mname and not mname.startswith("%") and not (mname.startswith("__") and mname.endswith("__")):
@@ -663,11 +735,18 @@ class QueryService:
                     pn = str(getattr(st, "name", "") or "").strip()
                     if pn and not pn.startswith("%"):
                         params.append(pn)
+            primary_cid = cls_id_of_mid.get(primary_id, -1)
+            line_cache: dict[str, list[str]] = {}
+            base_classes = sorted(class_base_names(loader, primary_cid, type_graph_cache=tg_cache, fp=p_info["file"], line_cache=line_cache)) if primary_cid > 0 else []
+            entry_ids = {int(e) for e in (loader_get(loader, "get_entry_points", default=()) or ())}
             target_summary = {
                 "name": target_name,
                 "class": cls_of_mid.get(primary_id, ""),
+                "base_classes": base_classes,
+                "class_decorators": cls_attrs_of_mid.get(primary_id, []),
                 "file": target_rel,
                 "line": p_info["line"],
+                "is_entrypoint": primary_id in entry_ids,
                 "decorators": attrs_by_mid.get(primary_id, []),
                 "parameters": params[:16],
                 "signature": code_at(p_info["file"], p_info["line"]) if p_info["line"] else "",
@@ -727,9 +806,10 @@ class QueryService:
             method_sinks = [h for h in all_sinks if h.get("method") == target_name]
             sinks_out = (method_sinks or all_sinks)[:8]
 
-            # Taint flows touching target file
+            # Taint flows touching target file (prefer target method, unguarded, high confidence)
+            from lian.taint.guard_analysis import _CONF_RANK
             flows = self.read_flows(run)
-            flows_out: list[dict] = []
+            flows_ranked: list[tuple[tuple, dict]] = []
             for raw_flow in flows:
                 if not isinstance(raw_flow, dict):
                     continue
@@ -740,18 +820,28 @@ class QueryService:
                     self.file_matches(sfp, target_rel) or self.file_matches(tfp, target_rel)
                 ):
                     continue
+                src_mid = loader_get(loader, "convert_stmt_id_to_method_id", int(flow["source_stmt_id"])) if flow.get("source_stmt_id") else None
+                snk_mid = loader_get(loader, "convert_stmt_id_to_method_id", int(flow["sink_stmt_id"])) if flow.get("sink_stmt_id") else None
+                in_target_m = (src_mid in cand_set) or (snk_mid in cand_set)
                 guards = format_guards_rel(loader, flow.get("guards_on_path") or (), root)
-                flows_out.append({
-                    "vuln_type": flow.get("vuln_type") or "",
-                    "source": f"{rel_path(sfp, root)}:{flow.get('source_line')}",
-                    "sink": f"{rel_path(tfp, root)}:{flow.get('sink_line')}",
-                    "unguarded": bool(flow.get("unguarded", not any(g["is_security_guard"] for g in guards))),
-                    "guards_on_path": guards,
-                })
-                if len(flows_out) >= 6:
-                    break
+                unguarded = bool(flow.get("unguarded", not any(g["is_security_guard"] for g in guards)))
+                conf = str(flow.get("confidence") or "medium")
+                flows_ranked.append((
+                    (0 if in_target_m else 1, 0 if unguarded else 1, _CONF_RANK.get(conf, 1)),
+                    {
+                        "vuln_type": flow.get("vuln_type") or "",
+                        "source": f"{rel_path(sfp, root)}:{flow.get('source_line')}",
+                        "sink": f"{rel_path(tfp, root)}:{flow.get('sink_line')}",
+                        "unguarded": unguarded,
+                        "confidence": conf,
+                        "source_kind": str(flow.get("source_kind") or ""),
+                        "guards_on_path": guards,
+                    },
+                ))
+            flows_ranked.sort(key=lambda pair: pair[0])
+            flows_out = [item for _, item in flows_ranked[:6]]
 
-            # Direct P3 callees
+            # Direct P3 callees with GIR internal-callee fallback
             callees_out: list[dict] = []
             sites = loader_get(loader, "get_call_sites_by_caller_in_p3", primary_id, default=())
             for _cid, stmt_id, callee_id in sites:
@@ -763,6 +853,26 @@ class QueryService:
                 })
                 if len(callees_out) >= 10:
                     break
+            if not callees_out:
+                seen_c: set[str] = set()
+                for item in loader_get(loader, "get_method_internal_callees", primary_id, default=()):
+                    sid = getattr(item, "stmt_id", None)
+                    st = loader.get_stmt_gir(int(sid)) if sid is not None else None
+                    cname = str(getattr(st, "name", "") or "").strip() if st is not None else ""
+                    if not cname or cname in seen_c:
+                        continue
+                    seen_c.add(cname)
+                    callees_out.append({"callee": cname, "file": target_rel, "line": to_line(getattr(st, "start_row", None))})
+                    if len(callees_out) >= 10:
+                        break
+
+            # Compact sibling parity diffs for target_rel (security traits first)
+            from lian_skill_runtime.agent.sibling_parity import extract_gir_sibling_parity
+            raw_sibs = extract_gir_sibling_parity(
+                loader, target_files=[target_rel] if target_rel else None, root_dir=root, max_diffs=6,
+            )
+            raw_sibs.sort(key=lambda d: (0 if d.get("has_security_trait") else 1, d.get("target_class", "")))
+            sibs_out = raw_sibs[:3]
 
         return {
             "symbol": symbol,
@@ -774,6 +884,7 @@ class QueryService:
             "sinks_and_guards": sinks_out,
             "taint_flows": flows_out,
             "callees": callees_out,
+            "sibling_parity": sibs_out,
         }
 
     def security_slice(

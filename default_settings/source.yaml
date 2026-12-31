@@ -239,21 +239,21 @@
     - operation: array_read
       name: $_SERVER
     - operation: object_call_stmt
-      name: request.input
+      name: $request.input
     - operation: object_call_stmt
-      name: request.query
+      name: $request.query
     - operation: object_call_stmt
-      name: request.all
+      name: $request.all
     - operation: object_call_stmt
-      name: request.file
+      name: $request.file
     - operation: object_call_stmt
-      name: request.header
+      name: $request.header
     - operation: object_call_stmt
-      name: request.cookie
+      name: $request.cookie
     - operation: object_call_stmt
-      name: request.post
+      name: $request.post
     - operation: object_call_stmt
-      name: request.get
+      name: $request.get
 
 - lang: c
   rules:

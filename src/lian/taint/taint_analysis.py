@@ -13,13 +13,17 @@ from lian.taint.rule_manager import RuleManager, Rule
 from lian.taint.guard_analysis import (
     _AMBIGUOUS_SQL_METHODS,
     cached_source_line,
-    has_shell_exec_risk,
+    cached_stmt_source,
     is_ambiguous_sql_sink_valid,
     loader_get,
-    match_safe_flag,
     resolve_file_path,
     safe_line,
     unit_has_db_context,
+)
+from lian.taint.sink_scanner import (
+    has_shell_exec_risk,
+    is_safe_internal_redirect,
+    match_safe_flag,
 )
 from lian.core.sfg_dumper import SFGDumper
 from lian.config.constants import (
@@ -688,7 +692,7 @@ class TaintRuleApplier:
         if not unit_path:
             return ""
         stmt = self.loader.get_stmt_gir(stmt_id)
-        return cached_source_line(unit_path, safe_line(stmt), self._src_lines_cache)
+        return cached_stmt_source(unit_path, stmt, self._src_lines_cache)
 
     @staticmethod
     def _parse_arg_pos(norm_target):
@@ -782,7 +786,7 @@ class TaintRuleApplier:
                 d_gir = getattr(ds, "stmt", None)
                 if d_op == "assign_stmt" and d_gir is not None:
                     has_binop = util.is_available(getattr(d_gir, "operator", None)) or util.is_available(getattr(d_gir, "operand2", None))
-                    op1 = str(getattr(d_gir, "operand1", "") or "").strip()
+                    op1 = str(getattr(d_gir, "operand", None) or getattr(d_gir, "operand1", None) or "").strip()
                     is_lit = bool(
                         op1
                         and (
@@ -867,6 +871,10 @@ class TaintRuleApplier:
                 if not is_ambiguous_sql_sink_valid(short, recv, line, has_db):
                     return True
         const_args = list(getattr(rule, "safe_if_const_args", None) or ())
+        if getattr(rule, "vuln_type", "") == "open_redirect":
+            line = self._get_source_line(node.def_stmt_id)
+            if is_safe_internal_redirect(line):
+                return True
         if const_args and all(self._is_arg_pure_constant(node, a) for a in const_args):
             if getattr(rule, "vuln_type", "") == "command_injection":
                 line = self._get_source_line(node.def_stmt_id)
@@ -1089,7 +1097,17 @@ class TaintRuleApplier:
                 if util.is_available(stmt.name):
                     names.append(util.access_path_formatter(state.access_path) + '.' + str(stmt.name))
         if util.is_available(stmt.receiver) and util.is_available(stmt.name):
-            names.append(str(stmt.receiver) + '.' + str(stmt.name))
+            recv_s = str(stmt.receiver)
+            name_s = str(stmt.name)
+            names.append(recv_s + '.' + name_s)
+            if recv_s == "%this":
+                names.append("self." + name_s)
+            elif recv_s.startswith("%"):
+                src_line = self._get_source_line(node.def_stmt_id)
+                if src_line:
+                    m_rec = re.search(rf"\b([A-Za-z_][\w.]*)\.{re.escape(name_s)}\s*\(", src_line)
+                    if m_rec:
+                        names.append(f"{m_rec.group(1)}.{name_s}")
         for rule in self.rule_manager.all_sources:
             if rule.operation not in ("object_call_stmt", "object_call", None):
                 continue
@@ -1110,7 +1128,14 @@ class TaintRuleApplier:
             for state in method_state_nodes:
                 names.add(util.access_path_formatter(state.access_path) + "." + stmt_name)
         if util.is_available(stmt.receiver):
-            names.add(str(stmt.receiver) + "." + stmt_name)
+            recv_s = str(stmt.receiver)
+            names.add(recv_s + "." + stmt_name)
+            if recv_s.startswith("%"):
+                src_line = self._get_source_line(node.def_stmt_id)
+                if src_line:
+                    m_rec = re.search(rf"\b([A-Za-z_][\w.]*)\.{re.escape(stmt_name)}\s*\(", src_line)
+                    if m_rec:
+                        names.add(f"{m_rec.group(1)}.{stmt_name}")
         names.add("%anyname." + stmt_name)
         if include_bare_name or stmt_name == "__init__":
             names.add(stmt_name)
@@ -1608,7 +1633,13 @@ class TaintAnalysis:
             return False
         stmt = getattr(node, "stmt", None)
         dtype = str(getattr(stmt, "data_type", "") or "").strip().lower()
-        if dtype in ("bool", "int", "float", "none", "nonetype"):
+        if dtype in (
+            "bool", "boolean", "int", "int8", "int16", "int32", "int64",
+            "uint", "uint8", "uint16", "uint32", "uint64", "usize", "isize",
+            "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+            "float", "float32", "float64", "f32", "f64", "double", "long", "number",
+            "none", "nonetype",
+        ):
             return False
         default_val = str(getattr(stmt, "default_value", "") or "").strip().lower()
         if default_val in ("true", "false"):
@@ -2102,8 +2133,10 @@ class TaintAnalysis:
         max_gs = int(getattr(self.options, "max_global_seconds", 0) or getattr(config, "MAX_GLOBAL_ANALYSIS_SECONDS", 0) or 0)
         taint_cap = max(15, max_gs // 2) if max_gs > 0 else 0
         taint_start = time.monotonic()
+        self.taint_budget_exhausted = False
         for method_id in entry_candidates:
             if taint_cap > 0 and (time.monotonic() - taint_start) > taint_cap:
+                self.taint_budget_exhausted = True
                 print(
                     f"[WARNING]: [TaintCap] Phase IV analysis exceeded {taint_cap}s "
                     f"({time.monotonic() - taint_start:.1f}s elapsed); stopping remaining entries gracefully",

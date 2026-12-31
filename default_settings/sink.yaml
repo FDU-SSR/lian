@@ -251,14 +251,17 @@
       name: redirect
       target: ["%arg0"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg0"]
     - operation: call_stmt
       name: HttpResponseRedirect
       target: ["%arg0"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg0"]
     - operation: call_stmt
       name: RedirectResponse
       target: ["%arg0"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: httpx.get
       target: ["%arg0"]
@@ -279,6 +282,7 @@
       name: "%anyname.set_cookie"
       target: ["%arg0"]
       vuln_type: insecure_cookie
+      exclude_receivers: ["cookiejar", "jar", "cookies"]
     - operation: object_call_stmt
       name: xml.etree.ElementTree.fromstring
       target: ["%arg0"]
@@ -308,12 +312,12 @@
       name: xml.dom.minidom.parseString
       target: ["%arg0"]
       vuln_type: xxe
-      safe_flags: ["defusedxml", "resolve_entities=False"]
+      safe_flags: ["defusedxml", "resolve_entities=False", "ProtectedExpatParser"]
     - operation: object_call_stmt
       name: xml.dom.minidom.parse
       target: ["%arg0"]
       vuln_type: xxe
-      safe_flags: ["defusedxml", "resolve_entities=False"]
+      safe_flags: ["defusedxml", "resolve_entities=False", "ProtectedExpatParser"]
     - operation: object_call_stmt
       name: xml.sax.parseString
       target: ["%arg0"]
@@ -343,12 +347,12 @@
       name: minidom.parseString
       target: ["%arg0"]
       vuln_type: xxe
-      safe_flags: ["defusedxml", "resolve_entities=False"]
+      safe_flags: ["defusedxml", "resolve_entities=False", "ProtectedExpatParser"]
     - operation: object_call_stmt
       name: minidom.parse
       target: ["%arg0"]
       vuln_type: xxe
-      safe_flags: ["defusedxml", "resolve_entities=False"]
+      safe_flags: ["defusedxml", "resolve_entities=False", "ProtectedExpatParser"]
     - operation: object_call_stmt
       name: sax.parseString
       target: ["%arg0"]
@@ -379,10 +383,12 @@
       name: os.chmod
       target: ["%arg0"]
       vuln_type: path_traversal
+      safe_flags: ["follow_symlinks=False"]
     - operation: object_call_stmt
       name: os.chown
       target: ["%arg0"]
       vuln_type: path_traversal
+      safe_flags: ["follow_symlinks=False"]
     - operation: object_call_stmt
       name: shutil.rmtree
       target: ["%arg0"]
@@ -572,14 +578,17 @@
       name: cherrypy.HTTPRedirect
       target: ["%arg0"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: web.HTTPFound
       target: ["%arg0"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: web.HTTPMovedPermanently
       target: ["%arg0"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: re.match
       target: ["%arg0"]
@@ -610,6 +619,7 @@
       target: ["%arg0"]
       vuln_type: resource_exhaustion
       safe_flags: ["max_length"]
+      exclude_receivers: ["widget"]
 
 - lang: javascript
   rules:
@@ -782,6 +792,7 @@
       name: res.redirect
       target: ["%arg0"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: res.download
       target: ["%arg0"]
@@ -1075,6 +1086,7 @@
       name: res.redirect
       target: ["%arg0"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: res.download
       target: ["%arg0"]
@@ -1323,7 +1335,7 @@
       target: ["%arg0"]
       vuln_type: sql_injection
       safe_if_const_args: ["%arg0"]
-      exclude_receivers: ["syscall", "regexp", "cmd"]
+      exclude_receivers: ["syscall", "regexp", "cmd", "url", "URL"]
     - operation: object_call_stmt
       name: "%anyname.QueryContext"
       target: ["%arg1"]
@@ -1387,10 +1399,12 @@
       name: c.Redirect
       target: ["%arg1"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg1"]
     - operation: object_call_stmt
       name: http.Redirect
       target: ["%arg2"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg2"]
     - operation: object_call_stmt
       name: template.HTML
       target: ["%arg0"]
@@ -1761,6 +1775,7 @@
       name: redirect_to
       target: ["%arg0"]
       vuln_type: open_redirect
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: URI.open
       target: ["%arg0"]
@@ -1859,6 +1874,10 @@
       target: ["%arg0"]
       vuln_type: path_traversal
     - operation: object_call_stmt
+      name: Net.HTTP.get
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
       name: Net::HTTP.get
       target: ["%arg0"]
       vuln_type: ssrf
@@ -1866,6 +1885,11 @@
       name: HTTParty.get
       target: ["%arg0"]
       vuln_type: ssrf
+    - operation: object_call_stmt
+      name: Nokogiri.XML
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["NONET"]
     - operation: object_call_stmt
       name: Nokogiri::XML
       target: ["%arg0"]

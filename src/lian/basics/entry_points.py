@@ -8,10 +8,14 @@ from lian.config import config
 from lian.util.loader import Loader
 from lian.taint.guard_analysis import (
     _WEB_ROUTE_DEC_RE,
-    _unit_lang,
+    is_web_handler_method,
     is_web_param_decl,
     loader_get,
+    matches_target_file,
     resolve_file_path,
+)
+from lian.taint.sink_scanner import (
+    _unit_lang,
     sink_short_names_for_lang,
 )
 from lian.config.constants import (LIAN_SYMBOL_KIND)
@@ -30,6 +34,7 @@ class EntryPointRule:
     unit_path: str = ""
     unit_name: str = ""
     method_id: int = -1
+    class_name: str = ""
     method_list: list[str] = dataclasses.field(default_factory=list)
     exclude_methods: frozenset[str] = dataclasses.field(default_factory=frozenset)
     exclude_paths: list[str] = dataclasses.field(default_factory=list)
@@ -50,6 +55,7 @@ class EntryPointRule:
         self.is_lang_available = util.is_available(self.lang)
         self.is_unit_name_available = util.is_available(self.unit_name)
         self.is_unit_path_available = util.is_available(self.unit_path)
+        self.is_class_name_available = util.is_available(self.class_name)
         self.is_method_list_available = util.is_available(self.method_list)
         self.is_exclude_methods_available = util.is_available(self.exclude_methods)
         self.is_exclude_paths_available = util.is_available(self.exclude_paths)
@@ -203,8 +209,10 @@ class EntryPointGenerator:
 
         for spec in entry_methods:
             if ":" in spec:
-                raw_path, method_name = spec.rsplit(":", 1)
-                method_name = method_name.strip().split(".")[-1]
+                raw_path, raw_sym = spec.rsplit(":", 1)
+                parts = [p for p in raw_sym.strip().split(".") if p]
+                method_name = parts[-1] if parts else ""
+                class_name = parts[-2] if len(parts) >= 2 else ""
                 unit_path = raw_path.strip().replace("\\", "/")
                 if not unit_path.startswith("/"):
                     unit_path = self._strip_dot_slash(unit_path)
@@ -212,16 +220,19 @@ class EntryPointGenerator:
                     self.entry_point_rules.append(
                         EntryPointRule(
                             unit_path=unit_path,
+                            class_name=class_name,
                             method_list=[method_name],
                             exact_path=True,
                             is_explicit=True,
                         )
                     )
             else:
-                method_name = spec.split(".")[-1]
+                parts = [p for p in spec.strip().split(".") if p]
+                method_name = parts[-1] if parts else ""
+                class_name = parts[-2] if len(parts) >= 2 else ""
                 if method_name:
                     self.entry_point_rules.append(
-                        EntryPointRule(method_list=[method_name], is_explicit=True)
+                        EntryPointRule(class_name=class_name, method_list=[method_name], is_explicit=True)
                     )
 
         if auto_scope and scope_files:
@@ -307,10 +318,17 @@ class EntryPointGenerator:
     
     def check_rules(self, unit_info, unit_scope, candidate_rules):
         all_method_scopes = unit_scope.query_index_column_value("scope_kind", LIAN_SYMBOL_KIND.METHOD_KIND)
+        class_names = {
+            int(row.stmt_id): str(getattr(row, "name", "") or "").strip()
+            for row in unit_scope
+            if getattr(row, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND
+        }
+        known_class_names = set(class_names.values())
         matched_ids = set()
         for scope in all_method_scopes:
             name = scope.name if util.is_available(scope.name) else ""
             attrs = scope.attrs if util.is_available(scope.attrs) else ""
+            scope_class = class_names.get(int(getattr(scope, "scope_id", -1)), "") if util.is_available(getattr(scope, "scope_id", None)) else ""
             args = ""  # 当前未从 scope 获取 args，可后续扩展
             return_type = ""  # 同上
 
@@ -330,6 +348,9 @@ class EntryPointGenerator:
 
                 # 检查 method_list（名称列表）
                 if rule.is_method_list_available and name not in rule.method_list:
+                    continue
+
+                if rule.is_class_name_available and rule.class_name in known_class_names and scope_class != rule.class_name:
                     continue
 
                 if rule.is_exclude_methods_available and name in rule.exclude_methods:
@@ -421,6 +442,11 @@ class EntryPointGenerator:
         cls_by_mid = {}
         fanout = {}
         body_size = {}
+        scope_norm = {str(s).replace("\\", "/").lstrip("./") for s in scope_files if str(s).strip()}
+        in_scope_file = {}
+        web_cache = {}
+        sh_cache = {}
+        tg_cache = {}
         calls_pinned = {}
         has_sink_or_route = {}
         unit_sink_names = {}
@@ -438,6 +464,7 @@ class EntryPointGenerator:
                 unit_fp[uid] = fp
                 unit_sink_names[uid] = sink_short_names_for_lang(_unit_lang(loader, uid, fp))
                 sh = loader_get(loader, "get_unit_scope_hierarchy", uid, default=())
+                sh_cache[uid] = tuple(sh)
                 cids = {
                     int(r.stmt_id)
                     for r in sh
@@ -453,8 +480,15 @@ class EntryPointGenerator:
             caller_cls = cls_by_mid.get(imid, -1)
             sink_names = unit_sink_names.get(uid, ())
             _mname, mattrs = self._auto_entry_meta.get(imid, ("", ""))
+            fp = unit_fp.get(uid, "")
+            in_scope_file[imid] = bool(fp and matches_target_file(fp, scope_norm, ""))
             calls_pinned[imid] = False
-            has_sink_or_route[imid] = bool(mattrs and _WEB_ROUTE_DEC_RE.search(str(mattrs)))
+            has_sink_or_route[imid] = bool(
+                (mattrs and _WEB_ROUTE_DEC_RE.search(str(mattrs)))
+                or is_web_handler_method(
+                    loader, imid, cache=web_cache, sh_cache=sh_cache, line_cache=line_cache, type_graph_cache=tg_cache,
+                )
+            )
             callees = loader_get(loader, "get_method_internal_callees", mid, default=())
             fanout[imid] = len(callees)
             for item in callees:
@@ -472,22 +506,6 @@ class EntryPointGenerator:
                         has_sink_or_route[imid] = True
             sids = loader_get(loader, "convert_method_id_to_stmt_ids", mid, default=())
             body_size[imid] = len(sids)
-            if not has_sink_or_route[imid]:
-                fp = unit_fp.get(uid, "")
-                p_idx = 0
-                for msid in list(sids)[:16]:
-                    st = loader.get_stmt_gir(int(msid))
-                    if st is None or str(getattr(st, "operation", "") or "") != "parameter_decl":
-                        continue
-                    pname = str(getattr(st, "name", "") or "").strip().lower()
-                    if pname in ("self", "cls", "this", "%this", ""):
-                        continue
-                    if is_web_param_decl(st, fp, line_cache, p_idx):
-                        has_sink_or_route[imid] = True
-                        break
-                    p_idx += 1
-                    if p_idx > 1:
-                        break
 
         pinned = []
         auto_kept = []
@@ -502,7 +520,12 @@ class EntryPointGenerator:
             uid = unit_by_mid.get(imid, -1)
             mcls = cls_by_mid.get(imid, -1)
             is_private = mname.startswith("_") and not (mname.startswith("__") and mname.endswith("__"))
-            other_callers = callers_for_name.get((uid, mcls, mname), set()) - {imid}
+            other_callers = (callers_for_name.get((uid, mcls, mname), set()) - {imid})
+            if not other_callers and mcls == -1:
+                # Also match callers from class methods calling a module-level private helper
+                for (cuid, _ccls, cname), cset in callers_for_name.items():
+                    if cuid == uid and cname == mname:
+                        other_callers |= (cset - {imid})
             if is_private and other_callers:
                 continue
             auto_kept.append((imid, mname, attrs))
@@ -519,10 +542,11 @@ class EntryPointGenerator:
                 is_dunder = mname.startswith("__") and mname.endswith("__")
                 is_private = mname.startswith("_") and not is_dunder
                 has_dec = bool(attrs and str(attrs).strip() and str(attrs).strip() != "[]")
-                # Prioritize callers of pinned entries and sink/route handlers before generic orchestrators.
+                # Prioritize callers of pinned entries, target scope files, and sink/route handlers.
                 tier = 0 if (not is_private and not is_dunder) else (1 if is_dunder and mname == "__init__" else 2)
                 return (
                     0 if calls_pinned.get(mid) else 1,
+                    0 if in_scope_file.get(mid) else 1,
                     0 if has_sink_or_route.get(mid) else 1,
                     tier,
                     0 if has_dec else 1,

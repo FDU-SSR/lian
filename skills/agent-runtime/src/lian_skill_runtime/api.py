@@ -193,6 +193,14 @@ def _dispatch_query(ws: Workspace, service: QueryService, what: str, params: dic
             str(_require(params, "path")), str(_require(params, "use_file")),
             _as_int(_require(params, "use_line"), "use_line"), str(_require(params, "use_symbol")),
             language=params.get("language")))
+    if kind == "trace-dataflow":
+        return _with_meta(service.trace_dataflow(
+            params.get("path"), str(_require(params, "file")),
+            _as_int(_require(params, "line"), "line"), str(_require(params, "symbol")),
+            direction=str(params.get("direction") or "both"),
+            language=params.get("language"),
+            max_items=_as_int(params.get("max_items", 12), "max_items"),
+        ))
     if kind == "taint-flows":
         return _with_meta(service.list_taint_flows(params.get("file", "")))
     if kind == "sibling-parity":

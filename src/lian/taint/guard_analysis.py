@@ -62,6 +62,14 @@ _WEB_ROUTE_DEC_RE = re.compile(
     r"(?:^|\.)(?:route|expose|get|post|put|patch|delete|api_view|endpoint|handler|view|action|controller|middleware|app_route)\b",
     re.IGNORECASE,
 )
+_WEB_HANDLER_BASE_RE = re.compile(
+    r"(?:RequestHandler|BaseHandler|HTTPHandler|APIView|GenericAPIView|ViewSet|View|Controller|Resource|Endpoint|Servlet)$",
+    re.IGNORECASE,
+)
+_WEB_HTTP_METHOD_NAMES = frozenset({
+    "get", "post", "put", "patch", "delete", "head", "options",
+    "index", "default", "dispatch", "handle", "serve", "call", "render",
+})
 _WEB_PARAM_NAMES = frozenset({"request", "req", "http_request", "environ", "ctx"})
 _TRUSTED_INFRA_PATH_RE = re.compile(
     r"\b(?:cert_?file|cert_?filename|tmp_cert_?file|key_?file|key_?filename|tmp_key_?file|"
@@ -84,17 +92,19 @@ _AMBIGUOUS_RANK_SINKS = frozenset({
     "prepare", "query", "all", "each", "send", "call", "run",
 })
 _SQL_FRAGMENT_RE = re.compile(
-    r"\b(SELECT\s+.+\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|EXPLAIN\s*\()",
+    r"\b(SELECT\s+.+\s+FROM|INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPSERT\s+INTO|MERGE\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|EXPLAIN\s*\()",
     re.IGNORECASE,
 )
 _AMBIGUOUS_SQL_METHODS = frozenset({"execute", "executemany", "raw", "extra"})
 _DB_CONTEXT_RE = re.compile(
-    r"\b(sqlite3?|psycopg\d*|pymysql|mysql|sqlalchemy|django\.db|pyodbc|cx_Oracle|asyncpg|"
-    r"cursor|db_backend|RawSQL|SELECT\s+.+\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b",
+    r"\b(sqlite3?|psycopg\d*|pymysql|mysql2?|sqlalchemy|django\.db|pyodbc|cx_Oracle|asyncpg|"
+    r"database/sql|gorm|sqlx|pgx|sequelize|knex|typeorm|prisma|better-sqlite3|"
+    r"PDO|mysqli|Doctrine|ActiveRecord|Sequel|rusqlite|diesel|tokio_postgres|sea_orm|"
+    r"cursor|db_backend|RawSQL|SELECT\s+.+\s+FROM|INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b",
     re.IGNORECASE,
 )
 _DB_RECEIVER_RE = re.compile(
-    r"(cursor|^cur$|_cur$|conn|connection|^db$|_db$|sql|engine|session|queryset|objects|tx|transaction)",
+    r"(cursor|^cur$|_cur$|conn|connection|^db$|_db$|sql|engine|session|queryset|objects|\btx\b|(?:^|_)tx$|transaction)",
     re.IGNORECASE,
 )
 _DYN_STR_RE = re.compile(r"""(f["']|\.format\(|%\s*[\(\w"']|\+\s*[\w(]|" ".join\(|' '.join\()""")
@@ -110,10 +120,11 @@ _VULN_RANK: dict[str, int] = {
 _GUARD_CALL_PREFIXES = (
     "validate", "check_perm", "check_auth", "check_access", "check_origin",
     "check_path", "check_within", "check_boundary", "verify",
-    "sanitize", "authorize", "require_", "ensure_", "assert_",
+    "sanitize", "authorize", "require_", "assert_",
     "is_safe", "is_valid", "is_allowed",
 )
-_GUARD_CALL_EXACT = frozenset({"commonpath", "fullmatch", "is_relative_to", "relative_to"})
+_GUARD_CALL_EXACT = frozenset({"relative_to"})
+_COND_ONLY_GUARD_CALLS = frozenset({"commonpath", "fullmatch", "is_relative_to"})
 _AMBIGUOUS_SANITIZER_SHORT_NAMES = frozenset({"realpath", "resolve", "clean", "canonicalize"})
 _ACCESS_CONTROL_VULN_TYPES = frozenset({
     "access_control", "broken_access_control", "auth_bypass", "missing_auth",
@@ -121,7 +132,9 @@ _ACCESS_CONTROL_VULN_TYPES = frozenset({
 })
 _AUTH_GUARD_RE = re.compile(
     r"\b(auth\w*|login\w*|is_authenticated|is_staff|is_superuser|is_admin|"
-    r"has_perm\w*|permission\w*|role\w*|forbid\w*|denied|csrf\w*|origin|token|require_\w+)\b",
+    r"has_perm\w*|permission\w*|role\w*|forbid\w*|denied|csrf\w*|origin|token|require_\w+|"
+    r"rate_?limit\w*|throttle\w*|staff_member_required|superuser_required|user_passes_test|"
+    r"UseGuards|PreAuthorize|before_action)\b",
     re.IGNORECASE,
 )
 _SECURITY_GUARD_RE = re.compile(
@@ -129,8 +142,15 @@ _SECURITY_GUARD_RE = re.compile(
     r"check_path\w*|check_within\w*|check_boundary\w*|"
     r"auth\w*|login\w*|is_authenticated|is_staff|is_superuser|is_admin|has_perm\w*|"
     r"permission\w*|forbid\w*|denied|csrf\w*|origin|sanitize\w*|escape\w*|quote\w*|"
-    r"commonpath|is_relative_to|relative_to|allowlist|whitelist|blocklist|reject|is_safe\w*|is_valid\w*|"
-    r"is_allowed\w*|fullmatch)\b",
+    r"commonpath|is_relative_to|relative_to|safe_join|secure_filename|isabs|"
+    r"url_has_allowed_host_and_scheme|allowed_hosts|is_private|is_loopback|is_link_local|is_global|ip_address|"
+    r"allowlist|whitelist|blocklist|reject|is_safe\w*|is_valid\w*|"
+    r"is_allowed\w*|fullmatch|rate_?limit\w*|throttle\w*|"
+    r"staff_member_required|superuser_required|user_passes_test|UseGuards|PreAuthorize|before_action)\b",
+    re.IGNORECASE,
+)
+_PATH_PREFIX_GUARD_RE = re.compile(
+    r"(?:startswith|startsWith|HasPrefix|str_starts_with|start_with\?|starts_with)\s*\([^)]*(?:base|root|dir|prefix|path|allowed)",
     re.IGNORECASE,
 )
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
@@ -151,7 +171,9 @@ def _split_method_attrs(raw_attrs: Any) -> list[str]:
         return []
     if isinstance(raw_attrs, (list, tuple, set, frozenset)):
         return [str(x).strip() for x in raw_attrs if str(x).strip()]
-    text = str(raw_attrs).strip().strip("[]()")
+    text = str(raw_attrs).strip()
+    if len(text) >= 2 and ((text[0] == "[" and text[-1] == "]") or (text[0] == "(" and text[-1] == ")")):
+        text = text[1:-1]
     parts: list[str] = []
     buf: list[str] = []
     depth = 0
@@ -181,8 +203,10 @@ def safe_line(stmt: Any) -> int | None:
 
 
 _NON_AUTH_SEC_RE = re.compile(
-    r"\b(?:startswith|commonpath|is_relative_to|relative_to|normpath|allowlist|whitelist|"
-    r"match|fullmatch|isinstance|escape|sanitize|quote|validate|verify|check_path|safe_join)\b",
+    r"\b(?:startswith|startsWith|HasPrefix|str_starts_with|commonpath|is_relative_to|relative_to|"
+    r"normpath|isabs|allowlist|whitelist|url_has_allowed_host_and_scheme|allowed_hosts|"
+    r"is_private|is_loopback|is_link_local|ip_address|"
+    r"escape|sanitize|quote|validate|verify|check_path|safe_join|secure_filename)\b",
     re.IGNORECASE,
 )
 
@@ -390,6 +414,9 @@ def _is_guard_call_stmt(stmt: Any, code_line: str = "") -> bool:
         return False
     if short_norm in _AMBIGUOUS_SANITIZER_SHORT_NAMES:
         return full == "bleach.clean" or (short_norm == "clean" and bool(code_line) and "bleach.clean(" in code_line.lower())
+    if short_norm in _COND_ONLY_GUARD_CALLS:
+        # Boolean-returning checks only guard when tested inside a conditional/assert line (or GIR-only mock without source text).
+        return (not code_line) or bool(re.match(r"^\s*(?:if|elif|assert|while|unless)\b", code_line))
     return (
         short in _GUARD_CALL_EXACT
         or short_norm in _GUARD_CALL_EXACT
@@ -508,10 +535,16 @@ def _method_decorator_guards(
         return []
     fp = resolve_file_path(loader, uid)
     out: list[dict[str, Any]] = []
+    class_attrs_by_cid = {
+        int(r.stmt_id): _split_method_attrs(getattr(r, "attrs", ""))
+        for r in sh
+        if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND
+    }
     for row in sh:
         if int(getattr(row, "stmt_id", -1)) != mid:
             continue
-        attrs = _split_method_attrs(getattr(row, "attrs", ""))
+        sc_id = int(getattr(row, "scope_id", -1))
+        attrs = list(dict.fromkeys([*_split_method_attrs(getattr(row, "attrs", "")), *class_attrs_by_cid.get(sc_id, ())]))
         ln = safe_line(loader.get_stmt_gir(mid))
         for dec in attrs:
             if _AUTH_GUARD_RE.search(dec):
@@ -721,13 +754,29 @@ def extract_cfg_guards_for_stmt(
     if cached_dom is None:
         return dec_guards
     g, idom = cached_dom
-    if sid not in g or sid not in idom:
+    if sid not in g:
         return dec_guards
+    if sid not in idom:
+        # Disconnected block (e.g., except/finally handler): compute dominators from its component's zero-in entries.
+        zero_in = [n for n in g.nodes() if g.in_degree(n) == 0 and n != _VIRTUAL_ENTRY]
+        if not zero_in:
+            return dec_guards
+        g2 = g.copy()
+        if _VIRTUAL_ENTRY not in g2:
+            g2.add_node(_VIRTUAL_ENTRY)
+        for e in zero_in:
+            g2.add_edge(_VIRTUAL_ENTRY, e)
+        try:
+            idom = nx.immediate_dominators(g2, _VIRTUAL_ENTRY)
+            g = g2
+        except nx.NetworkXError:
+            return dec_guards
+        if sid not in idom:
+            return dec_guards
 
     target_stmt = loader.get_stmt_gir(sid)
     target_fp = resolve_file_path(loader, loader.convert_stmt_id_to_unit_id(sid)) if target_stmt is not None else ""
-    target_ln = safe_line(target_stmt) if target_stmt is not None else None
-    target_code = cached_source_line(target_fp, target_ln, line_cache)
+    target_code = cached_stmt_source(target_fp, target_stmt, line_cache) if target_stmt is not None else ""
     target_idents = _extract_idents(target_code)
 
     dom_chain: list[int] = []
@@ -751,26 +800,29 @@ def extract_cfg_guards_for_stmt(
         op = str(getattr(d_stmt, "operation", "") or "")
         fp = resolve_file_path(loader, loader.convert_stmt_id_to_unit_id(d))
         ln = safe_line(d_stmt)
-        if op in ("if_stmt", "switch_stmt"):
-            t_succs = [s for s in g.successors(d) if _edge_weight_int(g.get_edge_data(d, s)) == if_true]
-            f_succs = [s for s in g.successors(d) if _edge_weight_int(g.get_edge_data(d, s)) == if_false]
-            if not (t_succs and f_succs):
-                continue
-            rt = _can_reach(g, t_succs, sid, blocked=d)
-            rf = _can_reach(g, f_succs, sid, blocked=d)
-            if rt == rf:
-                continue
-            branch = "true" if rt else "false"
+        if op in ("if_stmt", "switch_stmt", "assert_stmt"):
+            if op in ("if_stmt", "switch_stmt"):
+                t_succs = [s for s in g.successors(d) if _edge_weight_int(g.get_edge_data(d, s)) == if_true]
+                f_succs = [s for s in g.successors(d) if _edge_weight_int(g.get_edge_data(d, s)) == if_false]
+                if not (t_succs and f_succs):
+                    continue
+                rt = _can_reach(g, t_succs, sid, blocked=d)
+                rf = _can_reach(g, f_succs, sid, blocked=d)
+                if rt == rf:
+                    continue
+                branch = "true" if rt else "false"
+            else:
+                branch = "assert"
             key = (fp, ln, "cfg_branch_guard", branch)
             if key in seen_keys:
                 continue
             seen_keys.add(key)
-            code = cached_source_line(fp, ln, line_cache)
+            code = cached_stmt_source(fp, d_stmt, line_cache)
             cond = get_gir_str(d_stmt)
             guard_text = code or cond
-            has_sec = bool(_SECURITY_GUARD_RE.search(guard_text))
+            has_sec = bool(_SECURITY_GUARD_RE.search(guard_text) or _PATH_PREFIX_GUARD_RE.search(guard_text))
             is_auth = bool(_AUTH_GUARD_RE.search(guard_text))
-            has_non_auth_sec = bool(_NON_AUTH_SEC_RE.search(guard_text))
+            has_non_auth_sec = bool(_NON_AUTH_SEC_RE.search(guard_text) or _PATH_PREFIX_GUARD_RE.search(guard_text))
             relevant = is_auth or not target_idents or bool(_extract_idents(guard_text) & target_idents)
             guard_entry: dict[str, Any] = {
                 "file_path": fp, "line": ln, "stmt_id": int(d),
@@ -780,9 +832,10 @@ def extract_cfg_guards_for_stmt(
             }
             if is_auth and not has_non_auth_sec:
                 guard_entry["guard_scope"] = "access_control"
+            guard_entry["is_security_guard"] = _guard_applies_to_vuln(guard_entry, vuln_type)
             guards.append(guard_entry)
         else:
-            call_code = cached_source_line(fp, ln, line_cache)
+            call_code = cached_stmt_source(fp, d_stmt, line_cache)
             direct_guard = _is_guard_call_stmt(d_stmt, call_code)
             callee_scope = ""
             if not direct_guard:
@@ -814,13 +867,15 @@ def extract_cfg_guards_for_stmt(
                 }
                 if call_scope:
                     call_entry["guard_scope"] = call_scope
+                call_entry["is_security_guard"] = _guard_applies_to_vuln(call_entry, vuln_type)
                 guards.append(call_entry)
     return guards
 
 
 def format_guards_rel(loader: Any, guards: list[dict[str, Any]], root_dir: str) -> list[dict[str, Any]]:
-    return [
-        {
+    out: list[dict[str, Any]] = []
+    for g in guards:
+        entry: dict[str, Any] = {
             "file": rel_path(str(g.get("file_path") or ""), root_dir),
             "line": g.get("line"),
             "kind": g.get("kind"),
@@ -828,8 +883,151 @@ def format_guards_rel(loader: Any, guards: list[dict[str, Any]], root_dir: str) 
             "is_security_guard": bool(g.get("is_security_guard", False)),
             "code": g.get("code") or g.get("condition") or "",
         }
-        for g in guards
-    ]
+        if g.get("guard_scope"):
+            entry["guard_scope"] = g["guard_scope"]
+        out.append(entry)
+    return out
+
+
+_GENERIC_BASE_NAMES = frozenset({
+    "", "virtual_parent", "object", "type", "ABC", "ABCMeta", "Exception", "BaseException",
+    "Protocol", "Generic", "NamedTuple", "TypedDict", "Enum",
+})
+_CLASS_BASES_PY_RE = re.compile(r"^\s*class\s+[A-Za-z_]\w*\s*\(([^)]+)\)", re.DOTALL)
+_CLASS_BASES_EXTENDS_RE = re.compile(
+    r"\b(?:class|interface)\s+[A-Za-z_\\][\w\\]*(?:\s+extends\s+([^{;]+?))?(?:\s+implements\s+([^{;]+?))?\s*(?:\{|$)",
+    re.DOTALL,
+)
+_CLASS_BASES_RUBY_RE = re.compile(r"^\s*class\s+[A-Za-z_][\w:]*\s*<\s*([A-Za-z_][\w:]*)")
+_WEB_PARAM_TYPE_RE = re.compile(
+    r"\b(?:HttpRequest|Request|ResponseWriter|GinContext|EchoContext|ServerRequest|WebRequest|Context)\b"
+)
+
+
+def _valid_base_name(raw: Any) -> str:
+    sn = str(raw or "").strip()
+    if not sn or sn.startswith("%") or sn in _GENERIC_BASE_NAMES:
+        return ""
+    return sn
+
+
+def _parse_class_header_bases(fp: str, ln: int, line_cache: dict[str, list[str]]) -> set[str]:
+    lines = line_cache.get(fp)
+    if lines is None:
+        try:
+            with open(fp, encoding="utf-8", errors="replace") as fh:
+                lines = fh.read().splitlines()
+        except OSError:
+            lines = []
+        line_cache[fp] = lines
+    if ln < 1 or ln > len(lines):
+        return set()
+    chunk = "\n".join(lines[ln - 1:min(len(lines), ln + 5)])
+    first = lines[ln - 1]
+    out: set[str] = set()
+    m_py = _CLASS_BASES_PY_RE.match(chunk)
+    if m_py:
+        for part in m_py.group(1).split(","):
+            seg = part.strip()
+            if not seg or "=" in seg or seg.startswith("*"):
+                continue
+            bn = _valid_base_name(seg.split("[", 1)[0])
+            if bn and "(" not in bn:
+                out.add(bn)
+        return out
+    m_rb = _CLASS_BASES_RUBY_RE.match(first)
+    if m_rb:
+        bn = _valid_base_name(m_rb.group(1))
+        if bn:
+            out.add(bn)
+        return out
+    m_ex = _CLASS_BASES_EXTENDS_RE.search(chunk)
+    if m_ex and (m_ex.group(1) or m_ex.group(2)):
+        for grp in (m_ex.group(1), m_ex.group(2)):
+            if not grp:
+                continue
+            for part in grp.split(","):
+                bn = _valid_base_name(part.split("<", 1)[0].strip().lstrip("\\"))
+                if bn and "(" not in bn:
+                    out.add(bn)
+    return out
+
+
+def class_base_names(
+    loader: Any,
+    class_id: int,
+    *,
+    type_graph_cache: dict[int, set[str]] | None = None,
+    fp: str = "",
+    line_cache: dict[str, list[str]] | None = None,
+    transitive: bool = True,
+) -> frozenset[str]:
+    """Return base class names (direct + transitive, filtering %vv* temps) with multi-line header fallback."""
+    if class_id <= 0:
+        return frozenset()
+    tg_edges: dict[int, set[int]] = {}
+    tg = loader_get(loader, "get_type_graph") if hasattr(loader, "get_type_graph") else None
+    graph = getattr(tg, "graph", None) if tg is not None else None
+    if type_graph_cache is not None and -1 not in type_graph_cache:
+        type_graph_cache[-1] = set()
+        if graph is not None and graph.number_of_edges() > 0:
+            for child_id, parent_id, data in graph.edges(data=True):
+                edge = data.get("weight") if isinstance(data, dict) else data
+                bn = _valid_base_name(getattr(edge, "parent_name", ""))
+                if bn:
+                    type_graph_cache.setdefault(int(child_id), set()).add(bn)
+                if isinstance(parent_id, int) and parent_id > 0:
+                    tg_edges.setdefault(int(child_id), set()).add(int(parent_id))
+    elif graph is not None and transitive and graph.number_of_edges() > 0:
+        for child_id, parent_id, _data in graph.edges(data=True):
+            if isinstance(parent_id, int) and parent_id > 0:
+                tg_edges.setdefault(int(child_id), set()).add(int(parent_id))
+
+    lc = line_cache if line_cache is not None else {}
+    names: set[str] = set()
+    visited: set[int] = set()
+    stack: list[tuple[int, int]] = [(int(class_id), 0)]
+    while stack:
+        cid, depth = stack.pop()
+        if cid in visited or depth > 8:
+            continue
+        visited.add(cid)
+        direct: set[str] = set()
+        if type_graph_cache is not None:
+            direct.update(bn for b in type_graph_cache.get(cid, ()) if (bn := _valid_base_name(b)))
+        elif graph is not None and graph.has_node(cid):
+            for _child_id, parent_id, data in graph.out_edges(cid, data=True):
+                edge = data.get("weight") if isinstance(data, dict) else data
+                bn = _valid_base_name(getattr(edge, "parent_name", ""))
+                if bn:
+                    direct.add(bn)
+                if transitive and isinstance(parent_id, int) and parent_id > 0:
+                    tg_edges.setdefault(cid, set()).add(int(parent_id))
+        if not direct:
+            cstmt = loader_get(loader, "get_stmt_gir", cid)
+            raw_supers = getattr(cstmt, "supers", None) if cstmt is not None else None
+            if raw_supers:
+                items = _split_method_attrs(raw_supers) if isinstance(raw_supers, str) else list(raw_supers) if isinstance(raw_supers, (list, tuple, set)) else []
+                for s in items:
+                    bn = _valid_base_name(s)
+                    if bn:
+                        direct.add(bn)
+            if not direct and cstmt is not None:
+                c_fp = fp if cid == int(class_id) else resolve_file_path(loader, loader_get(loader, "convert_stmt_id_to_unit_id", cid))
+                ln = safe_line(cstmt)
+                if c_fp and ln:
+                    direct.update(_parse_class_header_bases(c_fp, ln, lc))
+        names.update(direct)
+        if not transitive:
+            break
+        for pid in tg_edges.get(cid, ()):
+            if pid not in visited:
+                stack.append((pid, depth + 1))
+        if graph is not None and graph.has_node(cid):
+            for _c, pid in graph.out_edges(cid):
+                if isinstance(pid, int) and pid > 0 and pid not in visited:
+                    stack.append((pid, depth + 1))
+    return frozenset(names)
 
 
 def is_web_handler_method(
@@ -839,8 +1037,9 @@ def is_web_handler_method(
     cache: dict[int, bool] | None = None,
     sh_cache: dict[int, tuple[Any, ...]] | None = None,
     line_cache: dict[str, list[str]] | None = None,
+    type_graph_cache: dict[int, set[str]] | None = None,
 ) -> bool:
-    """Return True if method carries a web route decorator or a positional HTTP request parameter."""
+    """Return True if method carries a web route decorator, HTTP request param, or Web handler base class."""
     if mid is None or int(mid) <= 0:
         return False
     imid = int(mid)
@@ -849,30 +1048,47 @@ def is_web_handler_method(
     is_web = False
     raw_uid = loader_get(loader, "convert_stmt_id_to_unit_id", imid)
     uid = int(raw_uid) if raw_uid is not None else -1
+    fp = resolve_file_path(loader, uid) if uid >= 0 else ""
+    mname = ""
+    enclosing_cid = -1
     if uid >= 0:
         sh = _cached_scope_hierarchy(loader, uid, sh_cache)
+        unit_classes = {
+            int(r.stmt_id) for r in sh if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND
+        }
         for row in sh:
             if int(getattr(row, "stmt_id", -1)) == imid:
+                mname = str(getattr(row, "name", "") or "").strip()
+                sc_id = int(getattr(row, "scope_id", -1))
+                if sc_id in unit_classes:
+                    enclosing_cid = sc_id
                 attrs = _split_method_attrs(getattr(row, "attrs", ""))
                 if any(_WEB_ROUTE_DEC_RE.search(a.split("(", 1)[0].split(":", 1)[0].strip()) for a in attrs):
                     is_web = True
                 break
+    if not is_web and enclosing_cid > 0 and mname and not mname.startswith(("_", "%")):
+        if mname.lower() in _WEB_HTTP_METHOD_NAMES:
+            bases = class_base_names(loader, enclosing_cid, type_graph_cache=type_graph_cache, fp=fp, line_cache=line_cache)
+            if any(_WEB_HANDLER_BASE_RE.search(re.split(r"[.:\\]", b)[-1]) for b in bases):
+                is_web = True
     if not is_web:
-        fp = resolve_file_path(loader, uid) if uid >= 0 else ""
         sids = list(loader_get(loader, "convert_method_id_to_stmt_ids", imid, default=()))
         p_idx = 0
-        for sid in sids[:16]:
+        for sid in sids:
             st = loader_get(loader, "get_stmt_gir", int(sid))
             if st is None or str(getattr(st, "operation", "") or "") != "parameter_decl":
+                if p_idx > 0:
+                    break
                 continue
             pname = str(getattr(st, "name", "") or "").strip().lower()
             if pname in ("self", "cls", "this", "%this", ""):
                 continue
-            if is_web_param_decl(st, fp, line_cache, p_idx):
+            ptype = str(getattr(st, "data_type", "") or "").strip()
+            if (ptype and _WEB_PARAM_TYPE_RE.search(ptype)) or is_web_param_decl(st, fp, line_cache, p_idx):
                 is_web = True
                 break
             p_idx += 1
-            if p_idx > 1:
+            if p_idx > 2:
                 break
     if cache is not None:
         cache[imid] = is_web
@@ -989,7 +1205,12 @@ def enrich_flow_with_guards(
         else "explicit_source"
     )
     src_mid = loader_get(loader, "convert_stmt_id_to_method_id", int(src_sid)) if src_sid else None
-    is_web = is_web_handler_method(loader, src_mid, cache=web_cache, sh_cache=sh_cache, line_cache=line_cache)
+    sink_mid = loader_get(loader, "convert_stmt_id_to_method_id", int(sink_sid)) if sink_sid else None
+    tg_cache: dict[int, set[str]] = {}
+    is_web = (
+        is_web_handler_method(loader, src_mid, cache=web_cache, sh_cache=sh_cache, line_cache=line_cache, type_graph_cache=tg_cache)
+        or is_web_handler_method(loader, sink_mid, cache=web_cache, sh_cache=sh_cache, line_cache=line_cache, type_graph_cache=tg_cache)
+    )
     sink_recv = str(getattr(sink_stmt, "receiver", "") or "").strip() if sink_stmt is not None else ""
     sink_name = str(getattr(sink_stmt, "name", "") or "").strip() if sink_stmt is not None else ""
     sink_label = f"{sink_recv}.{sink_name}" if sink_recv and not sink_recv.startswith("%") else sink_name
@@ -1016,21 +1237,3 @@ def enrich_flow_with_guards(
     out["source_kind"] = source_kind
     out["confidence"] = confidence
     return out
-
-
-
-
-from lian.taint.redos_analysis import (  # noqa: E402,F401
-    _extract_first_arg_literal,
-    _has_catastrophic_backtracking,
-)
-from lian.taint.sink_scanner import (  # noqa: E402,F401
-    _classify_sink_stmt,
-    _is_const_sql_call,
-    _load_sink_tables,
-    _unit_lang,
-    extract_unguarded_sinks,
-    has_shell_exec_risk,
-    match_safe_flag,
-    sink_short_names_for_lang,
-)

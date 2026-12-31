@@ -9,7 +9,10 @@ from typing import Any
 
 from lian.config.constants import LIAN_SYMBOL_KIND
 from lian.taint.guard_analysis import (
+    _WEB_HANDLER_BASE_RE,
+    _WEB_HTTP_METHOD_NAMES,
     _split_method_attrs,
+    class_base_names,
     is_test_file_path,
     loader_get,
     matches_target_file,
@@ -44,16 +47,22 @@ _GENERIC_CALL_NOISE = frozenset({
 _SECURITY_PARITY_RE = re.compile(
     r"(auth|login|perm|admin|staff|csrf|role|policy|verify|"
     r"sanitiz|escap|quote|safe|guard|forbid|deny|throttle|rate_?limit|"
-    r"acl|chown|chmod|umask|token|secret|secur|protect|priv|access_?control|restrict|"
-    r"header|xframe|csp|cors|origin|cookie|samesite|httponly|content_?disposition|"
+    r"acl|chown|chmod|umask|(?:csrf|auth|access|session|api|secret|refresh|reset|bearer|jwt|oauth)_?token|"
+    r"secret|secur|protect|priv(?:ilege|ate)|access_?control|restrict|"
+    r"secure_?header|xframe|csp|cors|same_?origin|allowed_?origin|samesite|httponly|content_?disposition|"
     r"check_(?:auth|perm|access|origin|path|csrf|token|role|admin|owner|user|signature)|"
     r"validate_(?:auth|perm|access|origin|path|url|host|token|csrf|signature|redirect))",
     re.IGNORECASE,
 )
 _DECORATOR_SEC_RE = re.compile(
-    r"(\.tools\.|required|controller|permission|auth|login|csrf|secure|header|limit|throttle)",
+    r"(\.tools\.|required|permission|auth|login|csrf|secure|header|rate_?limit|throttle)",
     re.IGNORECASE,
 )
+_WRAPPER_FUNC_NAMES = frozenset({"wrapper", "decorated", "inner", "decorator", "_wrapper", "_decorated"})
+
+
+def _norm_dec_key(attr: str) -> str:
+    return str(attr or "").split(":", 1)[0].split("(", 1)[0].strip()
 _PERSIST_CREATE_CALLS = frozenset({
     "_setObject", "setObject", "makedirs", "mkdir", "mkstemp", "mkdtemp",
     "write_bytes", "write_text",
@@ -102,6 +111,9 @@ def _collect_class_calls(loader: Any, method_ids: list[int]) -> set[str]:
     return calls
 
 
+_FALSY_LITERAL_VALS = frozenset({"false", "0", "none", "null", "nil", '""', "''"})
+
+
 def _collect_class_security_fields(loader: Any, class_id: int, method_list: list[tuple[str, int]]) -> set[str]:
     sec_fields: set[str] = set()
     for fid in loader_get(loader, "convert_class_id_to_field_ids", class_id, default=()):
@@ -117,11 +129,18 @@ def _collect_class_security_fields(loader: Any, class_id: int, method_list: list
             if stmt is None:
                 continue
             op = str(getattr(stmt, "operation", "") or "")
-            if op not in ("field_write", "assign_stmt"):
-                continue
-            fname = str(getattr(stmt, "field", None) or getattr(stmt, "target", None) or "").strip()
-            if fname and _SECURITY_PARITY_RE.search(fname):
-                sec_fields.add(fname)
+            if op in ("field_write", "assign_stmt"):
+                rhs_val = str(getattr(stmt, "source", None) or getattr(stmt, "operand", None) or "").strip().lower()
+                if rhs_val in _FALSY_LITERAL_VALS:
+                    continue
+                fname = str(getattr(stmt, "field", None) or getattr(stmt, "target", None) or "").strip()
+                if fname and _SECURITY_PARITY_RE.search(fname):
+                    sec_fields.add(fname)
+            elif op == "record_write":
+                key = str(getattr(stmt, "key", None) or "").strip().strip("'\"")
+                val = str(getattr(stmt, "value", None) or "").strip().lower()
+                if key and val not in _FALSY_LITERAL_VALS and _is_sec_trait(key):
+                    sec_fields.add(key)
     return sec_fields
 
 
@@ -210,7 +229,7 @@ def _extract_persistence_security_parity(
 
 
 _ROUTE_DECORATOR_RE = re.compile(
-    r"(?:^|\.)(?:route|get|post|put|patch|delete|api_view|endpoint|handler|view)$",
+    r"(?:^|\.)(?:route|get|post|put|patch|delete|api_view|endpoint|handler|view|expose|action)$",
     re.IGNORECASE,
 )
 _ROUTE_PARAM_NAMES = frozenset({"request", "req", "ctx", "res", "http_request"})
@@ -229,8 +248,10 @@ def _extract_function_route_parity(
     min_ratio: float = 0.6,
     max_diffs: int = 6,
 ) -> list[dict[str, Any]]:
-    """Detect missing security decorators or checks across sibling module-level route handlers."""
+    """Detect missing security decorators or checks across sibling route functions and class-based handler methods."""
     funcs: list[dict[str, Any]] = []
+    tg_cache: dict[int, set[str]] = {}
+    line_cache: dict[str, list[str]] = {}
     for unit_id in loader.get_all_unit_ids():
         fp = resolve_file_path(loader, unit_id)
         if not fp or is_test_file_path(fp, root_dir):
@@ -238,50 +259,92 @@ def _extract_function_route_parity(
         sh = loader_get(loader, "get_unit_scope_hierarchy", unit_id, default=())
         if not sh:
             continue
-        unit_classes = {int(r.stmt_id) for r in sh if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND}
+        class_names: dict[int, str] = {}
+        class_sec_attrs: dict[int, set[str]] = {}
+        class_is_web: dict[int, bool] = {}
+        class_bases: dict[int, set[str]] = {}
+        methods_by_scope: dict[int, list[tuple[str, int]]] = {}
+        for r in sh:
+            if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.METHOD_KIND:
+                methods_by_scope.setdefault(int(getattr(r, "scope_id", -1)), []).append(
+                    (str(getattr(r, "name", "") or "").strip(), int(r.stmt_id))
+                )
+        for r in sh:
+            if getattr(r, "scope_kind", None) == LIAN_SYMBOL_KIND.CLASS_KIND:
+                cid = int(r.stmt_id)
+                class_names[cid] = str(getattr(r, "name", "") or "").strip()
+                sec_set = {a for a in _split_attrs(getattr(r, "attrs", "")) if _is_sec_trait(a)}
+                sec_set.update(_collect_class_security_fields(loader, cid, methods_by_scope.get(cid, [])))
+                class_sec_attrs[cid] = sec_set
+                bases = class_base_names(loader, cid, type_graph_cache=tg_cache, fp=fp, line_cache=line_cache)
+                short_bases = {re.split(r"[.:\\]", b)[-1] for b in bases if b and b not in _GENERIC_BASES}
+                class_bases[cid] = {sb for sb in short_bases if sb and sb not in _GENERIC_BASES}
+                class_is_web[cid] = any(_WEB_HANDLER_BASE_RE.search(b) for b in class_bases[cid])
         rel = rel_path(fp, root_dir)
         dpath = os.path.dirname(fp.replace("\\", "/"))
         for row in sh:
             if getattr(row, "scope_kind", None) != LIAN_SYMBOL_KIND.METHOD_KIND:
                 continue
             sc_id = int(getattr(row, "scope_id", -1))
-            if sc_id in unit_classes:
-                continue
+            in_class = sc_id in class_names
             mid = int(row.stmt_id)
             fname = str(getattr(row, "name", "") or "").strip()
-            if not fname or fname.startswith("%") or fname.startswith("_"):
+            if not fname or fname.startswith("%") or fname.startswith("_") or fname.lower() in _WRAPPER_FUNC_NAMES:
                 continue
             attrs = _split_attrs(getattr(row, "attrs", ""))
-            has_route_dec = any(_ROUTE_DECORATOR_RE.search(a.split("(", 1)[0].split(":", 1)[0].strip()) for a in attrs)
+            has_route_dec = any(_ROUTE_DECORATOR_RE.search(_norm_dec_key(a)) for a in attrs)
             has_req_param = False
-            sids = list(loader_get(loader, "convert_method_id_to_stmt_ids", mid, default=()))
-            for sid in sids[:12]:
-                st = loader.get_stmt_gir(int(sid))
-                if st is None or str(getattr(st, "operation", "") or "") != "parameter_decl":
+            if not in_class and not has_route_dec:
+                sids = list(loader_get(loader, "convert_method_id_to_stmt_ids", mid, default=()))
+                for sid in sids[:12]:
+                    st = loader.get_stmt_gir(int(sid))
+                    if st is None or str(getattr(st, "operation", "") or "") != "parameter_decl":
+                        continue
+                    pname = str(getattr(st, "name", "") or "").strip().lower()
+                    if pname in _ROUTE_PARAM_NAMES:
+                        has_req_param = True
+                        break
+            if in_class:
+                is_cls_route = has_route_dec or (class_is_web.get(sc_id, False) and fname.lower() in _WEB_HTTP_METHOD_NAMES)
+                if not is_cls_route:
                     continue
-                pname = str(getattr(st, "name", "") or "").strip().lower()
-                if pname in _ROUTE_PARAM_NAMES:
-                    has_req_param = True
-                    break
-            if not (has_route_dec or has_req_param):
-                continue
+                sec_attrs = {_norm_dec_key(a) for a in attrs if _is_sec_trait(a)} | {_norm_dec_key(a) for a in class_sec_attrs.get(sc_id, set())}
+                display_name = f"{class_names[sc_id]}.{fname}" if class_names[sc_id] else fname
+                label_kind = "route"
+            else:
+                if not (has_route_dec or has_req_param):
+                    continue
+                sec_attrs = {_norm_dec_key(a) for a in attrs if _is_sec_trait(a)}
+                display_name = fname
+                label_kind = "func"
             funcs.append({
                 "mid": mid,
                 "name": fname,
+                "display": display_name,
+                "kind": label_kind,
+                "cls_key": (fp, sc_id) if in_class else None,
+                "bases": class_bases.get(sc_id, set()) if in_class else set(),
                 "file": fp,
                 "rel": rel,
                 "dir": dpath,
-                "attrs": {a for a in attrs if _is_sec_trait(a)},
+                "attrs": sec_attrs,
                 "has_route_dec": has_route_dec,
             })
 
     if len(funcs) < min_siblings + 1:
         return []
 
+    by_class: dict[tuple[str, int], list[dict[str, Any]]] = {}
     by_file: dict[str, list[dict[str, Any]]] = {}
+    by_base: dict[str, list[dict[str, Any]]] = {}
     by_dir: dict[str, list[dict[str, Any]]] = {}
     for f in funcs:
-        by_file.setdefault(f["file"], []).append(f)
+        if f["cls_key"] is not None:
+            by_class.setdefault(f["cls_key"], []).append(f)
+            for bname in f["bases"]:
+                by_base.setdefault(bname, []).append(f)
+        else:
+            by_file.setdefault(f["file"], []).append(f)
         by_dir.setdefault(f["dir"], []).append(f)
 
     call_cache: dict[int, set[str]] = {}
@@ -293,7 +356,7 @@ def _extract_function_route_parity(
 
     out: list[dict[str, Any]] = []
     seen_targets: set[int] = set()
-    for grp_kind, grp_map in (("file", by_file), ("dir", by_dir)):
+    for grp_kind, grp_map in (("class", by_class), ("file", by_file), ("base", by_base), ("dir", by_dir)):
         for gkey, members in sorted(grp_map.items()):
             if len(members) < min_siblings + 1:
                 continue
@@ -302,10 +365,14 @@ def _extract_function_route_parity(
                     continue
                 if tf["name"].lower() in _PUBLIC_ROUTE_NAMES:
                     continue
-                peers = [p for p in members if p["mid"] != tf["mid"] and p["name"].lower() not in _PUBLIC_ROUTE_NAMES]
+                peers = [
+                    p for p in members
+                    if p["mid"] != tf["mid"]
+                    and p["name"].lower() not in _PUBLIC_ROUTE_NAMES
+                    and (grp_kind != "base" or p["cls_key"] != tf["cls_key"])
+                ]
                 if len(peers) < min_siblings:
                     continue
-                seen_targets.add(tf["mid"])
                 thr = max(min_siblings, math.ceil(len(peers) * min_ratio))
                 t_calls = _sec_calls(tf["mid"])
                 attr_counts: dict[str, int] = {}
@@ -321,13 +388,14 @@ def _extract_function_route_parity(
                 m_calls = sorted((k for k, cnt in call_counts.items() if cnt >= thr), key=lambda x: (-call_counts[x], x))[:4]
                 if not (m_attrs or m_calls):
                     continue
-                label = tf["rel"] if grp_kind == "file" else rel_path(gkey, root_dir)
+                seen_targets.add(tf["mid"])
+                label = tf["rel"] if grp_kind in ("file", "class") else (gkey if grp_kind == "base" else rel_path(gkey, root_dir))
                 out.append({
                     "file": tf["rel"],
-                    "target_class": f"<func:{tf['name']}>",
+                    "target_class": f"<{tf['kind']}:{tf['display']}>",
                     "base_class": f"<peer_routes:{label}>",
                     "sibling_count": len(peers),
-                    "sample_siblings": sorted(f"{p['rel']}:{p['name']}" for p in peers)[:4],
+                    "sample_siblings": sorted(f"{p['rel']}:{p['display']}" for p in peers)[:4],
                     "missing_common_attrs": m_attrs,
                     "missing_common_methods": [],
                     "missing_common_calls": m_calls,
@@ -380,13 +448,17 @@ def extract_gir_sibling_parity(
                 class_methods[cid] = mlist
 
     persist_diffs = _extract_persistence_security_parity(loader, targets_norm, root_dir, min_siblings=min_siblings)
-    route_diffs = _extract_function_route_parity(loader, targets_norm, root_dir)
+    route_diffs = _extract_function_route_parity(
+        loader, targets_norm, root_dir, min_siblings=min_siblings, min_ratio=min_ratio, max_diffs=max_diffs,
+    )
     if not class_meta:
         return (persist_diffs + route_diffs)[:max_diffs]
 
     groups: dict[str, tuple[str, list[int]]] = {}
     direct_parent_ids: dict[int, set[int]] = {}
     direct_child_ids: dict[int, set[int]] = {}
+    tg_cache: dict[int, set[str]] = {}
+    line_cache: dict[str, list[str]] = {}
     if hasattr(loader, "get_type_graph"):
         graph = getattr(loader_get(loader, "get_type_graph"), "graph", None)
         if graph is not None and graph.number_of_edges() > 0:
@@ -394,20 +466,36 @@ def extract_gir_sibling_parity(
                 cid = int(child_id)
                 if cid not in class_meta:
                     continue
-                edge = data.get("weight") if isinstance(data, dict) else data
-                pname = str(getattr(edge, "parent_name", "") or "").strip()
-                if pname in _GENERIC_BASES:
-                    continue
-                class_meta[cid]["bases"].add(pname)
                 if isinstance(parent_id, int) and parent_id in class_meta and parent_id != cid:
                     direct_parent_ids.setdefault(cid, set()).add(int(parent_id))
                     direct_child_ids.setdefault(int(parent_id), set()).add(cid)
+                edge = data.get("weight") if isinstance(data, dict) else data
+                pname = str(getattr(edge, "parent_name", "") or "").strip()
+                if not pname or pname.startswith("%") or pname in _GENERIC_BASES:
+                    continue
+                class_meta[cid]["bases"].add(pname)
                 if _SECURITY_PARITY_RE.search(pname):
                     class_meta[cid]["attrs"].add(pname)
                 key = f"id:{parent_id}" if (isinstance(parent_id, int) and parent_id > 0) else f"name:{pname}"
                 groups.setdefault(key, (pname, []))
                 if cid not in groups[key][1]:
                     groups[key][1].append(cid)
+    # Recover real base class names for classes whose type_graph edges were unresolved %vv* temps.
+    for cid, meta in class_meta.items():
+        if meta["bases"]:
+            continue
+        recovered = class_base_names(loader, cid, type_graph_cache=tg_cache, fp=meta["file"], line_cache=line_cache, transitive=False)
+        for bname in recovered:
+            if bname in _GENERIC_BASES:
+                continue
+            meta["bases"].add(bname)
+            if _SECURITY_PARITY_RE.search(bname):
+                meta["attrs"].add(bname)
+            short_b = re.split(r"[.:\\]", bname)[-1]
+            key = f"name:{short_b}"
+            groups.setdefault(key, (short_b, []))
+            if cid not in groups[key][1]:
+                groups[key][1].append(cid)
 
     ancestors_ids: dict[int, set[int]] = {}
     ancestors_names: dict[int, set[str]] = {}
@@ -513,8 +601,6 @@ def extract_gir_sibling_parity(
             req_sibs = max(min_siblings, 3) if is_pdir else min_siblings
             if len(sibs) < req_sibs:
                 continue
-            if not is_pdir:
-                matched_narrow_cids.add(cid)
             thr = max(req_sibs, math.ceil(len(sibs) * min_ratio))
             tsig, ssigs = _sig(cid), [_sig(s) for s in sibs]
             m_attrs = _missing(tsig["attrs"], [s["attrs"] for s in ssigs], thr, sec_only=is_dir)
@@ -527,10 +613,13 @@ def extract_gir_sibling_parity(
                 if len(sibs) < 3:
                     continue
                 strong = max(3, math.ceil(len(sibs) * 0.8))
+                m_attrs = _missing(tsig["attrs"], [s["attrs"] for s in ssigs], strong)
                 m_meths = _missing(tsig["methods"], [s["methods"] for s in ssigs], strong)
                 m_calls = _missing(tsig["calls"], [s["calls"] for s in ssigs], strong)
                 if not (m_attrs or m_meths or m_calls):
                     continue
+            if not is_pdir:
+                matched_narrow_cids.add(cid)
             pkey = (cid, tuple(m_attrs), tuple(m_meths), tuple(m_calls))
             if pkey in seen_payloads:
                 continue

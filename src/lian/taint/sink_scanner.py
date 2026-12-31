@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import functools
 import os
 import re
@@ -45,8 +46,11 @@ from lian.taint.guard_analysis import (
     unit_has_db_context,
 )
 from lian.taint.redos_analysis import (
+    _extract_arg_literal,
     _extract_first_arg_literal,
     _has_catastrophic_backtracking,
+    _split_call_args,
+    extract_unit_str_constants,
 )
 from lian.taint.rule_manager import RuleManager
 
@@ -133,30 +137,60 @@ def _unit_lang(loader: Any, unit_id: int, file_path: str) -> str:
     return lang or _EXT_TO_LANG.get(os.path.splitext(file_path)[1].lower(), "")
 
 
-def _is_const_sql_call(code_line: str) -> bool:
-    """Return True if a SQL execution line passes a pure constant string literal (parameterized query)."""
+_ORM_SAFE_QUERY_RE = re.compile(
+    r"^\s*(?:select|delete|update|insert)\s*\(|^[A-Za-z_][\w.]*\.(?:select|delete|update|insert)\s*\(",
+    re.IGNORECASE,
+)
+_RAW_SQL_CALL_RE = re.compile(r"\b(?:RawSQL|text|literal_column|sqlalchemy\.text)\s*\(")
+_SAFE_INTERNAL_REDIRECT_RE = re.compile(
+    r"\b(?:url_for|cherrypy\.url|reverse|reverse_lazy)\s*\(\s*[rubRUB]{0,2}['\"][^'\"]+['\"]",
+)
+_EXT_TRUE_RE = re.compile(r"\b_external\s*=\s*True\b")
+
+
+def is_safe_internal_redirect(code_text: str) -> bool:
+    """Return True if a redirect target is built from an internal route helper with a constant route name."""
+    if not code_text or _EXT_TRUE_RE.search(code_text):
+        return False
+    return bool(_SAFE_INTERNAL_REDIRECT_RE.search(code_text))
+
+
+def _is_const_sql_call(
+    code_line: str,
+    short_name: str = "",
+    arg_index: int = 0,
+    const_map: dict[str, str] | None = None,
+) -> bool:
+    """Return True if a SQL execution call passes a pure constant SQL string (parameterized) or typed ORM builder."""
     if not code_line:
         return False
-    # Reject obvious dynamic interpolation/concatenation/formatting
-    if re.search(r"""\b(?:fmt\.Sprintf|Sprintf|format\s*\(|f["']|\$\{)""", code_line):
+    fn_name = short_name
+    args = _split_call_args(code_line, fn_name) if fn_name else []
+    if not args:
+        m_fn = re.search(r"\b([A-Za-z_]\w*)\s*\(", code_line)
+        if m_fn:
+            fn_name = m_fn.group(1)
+            args = _split_call_args(code_line, fn_name)
+    if not args or arg_index >= len(args):
         return False
-    if re.search(r"""["'`][^"'`]*["'`]\s*\+|\+\s*["'`]""", code_line):
+    sql_arg = args[arg_index].strip()
+    if not sql_arg:
         return False
-    if re.search(r"""["'][^"']*["']\s*%\s*[^)]""", code_line):
+    if _ORM_SAFE_QUERY_RE.match(sql_arg) and not _RAW_SQL_CALL_RE.search(sql_arg):
+        return True
+    is_lit, sql_body = _extract_arg_literal(code_line, fn_name, arg_index, const_map=const_map)
+    if not is_lit:
         return False
-    # Require a quoted SQL literal directly inside the call arguments
-    m_arg = re.search(r"""\(\s*(?:[A-Za-z_][\w.]*\s*,\s*)?(["'`])((?:\\.|(?!\1).)*)\1""", code_line)
-    if not m_arg:
+    if re.search(r"""(?<!\\)\$[A-Za-z_]""", sql_body) or "#{" in sql_body:
         return False
-    quote_ch, sql_body = m_arg.group(1), m_arg.group(2)
-    after = code_line[m_arg.end():]
-    if re.match(r"^\s*(?:%|\+|\.format\s*\()", after):
-        return False
-    if quote_ch == "`" and "${" in sql_body:
-        return False
-    if quote_ch == '"' and (re.search(r"""(?<!\\)\$[A-Za-z_]""", sql_body) or "#{" in sql_body):
-        return False
-    return bool(_SQL_FRAGMENT_RE.search(sql_body) or re.match(r"^\s*(?:CREATE|DROP|ALTER|PRAGMA|BEGIN|COMMIT|ROLLBACK|WITH)\b", sql_body, re.IGNORECASE))
+    return bool(
+        _SQL_FRAGMENT_RE.search(sql_body)
+        or re.match(
+            r"^\s*(?:SELECT\s+\d|SELECT\s+\w+\(|CREATE|DROP|ALTER|PRAGMA|BEGIN|COMMIT|ROLLBACK|WITH|REPLACE|UPSERT|MERGE|VACUUM|ATTACH|DETACH|SAVEPOINT|RELEASE|TRUNCATE|SET|SHOW|USE|VALUES)\b",
+            sql_body,
+            re.IGNORECASE,
+        )
+    )
 
 
 _SHELL_TRUE_RE = re.compile(r"""\bshell\s*[:=]\s*[Tt]rue\b""")
@@ -191,6 +225,19 @@ def sink_short_names_for_lang(
 
 
 
+def _has_bounded_second_positional_arg(code_line: str, short_name: str) -> bool:
+    """Return True if call passes a non-zero, non-None 2nd positional arg (e.g. decompress(data, limit))."""
+    args = _split_call_args(code_line, short_name)
+    if len(args) < 2:
+        return False
+    second = args[1].strip()
+    if not second or "=" in second:
+        return False
+    if second in ("None", "0", "-1", "null", "nil", "false", "False"):
+        return False
+    return True
+
+
 def match_safe_flag(code_line: str, safe_flags: list[str], *, allow_nofollow: bool = True) -> str:
     if not code_line or not safe_flags:
         return ""
@@ -198,10 +245,13 @@ def match_safe_flag(code_line: str, safe_flags: list[str], *, allow_nofollow: bo
         if flag == "shell=False":
             if has_shell_exec_risk(code_line):
                 continue
-            if re.search(r"""\bshell\s*=\s*False\b|\(\s*\[['"][^'"]+['"][^\]]*\]\s*\)""", code_line):
+            if re.search(r"""\bshell\s*=\s*False\b|\(\s*\[['"][^'"]+['"][^\]]*\]\s*(?:,[^)]*)?\)""", code_line):
                 return flag
         elif flag == "O_NOFOLLOW" and not allow_nofollow:
             continue
+        elif flag == "max_length":
+            if re.search(r"\bmax_length\s*=", code_line) or _has_bounded_second_positional_arg(code_line, "decompress"):
+                return flag
         else:
             s = str(flag)
             if not s:
@@ -217,6 +267,37 @@ def match_safe_flag(code_line: str, safe_flags: list[str], *, allow_nofollow: bo
     return ""
 
 
+def _stmt_call_span(
+    code_line: str,
+    stmt: Any,
+    *,
+    fp: str = "",
+    line_cache: dict[str, list[str]] | None = None,
+) -> str:
+    """Slice a single-line statement to its exact GIR column span using the RAW unstripped line."""
+    if not code_line or stmt is None:
+        return code_line
+    sr, er = getattr(stmt, "start_row", None), getattr(stmt, "end_row", None)
+    sc, ec = getattr(stmt, "start_col", None), getattr(stmt, "end_col", None)
+    if (
+        isinstance(sr, (int, float))
+        and isinstance(er, (int, float))
+        and isinstance(sc, (int, float))
+        and isinstance(ec, (int, float))
+        and int(sr) == int(er)
+        and "\n" not in code_line
+    ):
+        raw_line = code_line
+        if fp and line_cache is not None and fp in line_cache:
+            lines = line_cache[fp]
+            idx = int(sr)
+            if 0 <= idx < len(lines):
+                raw_line = lines[idx]
+        if 0 <= int(sc) < int(ec) <= len(raw_line):
+            return raw_line[int(sc):int(ec)]
+    return code_line
+
+
 def _classify_sink_stmt(
     stmt: Any,
     code_line: str,
@@ -224,6 +305,9 @@ def _classify_sink_stmt(
     lang: str = "python",
     has_db_context: bool = False,
     sink_tables: tuple[Any, ...] | None = None,
+    const_map: dict[str, str] | None = None,
+    fp: str = "",
+    line_cache: dict[str, list[str]] | None = None,
 ) -> tuple[str, str, dict[str, list[str]]] | None:
     tables = sink_tables if sink_tables is not None else _load_sink_tables()
     call_map, obj_full_map, obj_method_map, rule_meta = tables[0], tables[1], tables[2], tables[3]
@@ -249,10 +333,12 @@ def _classify_sink_stmt(
             label = full
             if not vtype and recv.startswith("%") and code_line:
                 for cand_name, cand_vtype in obj_full.items():
-                    if cand_name.endswith("." + raw_name) and re.search(rf"\b{re.escape(cand_name)}\s*\(", code_line):
-                        vtype, label = cand_vtype, cand_name
-                        meta_key = (lang_key, cand_name)
-                        break
+                    if cand_name.endswith("." + raw_name):
+                        ns = cand_name.rsplit(".", 1)[0]
+                        if re.search(rf"\b(?:{re.escape(cand_name)}|{re.escape(ns)}::{re.escape(raw_name)})\s*\(", code_line):
+                            vtype, label = cand_vtype, cand_name
+                            meta_key = (lang_key, cand_name)
+                            break
             if label == full:
                 if recv == "%this":
                     label = f"self.{raw_name}"
@@ -275,14 +361,45 @@ def _classify_sink_stmt(
         meta = rule_meta.get(meta_key) or {}
         if label == "yaml.load" and _SAFE_YAML_RE.search(code_line):
             return None
-        if vtype == "sql_injection" and meta.get("safe_if_const_args") and _is_const_sql_call(code_line):
-            return None
+        call_span = _stmt_call_span(code_line, stmt, fp=fp, line_cache=line_cache)
+        short_fn = label.rsplit(".", 1)[-1]
+        if vtype == "sql_injection" and meta.get("safe_if_const_args"):
+            carg_idx = 0
+            for carg in meta.get("safe_if_const_args") or ():
+                m_idx = re.fullmatch(r"%arg(\d+)", str(carg).strip())
+                if m_idx:
+                    carg_idx = int(m_idx.group(1))
+                    break
+            if _is_const_sql_call(call_span, short_name=short_fn, arg_index=carg_idx, const_map=const_map):
+                return None
+        if vtype == "open_redirect" and meta.get("safe_if_const_args"):
+            if is_safe_internal_redirect(call_span):
+                return None
+            for carg in meta.get("safe_if_const_args") or ():
+                m_idx = re.fullmatch(r"%arg(\d+)", str(carg).strip())
+                if m_idx:
+                    is_lit, _ = _extract_arg_literal(call_span, short_fn, int(m_idx.group(1)), const_map=const_map)
+                    if is_lit:
+                        return None
+        if vtype == "command_injection" and meta.get("safe_if_const_args") and not has_shell_exec_risk(call_span):
+            all_const = True
+            for carg in meta.get("safe_if_const_args") or ():
+                m_idx = re.fullmatch(r"%arg(\d+)", str(carg).strip())
+                if m_idx:
+                    is_lit, _ = _extract_arg_literal(call_span, short_fn, int(m_idx.group(1)), const_map=const_map)
+                    if not is_lit:
+                        all_const = False
+                        break
+                else:
+                    all_const = False
+            if all_const:
+                return None
         if vtype == "untrusted_cwd" and code_line and _LOG_LINE_RE.search(code_line):
             return None
         if vtype == "command_injection" and raw_name == "exec" and code_line and re.search(r"/[^/\s]+/[gimsuy]*\.exec\s*\(", code_line):
             return None
         if vtype == "resource_exhaustion" and (label in _REGEX_SINK_LABELS or raw_name in _REGEX_SINK_LABELS):
-            is_lit, lit_pat = _extract_first_arg_literal(code_line, label.rsplit(".", 1)[-1])
+            is_lit, lit_pat = _extract_first_arg_literal(call_span, short_fn, const_map=const_map)
             if is_lit:
                 if lang_key in _RE2_SAFE_LANGS:
                     return None
@@ -291,7 +408,7 @@ def _classify_sink_stmt(
                     return vtype, label, meta
                 return None
         if label in _FIRST_ARG_LITERAL_SKIP_CALLS:
-            is_lit, _ = _extract_first_arg_literal(code_line, label.rsplit(".", 1)[-1])
+            is_lit, _ = _extract_first_arg_literal(code_line, label.rsplit(".", 1)[-1], const_map=const_map)
             if is_lit:
                 return None
         elif label in _SKIP_LITERAL_CALLS and re.search(
@@ -303,9 +420,10 @@ def _classify_sink_stmt(
         if _SQL_FRAGMENT_RE.search(code_line) and _DYN_STR_RE.search(code_line):
             stripped = code_line.lstrip()
             if (
-                not stripped.startswith(("#", '"', "'"))
+                not stripped.startswith(("#", "//", "/*", "*", '"', "'"))
                 and not _LOG_LINE_RE.search(code_line)
                 and not _NON_SQL_LINE_RE.search(code_line)
+                and not _is_const_sql_call(code_line, const_map=const_map)
             ):
                 return "sql_injection", "dynamic_sql_fragment", {}
     return None
@@ -327,10 +445,45 @@ def extract_unguarded_sinks(
     seen_pos: set[tuple[str, int | None, str]] = set()
     line_cache: dict[str, list[str]] = {}
     dom_cache: dict[int, tuple[nx.DiGraph, dict[int, int]] | None] = {}
-    callee_guard_cache: dict[int, bool] = {}
+    callee_guard_cache: dict[int, str] = {}
     web_cache: dict[int, bool] = {}
     sh_cache: dict[int, tuple[Any, ...]] = {}
+    tg_cache: dict[int, set[str]] = {}
     unit_db: dict[str, bool] = {}
+    unit_consts_cache: dict[str, dict[str, str]] = {}
+    imp_map: dict[int, list[int]] = {}
+    imp_deps = loader_get(loader, "get_import_deps")
+    if imp_deps is not None:
+        for u, v in imp_deps.edges():
+            imp_map.setdefault(int(u), []).append(int(v))
+
+    def _get_unit_consts(path: str) -> dict[str, str]:
+        if path not in unit_consts_cache:
+            unit_consts_cache[path] = extract_unit_str_constants(path, line_cache)
+        return unit_consts_cache[path]
+
+    def _imported_consts_for_unit(uid: int) -> dict[str, str]:
+        if uid not in imp_map:
+            return {}
+        seen_uids = {uid}
+        q: deque[tuple[int, int]] = deque((dep, 1) for dep in imp_map[uid])
+        ordered_deps: list[int] = []
+        while q and len(ordered_deps) < 25:
+            cur, depth = q.popleft()
+            if cur in seen_uids:
+                continue
+            seen_uids.add(cur)
+            ordered_deps.append(cur)
+            if depth < 2:
+                for nxt in imp_map.get(cur, ()):
+                    if nxt not in seen_uids:
+                        q.append((nxt, depth + 1))
+        merged: dict[str, str] = {}
+        for dep_uid in reversed(ordered_deps):
+            dep_fp = resolve_file_path(loader, dep_uid)
+            if dep_fp:
+                merged.update(_get_unit_consts(dep_fp))
+        return merged
 
     for unit_id in loader.get_all_unit_ids():
         fp = resolve_file_path(loader, unit_id)
@@ -340,12 +493,20 @@ def extract_unguarded_sinks(
         lang = _unit_lang(loader, unit_id, fp)
         mids = list(loader_get(loader, "convert_unit_id_to_method_ids", unit_id, default=()))
         has_db_ctx = unit_has_db_context(loader, unit_id, fp, unit_db, line_cache=line_cache)
+        imported_consts = _imported_consts_for_unit(int(unit_id))
+        const_map = (
+            extract_unit_str_constants(fp, line_cache, base_consts=imported_consts)
+            if imported_consts
+            else _get_unit_consts(fp)
+        )
         for mid in mids:
             mname = str(loader_get(loader, "convert_method_id_to_method_name", int(mid), default=""))
-            if mname.startswith("%") and mname not in ("%unit_init", "%class_sinit"):
+            if mname.startswith("%") and not mname.startswith("%mm") and mname not in ("%unit_init", "%class_sinit"):
                 continue
-            display_mname = "<module>" if mname == "%unit_init" else ("<class>" if mname == "%class_sinit" else mname)
-            is_web = is_web_handler_method(loader, int(mid), cache=web_cache, sh_cache=sh_cache, line_cache=line_cache)
+            display_mname = "<module>" if mname == "%unit_init" else ("<class>" if mname == "%class_sinit" else ("<lambda>" if mname.startswith("%mm") else mname))
+            is_web = is_web_handler_method(
+                loader, int(mid), cache=web_cache, sh_cache=sh_cache, line_cache=line_cache, type_graph_cache=tg_cache,
+            )
             sids = list(loader_get(loader, "convert_method_id_to_stmt_ids", int(mid), default=()))
             for sid in sids:
                 stmt = loader.get_stmt_gir(int(sid))
@@ -354,7 +515,8 @@ def extract_unguarded_sinks(
                 ln = safe_line(stmt)
                 code = cached_stmt_source(fp, stmt, line_cache)
                 classified = _classify_sink_stmt(
-                    stmt, code, lang=lang, has_db_context=has_db_ctx, sink_tables=sink_tables
+                    stmt, code, lang=lang, has_db_context=has_db_ctx, sink_tables=sink_tables,
+                    const_map=const_map, fp=fp, line_cache=line_cache,
                 )
                 if classified is None:
                     continue

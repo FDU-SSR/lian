@@ -35,7 +35,7 @@ def replace_percent_symbol_in_mock(data: EventData):
 
 def remove_php_comments(data: EventData):
     code = data.in_data
-    code = re.sub(r'/\*.*?\*/', '', code, flags=re.DOTALL)
+    code = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group(0).count('\n'), code, flags=re.DOTALL)
     code = re.sub(r'//.*?\n', '\n', code)
     data.out_data = code
     return er.EventHandlerReturnKind.SUCCESS
@@ -163,34 +163,37 @@ def preprocess_python_import_statements(data: EventData):
     replacements = {}  # Dictionary to map original names to new names
     processed_lines = []  # To collect all processed lines of code
 
-    # Track index where imports were originally found
+    import_entry_re = re.compile(r'^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\s+as\s+[A-Za-z_]\w*)?$')
+
+    # Track index where imports were originally found (preserving 1-to-1 line numbers)
     for line in lines:
         # Preserve leading spaces (indentation)
         stripped_line = line.lstrip()
         leading_spaces = line[:len(line) - len(stripped_line)]
 
         if stripped_line.startswith('import '):
-            # Extract import names after 'import'
-            import_names = re.sub(r"^import", "", stripped_line, count=1)
-            import_names = import_names.split(',')
-            import_names = [name.strip() for name in import_names]
+            code_part, hash_sep, comment = stripped_line.partition('#')
+            if code_part.rstrip().endswith('\\') or '(' in code_part or ';' in code_part:
+                processed_lines.append(line)
+                continue
 
-            new_imports = []  # To collect new import lines
+            import_names = [name.strip() for name in code_part[len('import '):].split(',')]
+            if not import_names or not all(import_entry_re.match(name) for name in import_names):
+                processed_lines.append(line)
+                continue
 
-            # Process each import name
+            new_imports = []  # To collect normalized import statements on the same line
             for name in import_names:
-                if '.' in name:
+                if '.' in name and not re.search(r'\bas\b', name):
                     # Replace dots with underscores for names with dots
                     new_name = name.replace('.', '_')
                     replacements[name] = new_name
-                    # Add new formatted import statement, preserving indentation
-                    new_imports.append(f'{leading_spaces}from {name} import {new_name}')
+                    new_imports.append(f'from {name} import {new_name}')
                 else:
-                    # Keep original for names without dots, preserving indentation
-                    new_imports.append(f'{leading_spaces}import {name}')
+                    new_imports.append(f'import {name}')
 
-            # Add the transformed imports instead of the original line
-            processed_lines.extend(new_imports)
+            suffix = f' {hash_sep}{comment}' if hash_sep else ''
+            processed_lines.append(f"{leading_spaces}{'; '.join(new_imports)}{suffix}")
         else:
             # Apply replacements for non-import lines
             for old_name, new_name in replacements.items():

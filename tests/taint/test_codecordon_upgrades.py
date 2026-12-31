@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 from lian.config import config
 from lian.main import Lian
-from lian.taint.guard_analysis import _classify_sink_stmt, _method_decorator_guards
+from lian.taint.guard_analysis import _method_decorator_guards
+from lian.taint.sink_scanner import _classify_sink_stmt
 from lian.taint.taint_analysis import TaintAnalysis
 from lian_skill_runtime import api
 
@@ -428,11 +429,10 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
     def test_round2_p0_guard_sql_shell_parity_recursion_and_options(self):
         from lian.taint.guard_analysis import (
             _guard_applies_to_vuln,
-            _is_const_sql_call,
             _is_guard_call_stmt,
             extract_cfg_guards_for_stmt,
-            match_safe_flag,
         )
+        from lian.taint.sink_scanner import _is_const_sql_call, match_safe_flag
         from lian.taint.taint_analysis import TaintRuleApplier
         from lian_skill_runtime.agent.workspace import normalize_options
 
@@ -537,7 +537,8 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
     def test_round3_nomock_delegate_recursion_write_session_execute_and_decorators(self):
         import threading
         import sqlite3
-        from lian.taint.guard_analysis import _is_const_sql_call, match_safe_flag, _split_method_attrs
+        from lian.taint.guard_analysis import _split_method_attrs
+        from lian.taint.sink_scanner import _is_const_sql_call, match_safe_flag
         from lian.util.loader.metadata_store import MetadataStore
         from lian.basics.entry_points import EntryPointGenerator
         from lian_skill_runtime import api as lian_api
@@ -895,6 +896,404 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
         self.assertTrue(_has_catastrophic_backtracking("(a+)+"))
         self.assertTrue(callable(extract_unguarded_sinks))
         self.assertTrue(len(sink_short_names_for_lang("python")) > 0)
+
+    def test_phase_a_precision_route_parity_entry_priority_and_trace_dataflow(self):
+        from pathlib import Path
+        import tempfile
+        from lian_skill_runtime import api
+
+        # 1. Precision: const SQL (INSERT OR REPLACE), const redirect (Py/JS), decompress 2nd pos arg,
+        #    Web handler base class promotion, and same-file constant regex resolution
+        res_prec = self._run_slice(
+            {
+                "app.py": (
+                    "import re, zlib, cherrypy\n"
+                    "class RequestHandler:\n"
+                    "    pass\n"
+                    "class MyAssetHandler(RequestHandler):\n"
+                    "    PATTERN_USER = r'^[a-z0-9_]+$'\n"
+                    "    def get(self, path, db, key, data, limit, target_url, username, inflater):\n"
+                    "        db.execute('INSERT OR REPLACE INTO counters VALUES (?, ?)', (key, 1))\n"
+                    "        inflater.decompress(data, limit + 1)\n"
+                    "        zlib.decompress(data)\n"
+                    "        zlib.decompress(data, -15)\n"
+                    "        re.fullmatch(self.PATTERN_USER, username)\n"
+                    "        cherrypy.HTTPRedirect('/')\n"
+                    "        cherrypy.HTTPRedirect(target_url)\n"
+                    "        return open(path).read()\n"
+                ),
+            },
+            "python",
+            ["app.py"],
+        )
+        dp = res_prec.get("data") or res_prec
+        sinks = dp.get("unguarded_sinks", [])
+        # INSERT OR REPLACE parameterized SQL -> skipped
+        self.assertFalse(any(s.get("vuln_type") == "sql_injection" for s in sinks), sinks)
+        # Const redirect '/' -> skipped; dynamic target_url -> kept and promoted to high (RequestHandler base)
+        redir = [s for s in sinks if s.get("vuln_type") == "open_redirect"]
+        self.assertEqual(len(redir), 1, redir)
+        self.assertIn("target_url", redir[0].get("code", ""))
+        self.assertEqual(redir[0].get("confidence"), "high", redir)
+        # inflater.decompress(data, limit + 1) -> guarded; module-level zlib.decompress(data) & zlib.decompress(data, -15 wbits) -> unguarded
+        decomp = [s for s in sinks if "decompress" in str(s.get("call", ""))]
+        self.assertEqual(len(decomp), 3, decomp)
+        guarded_d = [s for s in decomp if "limit + 1" in s.get("code", "")]
+        unguarded_d = [s for s in decomp if "limit + 1" not in s.get("code", "")]
+        self.assertTrue(guarded_d and not guarded_d[0]["unguarded"], guarded_d)
+        self.assertTrue(all(s["unguarded"] for s in unguarded_d), unguarded_d)
+        # Safe class-constant regex -> skipped
+        self.assertFalse(any(s.get("vuln_type") == "resource_exhaustion" and "re.fullmatch" in s.get("call", "") for s in sinks), sinks)
+        # Web handler base class -> open(path) promoted to high confidence + exact 1-to-1 line number (no import drift)
+        opens = [s for s in sinks if s.get("call") == "open"]
+        self.assertTrue(opens and opens[0].get("confidence") == "high", opens)
+        self.assertEqual(opens[0].get("line"), 14, opens)
+
+        # JS const redirect skipped vs dynamic kept
+        res_js = self._run_slice(
+            {"r.js": "function h(res, u) { res.redirect('/home'); res.redirect(u); }\n"},
+            "javascript",
+            ["r.js"],
+        )
+        js_redir = [s for s in (res_js.get("data") or res_js).get("unguarded_sinks", []) if s.get("vuln_type") == "open_redirect"]
+        self.assertEqual(len(js_redir), 1, js_redir)
+        self.assertIn("res.redirect(u)", js_redir[0].get("code", ""))
+
+        # Concatenated ReDoS constant folding -> high-confidence redos_literal
+        res_re = self._run_slice(
+            {
+                "rx.py": (
+                    "import re\n"
+                    "ATOM = 'a+'\n"
+                    "BAD = re.compile('(' + ATOM + ')+')\n"
+                )
+            },
+            "python",
+            ["rx.py"],
+        )
+        re_redos = [s for s in (res_re.get("data") or res_re).get("unguarded_sinks", []) if s.get("reason") == "redos_literal"]
+        self.assertTrue(re_redos and re_redos[0].get("confidence") == "high", re_redos)
+
+        # 2. Class-based route method parity + class-level decorator inheritance
+        res_cp = self._run_slice(
+            {
+                "ctrl.py": (
+                    "class RouteBase:\n"
+                    "    pass\n"
+                    "@auth_required\n"
+                    "class SafeCtrl(RouteBase):\n"
+                    "    @expose\n"
+                    "    def show(self): return 1\n"
+                    "class MixedCtrl(RouteBase):\n"
+                    "    @expose\n"
+                    "    @ratelimit\n"
+                    "    def a(self): return 1\n"
+                    "    @expose\n"
+                    "    @ratelimit\n"
+                    "    def b(self): return 2\n"
+                    "    @expose\n"
+                    "    def c(self): return 3\n"
+                )
+            },
+            "python",
+            ["ctrl.py"],
+        )
+        sibs = (res_cp.get("data") or res_cp).get("sibling_parity", [])
+        miss_rl = [
+            d for d in sibs
+            if d.get("target_class") == "<route:MixedCtrl.c>" and any("ratelimit" in a for a in d.get("missing_common_attrs", []))
+        ]
+        self.assertTrue(miss_rl, f"Expected MixedCtrl.c missing @ratelimit: {sibs}")
+        false_safe = [
+            d for d in sibs
+            if d.get("target_class") == "<route:SafeCtrl.show>" and any("auth_required" in a for a in d.get("missing_common_attrs", []))
+        ]
+        self.assertEqual(false_safe, [], f"Class-level @auth_required must be inherited: {false_safe}")
+
+        # 3. trace-dataflow & enriched reach-boundary
+        with tempfile.TemporaryDirectory(prefix="lian_phase_a_q_") as tmp:
+            proj = Path(tmp) / "proj"
+            ws = Path(tmp) / "ws"
+            proj.mkdir()
+            (proj / "views.py").write_text(
+                "class RequestHandler:\n"
+                "    pass\n"
+                "class ItemHandler(RequestHandler):\n"
+                "    def get(self, raw):\n"
+                "        val = raw\n"
+                "        return open(val).read()\n",
+                encoding="utf-8",
+            )
+            an = api.analyze(
+                str(proj), "python", workspace=ws,
+                scope_files=["views.py"], auto_entry_on_scope=True, max_auto_entries=20, timeout=60,
+            )
+            run_id = (an.get("data") or an)["run_id"]
+            rb = api.query("reach-boundary", workspace=ws, run_id=run_id, symbol="ItemHandler.get", file="views.py")
+            rbd = rb.get("data") or rb
+            self.assertEqual(rbd["target"]["class"], "ItemHandler")
+            self.assertIn("RequestHandler", rbd["target"]["base_classes"])
+            self.assertIn("sibling_parity", rbd)
+            td = api.query(
+                "trace-dataflow", workspace=ws, run_id=run_id,
+                file="views.py", line=5, symbol="val", direction="both",
+            )
+            tdd = td.get("data") or td
+            self.assertEqual(tdd["forward"]["status"], "observed", tdd)
+            self.assertTrue(any(u.get("line") == 6 for u in tdd["forward"].get("uses", [])), tdd["forward"])
+            td_bwd = api.query(
+                "trace-dataflow", workspace=ws, run_id=run_id,
+                file="views.py", line=6, symbol="val", direction="backward",
+            )
+            tdd_bwd = td_bwd.get("data") or td_bwd
+            self.assertEqual(tdd_bwd["backward"]["status"], "observed", tdd_bwd)
+            self.assertTrue(any(s.get("symbol") == "raw" for s in tdd_bwd["backward"].get("sources", [])), tdd_bwd["backward"])
+
+        # 4. prune_auto_entries prioritizes scope_files ahead of non-scope helpers when max_auto_entries is tight
+        with tempfile.TemporaryDirectory(prefix="lian_phase_a_ep_") as tmp:
+            proj = Path(tmp) / "proj"
+            ws = Path(tmp) / "ws"
+            proj.mkdir()
+            (proj / "helper.py").write_text(
+                "def h1(a): return a\n"
+                "def h2(a): return a\n"
+                "def h3(a): return a\n"
+                "def h4(a): return a\n",
+                encoding="utf-8",
+            )
+            (proj / "target.py").write_text(
+                "class Handler:\n"
+                "    def get(self, x):\n"
+                "        return open(x).read()\n",
+                encoding="utf-8",
+            )
+            an = api.analyze(
+                str(proj), "python", workspace=ws,
+                scope_files=["target.py"], auto_entry_on_scope=True, max_auto_entries=2, timeout=60,
+            )
+            run_id = (an.get("data") or an)["run_id"]
+            sl = api.query("security-slice", workspace=ws, run_id=run_id, target_files=["target.py"])
+            sld = sl.get("data") or sl
+            self.assertTrue(
+                any(ep.get("file") == "target.py" and ep.get("name") == "get" for ep in sld.get("entry_points", [])),
+                f"Expected target.py handler to be kept as entry ahead of helper.py: {sld.get('entry_points')}",
+            )
+
+    def test_wave1_vv_bases_guard_scope_raw_span_sql_regex_and_both_trace(self):
+        from lian.taint.guard_analysis import _is_guard_call_stmt, extract_cfg_guards_for_stmt
+        from lian.taint.redos_analysis import _has_catastrophic_backtracking, extract_unit_str_constants
+        from lian.taint.sink_scanner import _is_const_sql_call, is_safe_internal_redirect, match_safe_flag
+
+        # 1. %vv* dotted external base class recovered from header + transitive web handler recognition + high conf
+        res_vv = self._run_slice(
+            {
+                "handler.py": (
+                    "import tornado.web\n"
+                    "class BaseAssetHandler(tornado.web.RequestHandler):\n"
+                    "    pass\n"
+                    "class MyAssetHandler(BaseAssetHandler):\n"
+                    "    def get(self, path):\n"
+                    "        return open(path).read()\n"
+                )
+            },
+            "python",
+            ["handler.py"],
+        )
+        dvv = res_vv.get("data") or res_vv
+        opens_vv = [s for s in dvv.get("unguarded_sinks", []) if s.get("call") == "open"]
+        self.assertTrue(opens_vv and opens_vv[0].get("confidence") == "high", opens_vv)
+
+        # 2. guard_scope="access_control" must NOT clear SQLi; ensure_str is NOT a guard; assert commonpath IS a guard
+        self.assertFalse(_is_guard_call_stmt(SimpleNamespace(operation="call_stmt", name="ensure_str", receiver=""), "ensure_str(x)"))
+        self.assertFalse(_is_guard_call_stmt(SimpleNamespace(operation="call_stmt", name="commonpath", receiver="os.path"), "os.path.commonpath([a, b])"))
+        import networkx as nx
+        cfg = nx.DiGraph()
+        cfg.add_edge(1, 2, weight=1)
+        cfg.add_edge(1, 3, weight=2)
+        stmts = {
+            1: SimpleNamespace(operation="if_stmt", condition="user.is_authenticated", start_row=1),
+            2: SimpleNamespace(operation="object_call_stmt", receiver="cur", name="execute", positional_args=["q"], named_args=None, start_row=2),
+            3: SimpleNamespace(operation="return_stmt", name="", start_row=3),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "g.py"
+            fp.write_text("def f(user, cur, q):\n    if user.is_authenticated:\n        cur.execute(q)\n", encoding="utf-8")
+            loader = SimpleNamespace(
+                convert_stmt_id_to_method_id=lambda _sid: 1,
+                convert_stmt_id_to_unit_id=lambda _sid: 1,
+                convert_module_id_to_module_info=lambda _uid: SimpleNamespace(original_path=str(fp), unit_path=str(fp)),
+                get_method_cfg=lambda _mid: cfg,
+                get_stmt_gir=lambda sid: stmts.get(sid),
+            )
+            sg = extract_cfg_guards_for_stmt(loader, 2, vuln_type="sql_injection")
+            self.assertFalse(any(g["is_security_guard"] for g in sg), sg)
+            ag = extract_cfg_guards_for_stmt(loader, 2, vuln_type="access_control")
+            self.assertTrue(any(g["is_security_guard"] for g in ag), ag)
+
+        # 3. Indented raw-line span regexes, annotated/f-string constants, negated-class non-ReDoS
+        res_rx = self._run_slice(
+            {
+                "rx.py": (
+                    "import re\n"
+                    "PREFIX: str = 'abc'\n"
+                    "SAFE_RE = re.compile(rf'^{PREFIX}[a-z]+$')  # comment\n"
+                    "def clean(localpart, value, line):\n"
+                    "    a = re.sub(r'[^\\w]', '-', localpart).lower()\n"
+                    "    b = re.search(r'[\\x00-\\x1f\\x7f-\\x9f]', value) is not None\n"
+                    "    c = re.compile('(.*?)#.*').sub(r'\\1', line).strip()\n"
+                    "    return a, b, c\n"
+                )
+            },
+            "python",
+            ["rx.py"],
+        )
+        drx = res_rx.get("data") or res_rx
+        rx_sinks = [s for s in drx.get("unguarded_sinks", []) if s.get("vuln_type") == "resource_exhaustion"]
+        self.assertEqual(rx_sinks, [], f"Expected safe indented/annotated literal regexes skipped: {rx_sinks}")
+        self.assertFalse(_has_catastrophic_backtracking("(?:[^/]+/)+"))
+        self.assertFalse(_has_catastrophic_backtracking("((?:foo)|(?:bar))+"))
+        self.assertTrue(_has_catastrophic_backtracking("(a+)+"))
+
+        # 4. Constant parameterized SQL with dynamic bound tuple + internal url_for redirect + decompress/XML/symlink flags
+        self.assertTrue(_is_const_sql_call("db.execute('INSERT OR REPLACE INTO counters VALUES (?, ?, ?, ?)', (*key, expires, count + 1))"))
+        self.assertTrue(_is_const_sql_call("session.execute(select(Task).where(Task.id == tid))"))
+        self.assertTrue(is_safe_internal_redirect('redirect(url_for("Airflow.index", lastrun=x))'))
+        self.assertFalse(is_safe_internal_redirect('redirect(url_for("Airflow.index", _external=True))'))
+        self.assertTrue(match_safe_flag('os.chmod(path, 0o600, follow_symlinks=False)', ["follow_symlinks=False"]))
+        self.assertTrue(match_safe_flag('minidom.parseString(data, parser=ProtectedExpatParser())', ["ProtectedExpatParser"]))
+        self.assertTrue(match_safe_flag('subprocess.run(["git", "status"], capture_output=True, check=True)', ["shell=False"]))
+        # Module-level zlib.decompress(data, -15) has wbits, NOT max_length -> must stay unguarded!
+        res_dec = self._run_slice(
+            {
+                "dec.py": (
+                    "import zlib\n"
+                    "def f(data, widget):\n"
+                    "    widget.decompress(data)\n"
+                    "    return zlib.decompress(data, -15)\n"
+                )
+            },
+            "python",
+            ["dec.py"],
+        )
+        ddec = res_dec.get("data") or res_dec
+        dec_sinks = [s for s in ddec.get("unguarded_sinks", []) if "decompress" in str(s.get("call", ""))]
+        self.assertEqual(len(dec_sinks), 1, dec_sinks)
+        self.assertTrue(dec_sinks[0]["unguarded"], dec_sinks)
+
+        # 5. trace-dataflow(direction="both") on DEF line `val = raw` returns BOTH forward AND backward observed!
+        with tempfile.TemporaryDirectory(prefix="lian_w1_both_") as tmp:
+            proj = Path(tmp) / "proj"
+            ws = Path(tmp) / "ws"
+            proj.mkdir()
+            (proj / "views.py").write_text(
+                "def get(raw):\n"
+                "    val = raw\n"
+                "    return open(val).read()\n",
+                encoding="utf-8",
+            )
+            an = api.analyze(str(proj), "python", workspace=ws, scope_files=["views.py"], auto_entry_on_scope=True, timeout=60)
+            rid = (an.get("data") or an)["run_id"]
+            td = api.query("trace-dataflow", workspace=ws, run_id=rid, file="views.py", line=2, symbol="val", direction="both")
+            tdd = td.get("data") or td
+            self.assertEqual(tdd["forward"]["status"], "observed", tdd)
+            self.assertEqual(tdd["backward"]["status"], "observed", tdd)
+            self.assertTrue(any(s.get("symbol") == "raw" for s in tdd["backward"].get("sources", [])), tdd["backward"])
+            self.assertFalse(any(s.get("line") == 2 and s.get("symbol") == "val" for s in tdd["backward"].get("sources", [])), tdd["backward"])
+
+    def test_wave2_unclosed_args_cross_file_consts_config_dict_parity_and_class_entry(self):
+        from lian.taint.redos_analysis import _split_call_args
+        from lian.taint.sink_scanner import _is_const_sql_call
+
+        # 1. Unclosed multi-line truncated call args still extracted & safe SQL recognized
+        trunc_sql = "session.execute(\n    select(Task.id, Task.state)\n    .where(Task.id == tid)"
+        self.assertEqual(len(_split_call_args(trunc_sql, "execute")), 1)
+        self.assertTrue(_is_const_sql_call(trunc_sql, short_name="execute"))
+        self.assertFalse(_is_const_sql_call("cur.execute(f'SELECT {x}')", short_name="execute"))
+
+        # 2. Cross-file imported constants: safe suppressed, ReDoS flagged, local overrides imported
+        res_imp = self._run_slice(
+            {
+                "consts.py": (
+                    'SAFE_PAT = r"^[a-z]+$"\n'
+                    'BAD_PAT = r"(a+)+$"\n'
+                    'OVERRIDE_PAT = r"(a+)+$"\n'
+                ),
+                "app.py": (
+                    "import re\n"
+                    "from consts import SAFE_PAT, BAD_PAT, OVERRIDE_PAT\n"
+                    'OVERRIDE_PAT = r"^[0-9]+$"\n'
+                    "def check(s):\n"
+                    "    a = re.search(SAFE_PAT, s)\n"
+                    "    b = re.search(BAD_PAT, s)\n"
+                    "    c = re.search(OVERRIDE_PAT, s)\n"
+                    "    return (a, b, c)\n"
+                ),
+            },
+            "python",
+            ["app.py"],
+        )
+        dimp = res_imp.get("data") or res_imp
+        imp_rx = [s for s in dimp.get("unguarded_sinks", []) if s.get("vuln_type") == "resource_exhaustion"]
+        self.assertEqual(len(imp_rx), 1, imp_rx)
+        self.assertIn("BAD_PAT", imp_rx[0].get("code", ""), imp_rx)
+        self.assertEqual(imp_rx[0].get("reason"), "redos_literal", imp_rx)
+
+        # 3. Class config dict security parity (True counts, False does NOT count)
+        res_cfg = self._run_slice(
+            {
+                "pages.py": (
+                    "class BasePage:\n"
+                    "    pass\n"
+                    "class PageA(BasePage):\n"
+                    "    _cp_config = {'tools.ratelimit.on': True}\n"
+                    "    @expose\n"
+                    "    def index(self): return 1\n"
+                    "class PageB(BasePage):\n"
+                    "    _cp_config = {'tools.ratelimit.on': True}\n"
+                    "    @expose\n"
+                    "    def index(self): return 2\n"
+                    "class PageC(BasePage):\n"
+                    "    _cp_config = {'tools.ratelimit.on': False}\n"
+                    "    @expose\n"
+                    "    def index(self): return 3\n"
+                )
+            },
+            "python",
+            ["pages.py"],
+        )
+        dcfg = res_cfg.get("data") or res_cfg
+        sibs = dcfg.get("sibling_parity") or []
+        self.assertTrue(
+            any(
+                "PageC" in str(d.get("target_class", ""))
+                and "tools.ratelimit.on" in (d.get("missing_common_attrs") or ())
+                for d in sibs
+            ),
+            sibs,
+        )
+
+        # 4. Exact file.py:Class.method entry-point filtering selects only A.handle, not B.handle
+        with tempfile.TemporaryDirectory(prefix="lian_w2_cls_ep_") as tmp:
+            proj = Path(tmp) / "proj"
+            ws = Path(tmp) / "ws"
+            proj.mkdir()
+            (proj / "handlers.py").write_text(
+                "class A:\n"
+                "    def handle(self, x): return x\n"
+                "class B:\n"
+                "    def handle(self, x): return x\n",
+                encoding="utf-8",
+            )
+            an = api.analyze(
+                str(proj), "python", workspace=ws,
+                entry_methods=["handlers.py:A.handle"], timeout=60,
+            )
+            rid = (an.get("data") or an)["run_id"]
+            sl = api.query("security-slice", workspace=ws, run_id=rid, target_files=["handlers.py"])
+            dsl = sl.get("data") or sl
+            eps = dsl.get("entry_points") or []
+            self.assertEqual(len(eps), 1, eps)
+            self.assertEqual(eps[0]["line"], 2, eps)
 
 
 if __name__ == "__main__":

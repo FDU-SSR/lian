@@ -9,8 +9,8 @@ from lian.config.constants import LIAN_SYMBOL_KIND
 from lian.taint.guard_analysis import (
     _CONF_RANK,
     cached_source_line,
+    cached_stmt_source,
     enrich_flow_with_guards,
-    extract_unguarded_sinks,
     format_guards_rel,
     loader_get,
     matches_target_file,
@@ -19,6 +19,7 @@ from lian.taint.guard_analysis import (
     safe_line,
     source_line,
 )
+from lian.taint.sink_scanner import extract_unguarded_sinks
 from lian_skill_runtime.agent.sibling_parity import extract_gir_sibling_parity
 
 _NON_RECURSIVE_METHOD_NAMES = frozenset({
@@ -327,13 +328,24 @@ def build_security_slice(
             continue
         src_ln, sink_ln = flow.get("source_line"), flow.get("sink_line")
         src_rel, sink_rel = rel_path(src_fp, root_dir), rel_path(sink_fp, root_dir)
+        src_sid = int(flow.get("source_stmt_id") or 0)
+        sink_sid = int(flow.get("sink_stmt_id") or 0)
+        src_mid = loader_get(loader, "convert_stmt_id_to_method_id", src_sid) if src_sid > 0 else None
+        sink_mid = loader_get(loader, "convert_stmt_id_to_method_id", sink_sid) if sink_sid > 0 else None
+        sink_stmt = loader_get(loader, "get_stmt_gir", sink_sid) if sink_sid > 0 else None
         guards_out = format_guards_rel(loader, flow.get("guards_on_path") or (), root_dir)
         formatted_flows.append({
             "vuln_type": str(flow.get("vuln_type") or ""),
             "source": f"{src_rel}:{src_ln}" if src_ln else src_rel,
+            "source_method": str(loader_get(loader, "convert_method_id_to_method_name", int(src_mid), default="") or "") if src_mid else "",
             "source_code": cached_source_line(src_fp, src_ln if isinstance(src_ln, int) else None, flow_line_cache),
             "sink": f"{sink_rel}:{sink_ln}" if sink_ln else sink_rel,
-            "sink_code": cached_source_line(sink_fp, sink_ln if isinstance(sink_ln, int) else None, flow_line_cache),
+            "sink_method": str(loader_get(loader, "convert_method_id_to_method_name", int(sink_mid), default="") or "") if sink_mid else "",
+            "sink_code": (
+                cached_stmt_source(sink_fp, sink_stmt, flow_line_cache)
+                if sink_stmt is not None
+                else cached_source_line(sink_fp, sink_ln if isinstance(sink_ln, int) else None, flow_line_cache)
+            ),
             "cross_file": bool(src_rel and sink_rel and src_rel != sink_rel),
             "steps": [
                 f"{rel_path(resolve_file_path(loader, loader.convert_stmt_id_to_unit_id(int(s['stmt_id']))), root_dir)}:{s.get('start_line')}"
@@ -347,9 +359,11 @@ def build_security_slice(
         })
     formatted_flows.sort(key=lambda f: (not f["unguarded"], _CONF_RANK.get(f["confidence"], 1), not f["cross_file"], f["vuln_type"]))
     total_taint_flows = len(formatted_flows)
+    total_unguarded_flows = sum(1 for f in formatted_flows if f["unguarded"])
+    total_hi_flows = sum(1 for f in formatted_flows if f["unguarded"] and f["confidence"] == "high")
     formatted_flows = formatted_flows[:max_taint_flows]
 
-    all_sibs = extract_gir_sibling_parity(loader, target_files=target_files, root_dir=root_dir, max_diffs=max(max_sibling_diffs, 50))
+    all_sibs = extract_gir_sibling_parity(loader, target_files=target_files, root_dir=root_dir, max_diffs=max(max_sibling_diffs + 1, 100))
     total_sibling_diffs = len(all_sibs)
     sibs = all_sibs[:max_sibling_diffs]
     all_sinks = extract_unguarded_sinks(
@@ -363,7 +377,7 @@ def build_security_slice(
     sinks_truncated = len(all_sinks) > max_sinks
     total_unguarded_sinks = sum(1 for s in all_sinks if s["unguarded"])
     sinks = all_sinks[:max_sinks]
-    all_cycles = extract_recursion_cycles(loader, target_files=target_files, root_dir=root_dir, max_cycles=max(max_cycles, 50))
+    all_cycles = extract_recursion_cycles(loader, target_files=target_files, root_dir=root_dir, max_cycles=max(max_cycles + 1, 100))
     total_cycles = len(all_cycles)
     cycles = all_cycles[:max_cycles]
     rm = run_meta or {}
@@ -373,6 +387,7 @@ def build_security_slice(
         "entry_cap_hit": bool(max_auto > 0 and total_entry_points >= max_auto),
         "extern_mocks_active": bool(rm.get("extern_mocks_active", r_opts.get("enable_extern_mocks", False))),
         "global_budget_exhausted": bool(rm.get("global_budget_exhausted", False)),
+        "taint_budget_exhausted": bool(rm.get("taint_budget_exhausted", False)),
         "scope_truncated": bool(rm.get("scope_truncated", False)),
     }
 
@@ -394,8 +409,8 @@ def build_security_slice(
             "total_cross_file_calls": total_cross_file_calls,
             "taint_flows": len(formatted_flows),
             "total_taint_flows": total_taint_flows,
-            "unguarded_flows": sum(1 for f in formatted_flows if f["unguarded"]),
-            "high_confidence_flows": sum(1 for f in formatted_flows if f["unguarded"] and f["confidence"] == "high"),
+            "unguarded_flows": total_unguarded_flows,
+            "high_confidence_flows": total_hi_flows,
             "unguarded_sinks": sum(1 for s in sinks if s["unguarded"]),
             "high_confidence_sinks": sum(1 for s in sinks if s["unguarded"] and s.get("confidence") == "high"),
             "total_unguarded_sinks": total_unguarded_sinks,
