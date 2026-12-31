@@ -497,35 +497,35 @@ class ImportGraphLoader:
         self._dirty = False
         self._lazy_db = False
         self._fully_restored = False
-        self._real_name_index = None
+        self._node_real_name_index = {}
         self._indexed_graph_id = None
-        self._indexed_edge_count = -1
 
     def _invalidate_edge_indexes(self):
-        self._real_name_index = None
+        self._node_real_name_index = {}
         self._indexed_graph_id = None
-        self._indexed_edge_count = -1
 
-    def _ensure_real_name_index(self):
-        if self.import_graph is None:
-            return {}
-        g_id = id(self.import_graph)
-        edge_count = self.import_graph.number_of_edges()
-        if (
-            self._real_name_index is not None
-            and self._indexed_graph_id == g_id
-            and self._indexed_edge_count == edge_count
-        ):
-            return self._real_name_index
-        idx = {}
-        for u, v, data in self.import_graph.edges(data=True):
-            rn = data.get("real_name")
+    def _get_node_real_name_index(self, node_id):
+        g = self.import_graph
+        if g is None:
+            return None
+        g_id = id(g)
+        if self._indexed_graph_id != g_id:
+            self._node_real_name_index = {}
+            self._indexed_graph_id = g_id
+        adj = g._adj.get(node_id) if hasattr(g, "_adj") else (g[node_id] if node_id in g else None)
+        if not adj:
+            return None
+        deg = len(adj)
+        cached = self._node_real_name_index.get(node_id)
+        if cached is not None and cached[0] == deg:
+            return cached[1]
+        by_name = {}
+        for child_id, edge_data in adj.items():
+            rn = edge_data.get("real_name")
             if rn is not None:
-                idx.setdefault((u, rn), []).append((data, v))
-        self._real_name_index = idx
-        self._indexed_graph_id = g_id
-        self._indexed_edge_count = edge_count
-        return idx
+                by_name.setdefault(rn, []).append((edge_data, child_id))
+        self._node_real_name_index[node_id] = (deg, by_name)
+        return by_name
 
     def mark_lazy_restore(self):
         self._dirty = False
@@ -591,7 +591,10 @@ class ImportGraphLoader:
         if self.import_graph is None:
             return []
         if attr_dict and "real_name" in attr_dict:
-            candidates = self._ensure_real_name_index().get((node_id, attr_dict["real_name"]))
+            by_name = self._get_node_real_name_index(node_id)
+            if not by_name:
+                return []
+            candidates = by_name.get(attr_dict["real_name"])
             if not candidates:
                 return []
             if len(attr_dict) == 1:
@@ -611,9 +614,10 @@ class ImportGraphLoader:
     def get_import_node_with_name(self, unit_id, import_name):
         """在unit中给定import_name，找到被import的节点，没有则返回None"""
         self._ensure_restored()
-        if self.import_graph is None:
+        by_name = self._get_node_real_name_index(unit_id)
+        if not by_name:
             return None
-        entries = self._ensure_real_name_index().get((unit_id, import_name))
+        entries = by_name.get(import_name)
         if not entries:
             return None
         for _edge, child_id in entries:
