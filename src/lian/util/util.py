@@ -163,19 +163,20 @@ def warn(*msg):
 def log(*msg):
     print(*msg)
 
-FIRST_VAR_CHARS = {"%", "@", "$", "_"}
+FIRST_VAR_CHARS = frozenset(("%", "@", "$", "_"))
+_PY_DISALLOWED_KEYWORDS = frozenset(k for k in keyword.kwlist if k not in ("as", "is"))
+_NON_PY_DISALLOWED_LITERALS = frozenset(("True", "False", "None"))
 def is_variable(name, lang=None):
-    if isinstance(name, str) and len(name) > 0:
-        if lang is None or lang == "python":
-            if keyword.iskeyword(name) and name not in ["as", "is"]:
-                return False
-        elif name in ("True", "False", "None"):
-            return False
-        first_char = name[0]
-        if first_char in FIRST_VAR_CHARS or first_char.isalpha():
-            return True
-
-    return False
+    if type(name) is not str or not name:
+        return False
+    first_char = name[0]
+    if first_char in FIRST_VAR_CHARS:
+        return True
+    if not first_char.isalpha():
+        return False
+    if lang is None or lang == "python":
+        return name not in _PY_DISALLOWED_KEYWORDS
+    return name not in _NON_PY_DISALLOWED_LITERALS
 
 def is_quoted_properly(s):
     if not isinstance(s, str) or len(s) < 2:

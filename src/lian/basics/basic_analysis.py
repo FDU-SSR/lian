@@ -109,9 +109,9 @@ class P1BasicSemanticAnalysis:
         method_decl_stmt, parameter_decls, method_body = self.loader.get_splitted_method_gir(method_id)
         frame.method_decl_stmt = method_decl_stmt
 
-        parameter_decl_block = GIRBlockViewer(parameter_decls)
-        method_body_block = GIRBlockViewer(method_body)
-        frame.unit_gir = GIRBlockViewer.from_parts(parameter_decl_block, method_body_block)
+        frame.unit_gir, parameter_decl_block, method_body_block = GIRBlockViewer.from_split_parts(
+            parameter_decls, method_body
+        )
         self.loader._method_gir_viewer_cache.put(method_id, frame.unit_gir)
 
         if unit_is_analyzed:

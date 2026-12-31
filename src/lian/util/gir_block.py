@@ -50,11 +50,23 @@ class GIRBlockViewer:
         for part in parts:
             if part is None:
                 continue
-            if isinstance(part, GIRBlockViewer):
-                combined.extend(part)
-            else:
-                combined.extend(part)
+            combined.extend(part)
         return cls(unit_gir=combined)
+
+    @classmethod
+    def from_split_parts(cls, part_a, part_b):
+        """Build a combined viewer and two slice views in a single index scan."""
+        items_a = list(part_a) if not util.is_empty(part_a) else []
+        items_b = list(part_b) if not util.is_empty(part_b) else []
+        p = len(items_a)
+        m = len(items_b)
+        if p == 0 and m == 0:
+            empty = cls()
+            return empty, empty, empty
+        viewer = cls(unit_gir=items_a + items_b)
+        view_a = cls(parent=viewer, scope_range=BlockRange(-1, p)) if p > 0 else cls()
+        view_b = cls(parent=viewer, scope_range=BlockRange(p - 1, p + m)) if m > 0 else cls()
+        return viewer, view_a, view_b
 
     def __init__(self, unit_gir=None, parent=None, scope_range: BlockRange = None):
         # --------------------------
@@ -71,7 +83,7 @@ class GIRBlockViewer:
 
         self._stmt_collection = []
         self._stmt_id_to_index = {}
-        self._index_to_stmt_id = {}
+        self._index_to_stmt_id = []
         self._block_id_to_range = {}
         self._operation_to_indices = {}
         self._range = BlockRange(-1, 0)
@@ -90,12 +102,21 @@ class GIRBlockViewer:
         
         index = -1
         block_stack = []
+        block_stack_append = block_stack.append
+        block_stack_pop = block_stack.pop
+        stmt_collection = self._stmt_collection
+        stmt_collection_append = stmt_collection.append
+        index_to_stmt_id_append = self._index_to_stmt_id.append
+        stmt_id_to_index = self._stmt_id_to_index
+        op_to_indices = self._operation_to_indices
+        block_id_to_range = self._block_id_to_range
+        row_cls = Row
         last_schema = None
         stmt_id_pos = -1
         op_pos = -1
 
         for stmt in unit_gir:
-            if type(stmt) is Row:
+            if type(stmt) is row_cls:
                 schema = stmt._schema
                 if schema is not last_schema:
                     last_schema = schema
@@ -113,44 +134,51 @@ class GIRBlockViewer:
             # --------------------------
 
             index += 1
-            self._index_to_stmt_id[index] = stmt_id
-            self._stmt_collection.append(stmt)
+            index_to_stmt_id_append(stmt_id)
+            stmt_collection_append(stmt)
 
-            if stmt_id not in self._stmt_id_to_index:
-                self._stmt_id_to_index[stmt_id] = index
+            if stmt_id not in stmt_id_to_index:
+                stmt_id_to_index[stmt_id] = index
             else:
-                existing_index = self._stmt_id_to_index[stmt_id]
-                existing_stmt = self._stmt_collection[existing_index]
+                existing_index = stmt_id_to_index[stmt_id]
+                existing_stmt = stmt_collection[existing_index]
+                existing_op = (
+                    existing_stmt._row[op_pos]
+                    if (type(existing_stmt) is row_cls and existing_stmt._schema is last_schema and op_pos != -1)
+                    else existing_stmt.operation
+                )
                 # 仅允许：
                 #   已存在 block_start
                 #   当前为 block_end
                 if not (
-                    existing_stmt.operation == "block_start"
+                    existing_op == "block_start"
                     and op == "block_end"
                 ):
                     raise RuntimeError("duplicate stmt_id detected")
 
             # operation 索引
-            if op not in self._operation_to_indices:
-                self._operation_to_indices[op] = []
-            self._operation_to_indices[op].append(index)
+            op_list = op_to_indices.get(op)
+            if op_list is None:
+                op_to_indices[op] = [index]
+            else:
+                op_list.append(index)
 
             # --------------------------
             # block 几何处理
             # --------------------------
             if op == "block_start":
-                block_stack.append(_BlockFrame(stmt_id, index))
+                block_stack_append(_BlockFrame(stmt_id, index))
 
             elif op == "block_end":
                 if not block_stack:
                     print(unit_gir)
                     raise RuntimeError("block_end without block_start")
 
-                top_block = block_stack.pop()
+                top_block = block_stack_pop()
                 if top_block.block_id != stmt_id:
                     raise RuntimeError("block nesting mismatch")
 
-                self._block_id_to_range[stmt_id] = BlockRange(
+                block_id_to_range[stmt_id] = BlockRange(
                     top_block.start_index,
                     index
                 )
@@ -160,7 +188,7 @@ class GIRBlockViewer:
             raise RuntimeError("unclosed block detected")
 
         # 根范围
-        self._range = BlockRange(-1, len(self._stmt_collection))
+        self._range = BlockRange(-1, len(stmt_collection))
 
     def __len__(self):
         return self._range.size()
@@ -235,10 +263,13 @@ class GIRBlockViewer:
         return self._range
     
     def get_all_stmt_ids(self):
-        result = set()
-        for i in self._range.iter_indices():
-            result.add(self._index_to_stmt_id[i])
-        return sorted(result)
+        if self._range.start == -1 and self._range.end == len(self._stmt_collection):
+            return sorted(self._stmt_id_to_index)
+        start = self._range.start + 1
+        end = self._range.end
+        if start >= end:
+            return []
+        return sorted(set(self._index_to_stmt_id[start:end]))
 
     def read_block(self, block_id):
         if util.is_empty(block_id):
@@ -265,12 +296,7 @@ class GIRBlockViewer:
         if target_range is None:
             return []
         
-        # 收集target_range内所有指令stmt ids
-        results = []
-        for index in target_range.iter_indices():
-            if index in self._index_to_stmt_id:
-                results.append(self._index_to_stmt_id[index])
-        return results
+        return self._index_to_stmt_id[target_range.start + 1 : target_range.end]
 
     def get_stmt_by_id(self, stmt_id):
         idx = self._stmt_id_to_index.get(stmt_id)

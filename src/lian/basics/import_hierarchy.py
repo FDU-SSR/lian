@@ -30,6 +30,7 @@ class ImportHierarchy:
         self.resolver = resolver
         self.unit_list = unit_list
         self.analyzed_imported_unit_ids = set()
+        self._completed_import_units = set()
         self.import_graph = nx.DiGraph()
         self.import_deps = nx.DiGraph()
 
@@ -96,12 +97,30 @@ class ImportHierarchy:
         else:
             real_name = alias
         if (
-            parent_node_id in self.symbol_id_to_symbol_node
-            and node_id in self.symbol_id_to_symbol_node
+            (parent_node_id in self.symbol_id_to_symbol_node and node_id in self.symbol_id_to_symbol_node)
+            or edge_kind == IMPORT_GRAPH_EDGE_KIND.UNSOLVED_SYMBOL
         ):
-            self.import_graph.add_edge(parent_node_id, node_id, weight = edge_kind, site = import_stmt_id, real_name = real_name, symbol_type = symbol_type)
-        elif edge_kind == IMPORT_GRAPH_EDGE_KIND.UNSOLVED_SYMBOL:
-            self.import_graph.add_edge(parent_node_id, node_id, weight = edge_kind, site = import_stmt_id, real_name = real_name, symbol_type = symbol_type)
+            g = self.import_graph
+            u_succ = g._succ.get(parent_node_id)
+            v_pred = g._pred.get(node_id)
+            if u_succ is not None and v_pred is not None:
+                edge_attr = u_succ.get(node_id)
+                if edge_attr is None:
+                    edge_attr = {
+                        "weight": edge_kind,
+                        "site": import_stmt_id,
+                        "real_name": real_name,
+                        "symbol_type": symbol_type,
+                    }
+                    u_succ[node_id] = edge_attr
+                    v_pred[parent_node_id] = edge_attr
+                else:
+                    edge_attr["weight"] = edge_kind
+                    edge_attr["site"] = import_stmt_id
+                    edge_attr["real_name"] = real_name
+                    edge_attr["symbol_type"] = symbol_type
+            else:
+                g.add_edge(parent_node_id, node_id, weight = edge_kind, site = import_stmt_id, real_name = real_name, symbol_type = symbol_type)
 
     def add_import_deps(self, unit_id, node_id):
         if self._delta_log is not None:
@@ -497,6 +516,7 @@ class ImportHierarchy:
 
 
         self.loader.save_unit_export_symbols(unit_id, results)
+        self._completed_import_units.add(unit_id)
 
     @profile
     def run(self):

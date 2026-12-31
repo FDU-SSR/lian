@@ -52,6 +52,105 @@ from lian.core.resolver import Resolver
 from lian.basics.import_hierarchy import ImportHierarchy
 
 class StmtDefUseAnalysis:
+    _DEF_USE_HANDLER_NAMES = {
+        "comment_stmt"                          : "comment_stmt_def_use",
+        "package_stmt"                          : "package_stmt_def_use",
+        "assign_stmt"                           : "assign_stmt_def_use",
+        "call_stmt"                             : "call_stmt_def_use",
+        "object_call_stmt"                      : "object_call_def_use",
+        "echo_stmt"                             : "echo_stmt_def_use",
+        "exit_stmt"                             : "exit_stmt_def_use",
+        "return_stmt"                           : "return_stmt_def_use",
+        "yield_stmt"                            : "yield_stmt_def_use",
+        "sync_stmt"                             : "sync_stmt_def_use",
+        "label_stmt"                            : "label_stmt_def_use",
+        "throw_stmt"                            : "throw_stmt_def_use",
+        "try_stmt"                              : "try_stmt_def_use",
+        "catch_stmt"                            : "catch_stmt_def_use",
+        "catch_clause"                          : "catch_stmt_def_use",
+        "asm_stmt"                              : "asm_stmt_def_use",
+        "assert_stmt"                           : "assert_stmt_def_use",
+        "pass_stmt"                             : "pass_stmt_def_use",
+        "with_stmt"                             : "with_stmt_def_use",
+        "await_stmt"                            : "await_stmt_def_use",
+        "global_stmt"                           : "global_stmt_def_use",
+        "nonlocal_stmt"                         : "nonlocal_stmt_def_use",
+        "type_cast_stmt"                        : "type_cast_stmt_def_use",
+        "type_alias_decl"                       : "type_alias_decl_def_use",
+        "phi_stmt"                              : "phi_stmt_def_use",
+        "unsafe_block"                          : "unsafe_block_stmt_def_use",
+        "block"                                 : "block_stmt_def_use",
+        "block_start"                           : "block_start_stmt_def_use",
+
+        "import_stmt"                           : "import_stmt_def_use",
+        "from_import_stmt"                      : "from_import_stmt_def_use",
+        "export_stmt"                           : "export_stmt_def_use",
+        "require_stmt"                          : "require_stmt_def_use",
+
+        "if_stmt"                               : "if_stmt_def_use",
+        "dowhile_stmt"                          : "dowhile_stmt_def_use",
+        "while_stmt"                            : "while_stmt_def_use",
+        "for_stmt"                              : "for_stmt_def_use",
+        "forin_stmt"                            : "forin_stmt_def_use",
+        "for_value_stmt"                        : "for_value_stmt_def_use",
+        "switch_stmt"                           : "switch_stmt_def_use",
+        "case_stmt"                             : "case_stmt_def_use",
+        "default_stmt"                          : "default_stmt_def_use",
+        "switch_type_stmt"                      : "switch_type_stmt_def_use",
+        "break_stmt"                            : "break_stmt_def_use",
+        "continue_stmt"                         : "continue_stmt_def_use",
+        "goto_stmt"                             : "goto_stmt_def_use",
+
+        "namespace_decl"                        : "namespace_decl_def_use",
+        "class_decl"                            : "class_decl_def_use",
+        "record_decl"                           : "record_decl_def_use",
+        "interface_decl"                        : "interface_decl_def_use",
+        "enum_decl"                             : "enum_decl_def_use",
+        "struct_decl"                           : "struct_decl_def_use",
+        "trait_decl"                            : "class_decl_def_use",
+        "union_decl"                            : "class_decl_def_use",
+        "implement_decl"                        : "class_decl_def_use",
+        "enum_constants"                        : "enum_constants_def_use",
+        "annotation_type_decl"                  : "annotation_type_decl_def_use",
+        "annotation_type_elements_decl"         : "annotation_type_elements_decl_def_use",
+
+        "parameter_decl"                        : "parameter_decl_def_use",
+        "variable_decl"                         : "variable_decl_def_use",
+        "method_decl"                           : "method_decl_def_use",
+        "method_header"                         : "method_decl_def_use",
+
+        "new_array"                             : "new_array_def_use",
+        "new_object"                            : "new_object_def_use",
+        "new_record"                            : "new_record_def_use",
+        "new_set"                               : "new_set_def_use",
+        "new_struct"                            : "new_struct_def_use",
+
+        "addr_of"                               : "addr_of_def_use",
+        "mem_read"                              : "mem_read_def_use",
+        "mem_write"                             : "mem_write_def_use",
+        "array_write"                           : "array_write_def_use",
+        "array_read"                            : "array_read_def_use",
+        "array_insert"                          : "array_insert_def_use",
+        "array_append"                          : "array_append_def_use",
+        "array_extend"                          : "array_extend_def_use",
+        "record_write"                          : "record_write_def_use",
+        "record_extend"                         : "record_extend_def_use",
+        "field_write"                           : "field_write_def_use",
+        "field_read"                            : "field_read_def_use",
+        "field_addr"                            : "field_addr_def_use",
+        "slice_write"                           : "slice_write_def_use",
+        "slice_read"                            : "slice_read_def_use",
+        "del_stmt"                              : "del_stmt_def_use",
+        "unset_stmt"                            : "unset_stmt_def_use",
+    }
+    _DEF_USE_HANDLERS = None
+
+    @classmethod
+    def _build_def_use_handlers(cls):
+        table = {op: getattr(cls, name) for op, name in cls._DEF_USE_HANDLER_NAMES.items()}
+        cls._DEF_USE_HANDLERS = table
+        return table
+
     def __init__(self, loader:Loader, resolver: Resolver, basic_call_graph: BasicCallGraph, compute_frame: ComputeFrame, import_analysis:ImportHierarchy, external_symbol_id_collection, unit_symbol_decl_summary):
         self.loader: Loader = loader
         self.resolver: Resolver = resolver
@@ -72,112 +171,31 @@ class StmtDefUseAnalysis:
 
         self.import_hierarchy_analysis = import_analysis
 
-        self.def_use_analysis_handlers = {
-            "comment_stmt"                          : self.comment_stmt_def_use,
-            "package_stmt"                          : self.package_stmt_def_use,
-            "assign_stmt"                           : self.assign_stmt_def_use,
-            "call_stmt"                             : self.call_stmt_def_use,
-            "object_call_stmt"                      : self.object_call_def_use,
-            "echo_stmt"                             : self.echo_stmt_def_use,
-            "exit_stmt"                             : self.exit_stmt_def_use,
-            "return_stmt"                           : self.return_stmt_def_use,
-            "yield_stmt"                            : self.yield_stmt_def_use,
-            "sync_stmt"                             : self.sync_stmt_def_use,
-            "label_stmt"                            : self.label_stmt_def_use,
-            "throw_stmt"                            : self.throw_stmt_def_use,
-            "try_stmt"                              : self.try_stmt_def_use,
-            "catch_stmt"                            : self.catch_stmt_def_use,
-            "catch_clause"                          : self.catch_stmt_def_use,
-            "asm_stmt"                              : self.asm_stmt_def_use,
-            "assert_stmt"                           : self.assert_stmt_def_use,
-            "pass_stmt"                             : self.pass_stmt_def_use,
-            "with_stmt"                             : self.with_stmt_def_use,
-            "await_stmt"                            : self.await_stmt_def_use,
-            "global_stmt"                           : self.global_stmt_def_use,
-            "nonlocal_stmt"                         : self.nonlocal_stmt_def_use,
-            "type_cast_stmt"                        : self.type_cast_stmt_def_use,
-            "type_alias_decl"                       : self.type_alias_decl_def_use,
-            "phi_stmt"                              : self.phi_stmt_def_use,
-            "unsafe_block"                          : self.unsafe_block_stmt_def_use,
-            "block"                                 : self.block_stmt_def_use,
-            "block_start"                           : self.block_start_stmt_def_use,
-
-            "import_stmt"                           : self.import_stmt_def_use,
-            "from_import_stmt"                      : self.from_import_stmt_def_use,
-            "export_stmt"                           : self.export_stmt_def_use,
-            "require_stmt"                          : self.require_stmt_def_use,
-
-            "if_stmt"                               : self.if_stmt_def_use,
-            "dowhile_stmt"                          : self.dowhile_stmt_def_use,
-            "while_stmt"                            : self.while_stmt_def_use,
-            "for_stmt"                              : self.for_stmt_def_use,
-            "forin_stmt"                            : self.forin_stmt_def_use,
-            "for_value_stmt"                        : self.for_value_stmt_def_use,
-            "switch_stmt"                           : self.switch_stmt_def_use,
-            "case_stmt"                             : self.case_stmt_def_use,
-            "default_stmt"                          : self.default_stmt_def_use,
-            "switch_type_stmt"                      : self.switch_type_stmt_def_use,
-            "break_stmt"                            : self.break_stmt_def_use,
-            "continue_stmt"                         : self.continue_stmt_def_use,
-            "goto_stmt"                             : self.goto_stmt_def_use,
-
-            "namespace_decl"                        : self.namespace_decl_def_use,
-            "class_decl"                            : self.class_decl_def_use,
-            "record_decl"                           : self.record_decl_def_use,
-            "interface_decl"                        : self.interface_decl_def_use,
-            "enum_decl"                             : self.enum_decl_def_use,
-            "struct_decl"                           : self.struct_decl_def_use,
-            "trait_decl"                            : self.class_decl_def_use,
-            "union_decl"                            : self.class_decl_def_use,
-            "implement_decl"                        : self.class_decl_def_use,
-            "enum_constants"                        : self.enum_constants_def_use,
-            "annotation_type_decl"                  : self.annotation_type_decl_def_use,
-            "annotation_type_elements_decl"         : self.annotation_type_elements_decl_def_use,
-
-            "parameter_decl"                        : self.parameter_decl_def_use,
-            "variable_decl"                         : self.variable_decl_def_use,
-            "method_decl"                           : self.method_decl_def_use,
-            "method_header"                         : self.method_decl_def_use,
-
-            "new_array"                             : self.new_array_def_use,
-            "new_object"                            : self.new_object_def_use,
-            "new_record"                            : self.new_record_def_use,
-            "new_set"                               : self.new_set_def_use,
-            "new_struct"                            : self.new_struct_def_use,
-
-            "addr_of"                               : self.addr_of_def_use,
-            "mem_read"                              : self.mem_read_def_use,
-            "mem_write"                             : self.mem_write_def_use,
-            "array_write"                           : self.array_write_def_use,
-            "array_read"                            : self.array_read_def_use,
-            "array_insert"                          : self.array_insert_def_use,
-            "array_append"                          : self.array_append_def_use,
-            "array_extend"                          : self.array_extend_def_use,
-            "record_write"                          : self.record_write_def_use,
-            "record_extend"                         : self.record_extend_def_use,
-            "field_write"                           : self.field_write_def_use,
-            "field_read"                            : self.field_read_def_use,
-            "field_addr"                            : self.field_addr_def_use,
-            "slice_write"                           : self.slice_write_def_use,
-            "slice_read"                            : self.slice_read_def_use,
-            "del_stmt"                              : self.del_stmt_def_use,
-            "unset_stmt"                            : self.unset_stmt_def_use,
-        }
-
     def analyze_stmt(self, stmt_id, stmt):
         # util.debug(f"stmt:{stmt}")
         self.each_stmt_defined_states = set()
-        handler = self.def_use_analysis_handlers.get(stmt.operation)
+        cls = type(self)
+        handlers = cls.__dict__.get("_DEF_USE_HANDLERS")
+        if handlers is None:
+            handlers = cls._build_def_use_handlers()
+        handler = handlers.get(stmt.operation)
         # util.debug(f"handler:{handler}")
         if handler is not None:
-            return handler(stmt_id, stmt)
+            return handler(self, stmt_id, stmt)
         return self.empty_def_use(stmt_id, stmt)
 
     def add_status_with_symbol_id_sync(self, stmt_id, stmt, status: StmtStatus, is_decl_stmt = False, is_parameter_decl_stmt = False):
         frame = self.frame      # for shortcut
         self.stmt_id_to_status[stmt_id] = status
         defined_symbol_index = status.defined_symbol
-        defined_symbol: Symbol = self.symbol_state_space[defined_symbol_index]
+        space = self.symbol_state_space
+        space_list = space.space
+        space_len = len(space_list)
+        defined_symbol: Symbol = (
+            space_list[defined_symbol_index]
+            if (type(defined_symbol_index) is int and 0 <= defined_symbol_index < space_len)
+            else space[defined_symbol_index]
+        )
         status.defined_states = self.each_stmt_defined_states
         if isinstance(defined_symbol, Symbol):
             defined_symbol_name = defined_symbol.name
@@ -213,17 +231,11 @@ class StmtDefUseAnalysis:
                 defined_symbol.source_unit_id = self.unit_id
                 defined_symbol.symbol_id = config.BUILTIN_OBJECT_SYMBOL_ID 
 
-            elif stmt.operation in ["nonlocal_stmt", "global_stmt"]:
-                if stmt.operation == "global_stmt":
-                    source_info = self.resolver.resolve_symbol_source_decl(
-                        self.unit_id, stmt_id, defined_symbol.name, self.unit_symbol_decl_summary,
-                        source_symbol_must_be_global = True
-                    )
-                else:
-                    source_info = self.resolver.resolve_symbol_source_decl(
-                        self.unit_id, stmt_id, defined_symbol.name, self.unit_symbol_decl_summary,
-                        source_symbol_must_be_global = False
-                    )
+            elif stmt.operation in ("nonlocal_stmt", "global_stmt"):
+                source_info = self.resolver.resolve_symbol_source_decl(
+                    self.unit_id, stmt_id, defined_symbol.name, self.unit_symbol_decl_summary,
+                    source_symbol_must_be_global = (stmt.operation == "global_stmt")
+                )
                 if util.is_available(source_info):
                     defined_symbol.source_unit_id = source_info.source_unit_id
                     defined_symbol.symbol_id = source_info.source_symbol_id
@@ -233,13 +245,13 @@ class StmtDefUseAnalysis:
 
             else:
                 source_info = self.resolver.resolve_symbol_source_decl(
-                    self.unit_id, stmt.stmt_id, defined_symbol.name, self.unit_symbol_decl_summary,
+                    self.unit_id, stmt_id, defined_symbol.name, self.unit_symbol_decl_summary,
                 )
 
                 if util.is_available(source_info):
                     defined_symbol.source_unit_id = source_info.source_unit_id
                     symbol_id = source_info.source_symbol_id
-                    if symbol_id == stmt.stmt_id or symbol_id < 0:
+                    if symbol_id == stmt_id or symbol_id < 0:
                         if defined_symbol.name in self.external_symbol_id_collection:
                             symbol_id = self.external_symbol_id_collection[defined_symbol.name]
                         else:
@@ -254,7 +266,11 @@ class StmtDefUseAnalysis:
                 source_info = None
 
         for used_symbol_index in status.used_symbols:
-            used_symbol = self.symbol_state_space[used_symbol_index]
+            used_symbol = (
+                space_list[used_symbol_index]
+                if (type(used_symbol_index) is int and 0 <= used_symbol_index < space_len)
+                else space[used_symbol_index]
+            )
             if not isinstance(used_symbol, Symbol):
                 continue
             if used_symbol.name == LIAN_INTERNAL.THIS:
@@ -395,23 +411,31 @@ class StmtDefUseAnalysis:
     def _process_call_stmt(self, stmt_id, stmt, is_object_call=False):
         # 1. 解析参数列表
         args_list = []
-        if not util.isna(stmt.positional_args):
-            args_list = _eval_gir_literal(stmt.positional_args)
-        elif not util.isna(stmt.packed_positional_args):
-            args_list = [stmt.packed_positional_args]
+        pos_args = stmt.positional_args
+        if not util.isna(pos_args):
+            args_list = _eval_gir_literal(pos_args)
+        else:
+            packed_pos = stmt.packed_positional_args
+            if not util.isna(packed_pos):
+                args_list = [packed_pos]
 
-        if not util.isna(stmt.packed_named_args):
-            args_list.append(stmt.packed_named_args)
-        elif not util.isna(stmt.named_args):
-            args_dict = _eval_gir_literal(stmt.named_args)
-            for key in sorted(args_dict.keys()):
-                args_list.append(args_dict[key])
+        packed_named = stmt.packed_named_args
+        if not util.isna(packed_named):
+            args_list.append(packed_named)
+        else:
+            named_args = stmt.named_args
+            if not util.isna(named_args):
+                args_dict = _eval_gir_literal(named_args)
+                for key in sorted(args_dict.keys()):
+                    args_list.append(args_dict[key])
 
         # 2. 构建 used_symbol_list
         used_symbol_list = []
+        stmt_name = stmt.name
         if is_object_call:
-            receiver = stmt.receiver if not util.isna(stmt.receiver) else "unknown"
-            field = stmt.name if not util.isna(stmt.name) else ""
+            stmt_recv = stmt.receiver
+            receiver = stmt_recv if not util.isna(stmt_recv) else "unknown"
+            field = stmt_name if not util.isna(stmt_name) else ""
             used_symbol_list.append(self.create_symbol_or_state_and_add_space(stmt_id, receiver))
             used_symbol_list.append(
                 self.create_state_and_add_space(
@@ -423,7 +447,7 @@ class StmtDefUseAnalysis:
                     continue
                 used_symbol_list.append(self.create_symbol_or_state_and_add_space(stmt_id, symbol))
         else:
-            callee_name = stmt.name
+            callee_name = stmt_name
             if util.isna(callee_name):
                 callee_name = "unknown"
                 stmt.name = callee_name

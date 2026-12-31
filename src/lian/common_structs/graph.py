@@ -6,6 +6,7 @@ import networkx as nx
 import numpy
 
 from lian.util import util
+from lian.util.data_model import Row
 
 class BasicElement:
     __slots__ = ()
@@ -489,8 +490,31 @@ class ControlFlowGraph(BasicGraph):
             src_stmt = src_stmt.stmt
         if src_stmt is None or dst_stmt is None:
             return
-        if type(src_stmt) is int and type(dst_stmt) is int:
-            if src_stmt != dst_stmt and src_stmt >= 0 and not self.graph.has_edge(src_stmt, dst_stmt):
-                self.graph.add_edge(src_stmt, dst_stmt, weight = control_flow_type)
-            return
+        ts = type(src_stmt)
+        if ts is int:
+            src_id = src_stmt
+        elif ts is Row:
+            pos = src_stmt._schema.get("stmt_id")
+            src_id = src_stmt._row[pos] if pos is not None else None
+            if type(src_id) is not int and isinstance(src_id, numpy.integer):
+                src_id = int(src_id)
+        else:
+            src_id = None
+        if type(src_id) is int:
+            td = type(dst_stmt)
+            if td is int:
+                dst_id = dst_stmt
+            elif td is Row:
+                pos = dst_stmt._schema.get("stmt_id")
+                dst_id = dst_stmt._row[pos] if pos is not None else None
+                if type(dst_id) is not int and isinstance(dst_id, numpy.integer):
+                    dst_id = int(dst_id)
+            else:
+                dst_id = None
+            if type(dst_id) is int:
+                if src_id != dst_id and src_id >= 0:
+                    nbrs = self.graph._succ.get(src_id)
+                    if nbrs is None or dst_id not in nbrs:
+                        self.graph.add_edge(src_id, dst_id, weight = control_flow_type)
+                return
         super().add_edge(src_stmt, dst_stmt, control_flow_type)

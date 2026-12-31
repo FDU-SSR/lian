@@ -158,20 +158,28 @@ class SymbolLookupMixin:
             if current_scope == -1:
                 return default_return
 
-            if symbol_name in unit_symbol_decl_summary.symbol_name_to_scope_ids:
-                # symbol声明所在的scopes
-                symbol_decl_scope_ids = unit_symbol_decl_summary.symbol_name_to_scope_ids[symbol_name]
+            symbol_decl_scope_ids = unit_symbol_decl_summary.symbol_name_to_scope_ids.get(symbol_name)
+            if symbol_decl_scope_ids:
                 # 当前scope可见的scopes
-                available_scope_ids = unit_symbol_decl_summary.scope_id_to_available_scope_ids.get(current_scope, set())
+                available_scope_ids = unit_symbol_decl_summary.scope_id_to_available_scope_ids.get(current_scope)
                 implicit_root_scope_ids = self.resolve_implicit_root_scopes(unit_id)
-                # 可用的、声明symbol的scopes
-                target_scope_ids = (implicit_root_scope_ids | available_scope_ids) & symbol_decl_scope_ids
-                if len(target_scope_ids) != 0:
-                    # scope_id越大越近，我们要找最近的decl
-                    # sorted_scopes_list = sorted(target_scope_ids, reverse=True)
-                    # nearest_scope_id = sorted_scopes_list[0]
-                    nearest_scope_id = max(target_scope_ids)
-                    return self.organize_return_value(unit_id, nearest_scope_id, symbol_name, unit_symbol_decl_summary, default_return)
+                if len(symbol_decl_scope_ids) == 1:
+                    only_scope = next(iter(symbol_decl_scope_ids))
+                    if (
+                        (available_scope_ids is not None and only_scope in available_scope_ids)
+                        or (implicit_root_scope_ids and only_scope in implicit_root_scope_ids)
+                    ):
+                        return self.organize_return_value(unit_id, only_scope, symbol_name, unit_symbol_decl_summary, default_return)
+                else:
+                    if not implicit_root_scope_ids:
+                        target_scope_ids = available_scope_ids & symbol_decl_scope_ids if available_scope_ids else ()
+                    elif not available_scope_ids:
+                        target_scope_ids = implicit_root_scope_ids & symbol_decl_scope_ids
+                    else:
+                        target_scope_ids = (implicit_root_scope_ids | available_scope_ids) & symbol_decl_scope_ids
+                    if target_scope_ids:
+                        nearest_scope_id = max(target_scope_ids)
+                        return self.organize_return_value(unit_id, nearest_scope_id, symbol_name, unit_symbol_decl_summary, default_return)
 
         lookup_names = [symbol_name]
         if "::" in symbol_name:

@@ -263,13 +263,39 @@ def resolve_enclosing_class_member_method(data: EventData):
     if not enclosing_cid or enclosing_cid <= 0:
         return er.config_event_unprocessed()
     symbol_name = in_data.symbol_name
-    for m in (loader.get_methods_in_class(enclosing_cid) or ()):
-        if m.name == symbol_name:
-            in_data.result = SourceSymbolScopeInfo(
-                m.unit_id,
-                m.stmt_id,
-                loader.convert_stmt_id_to_scope_id(m.stmt_id),
-            )
-            data.out_data = in_data
-            return er.EventHandlerReturnKind.SUCCESS | er.EventHandlerReturnKind.STOP_OTHER_EVENT_HANDLERS
+    methods = loader.get_methods_in_class(enclosing_cid)
+    if not methods:
+        return er.config_event_unprocessed()
+    cache = getattr(loader, "_enclosing_class_method_name_cache", None)
+    if cache is None:
+        cache = {}
+        try:
+            loader._enclosing_class_method_name_cache = cache
+        except AttributeError:
+            cache = None
+    m = None
+    if cache is not None:
+        cache_entry = cache.get(enclosing_cid)
+        methods_sig = (id(methods), len(methods))
+        if cache_entry is not None and cache_entry[0] == methods_sig:
+            by_name = cache_entry[1]
+        else:
+            by_name = {}
+            for item in methods:
+                by_name.setdefault(item.name, item)
+            cache[enclosing_cid] = (methods_sig, by_name)
+        m = by_name.get(symbol_name)
+    else:
+        for item in methods:
+            if item.name == symbol_name:
+                m = item
+                break
+    if m is not None:
+        in_data.result = SourceSymbolScopeInfo(
+            m.unit_id,
+            m.stmt_id,
+            loader.convert_stmt_id_to_scope_id(m.stmt_id),
+        )
+        data.out_data = in_data
+        return er.EventHandlerReturnKind.SUCCESS | er.EventHandlerReturnKind.STOP_OTHER_EVENT_HANDLERS
     return er.config_event_unprocessed()

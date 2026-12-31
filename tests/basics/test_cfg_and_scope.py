@@ -404,5 +404,78 @@ class TestCfgAndScope(unittest.TestCase):
         self.assertIn("real_global", top_globals)
 
 
+class TestBatch3P1Optimizations(unittest.TestCase):
+    def test_gir_block_viewer_from_split_parts_equivalence(self):
+        from lian.util.data_model import DataModel
+        from lian.util.gir_block import GIRBlockViewer
+
+        params = DataModel([
+            {"stmt_id": 1, "operation": "parameter_decl", "name": "a"},
+        ])
+        body = DataModel([
+            {"stmt_id": 2, "operation": "block_start"},
+            {"stmt_id": 3, "operation": "assign_stmt", "target": "x", "operand": "a"},
+            {"stmt_id": 4, "operation": "return_stmt", "name": "x"},
+            {"stmt_id": 2, "operation": "block_end"},
+        ])
+        va_ref = GIRBlockViewer(params)
+        vb_ref = GIRBlockViewer(body)
+        v_ref = GIRBlockViewer.from_parts(va_ref, vb_ref)
+
+        v, va, vb = GIRBlockViewer.from_split_parts(params, body)
+        self.assertEqual(v.get_all_stmt_ids(), v_ref.get_all_stmt_ids())
+        self.assertEqual(va.get_all_stmt_ids(), va_ref.get_all_stmt_ids())
+        self.assertEqual(vb.get_all_stmt_ids(), vb_ref.get_all_stmt_ids())
+        self.assertEqual(v.get_block_stmt_ids(2), [3, 4])
+        self.assertEqual(vb.get_block_stmt_ids(2), [3, 4])
+        self.assertEqual([s.stmt_id for s in vb.read_block(2)], [3, 4])
+        self.assertEqual([s.stmt_id for s in v.query_operation("assign_stmt")], [3])
+
+        # Empty part_a / empty part_b / both empty
+        empty_dm = DataModel([])
+        v1, a1, b1 = GIRBlockViewer.from_split_parts(empty_dm, body)
+        self.assertEqual(len(a1), 0)
+        self.assertEqual(b1.get_all_stmt_ids(), [2, 3, 4])
+        self.assertEqual(v1.get_all_stmt_ids(), [2, 3, 4])
+
+        v2, a2, b2 = GIRBlockViewer.from_split_parts(params, empty_dm)
+        self.assertEqual(a2.get_all_stmt_ids(), [1])
+        self.assertEqual(len(b2), 0)
+        self.assertEqual(v2.get_all_stmt_ids(), [1])
+
+        v3, a3, b3 = GIRBlockViewer.from_split_parts(empty_dm, empty_dm)
+        self.assertEqual((len(v3), len(a3), len(b3)), (0, 0, 0))
+
+    def test_cfg_add_edge_row_fast_path(self):
+        from lian.common_structs import CFGNode, ControlFlowGraph
+        from lian.util.data_model import DataModel
+
+        dm = DataModel([
+            {"stmt_id": 10, "operation": "assign_stmt"},
+            {"stmt_id": 11, "operation": "assign_stmt"},
+            {"stmt_id": -2, "operation": "assign_stmt"},
+        ])
+        r10, r11, rneg = dm.access(0), dm.access(1), dm.access(2)
+        cfg = ControlFlowGraph(1)
+        cfg.add_edge(r10, r11, 1)
+        cfg.add_edge(r10, r11, 9)  # duplicate must keep original weight
+        cfg.add_edge(r10, r10, 2)  # self-loop ignored
+        cfg.add_edge(rneg, r11, 3)  # negative src ignored
+        cfg.add_edge(CFGNode(r11, 5), -1)  # CFGNode + int dst
+        self.assertEqual(set(cfg.graph.edges(data="weight")), {(10, 11, 1), (11, -1, 5)})
+
+    def test_is_variable_fast_path_edge_cases(self):
+        from lian.util import util as lian_util
+
+        for valid in ("%vv1", "@a", "$x", "_x", "foo", "as", "is"):
+            self.assertTrue(lian_util.is_variable(valid), valid)
+        for invalid in ("", None, 0, "0", '"abc"', "def", "class", "None", "True", "False"):
+            self.assertFalse(lian_util.is_variable(invalid), repr(invalid))
+        self.assertTrue(lian_util.is_variable("from", lang="cpp"))
+        self.assertFalse(lian_util.is_variable("None", lang="cpp"))
+        self.assertFalse(lian_util.is_variable("True", lang="cpp"))
+        self.assertFalse(lian_util.is_variable("False", lang="cpp"))
+
+
 if __name__ == "__main__":
     unittest.main()

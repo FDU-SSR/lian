@@ -98,6 +98,15 @@ def resolve_c_include_stmt(data: EventData):
 
     state = ih.plugin_state.setdefault("c_include", {})
     active = state.setdefault("active_header_imports", set())
+    hdr_exports_cache = state.setdefault("header_exports_cache", {})
+    completed_units = getattr(ih, "_completed_import_units", ())
+    valid_weights = (
+        IMPORT_GRAPH_EDGE_KIND.INTERNAL_SYMBOL,
+        IMPORT_GRAPH_EDGE_KIND.EXTERNAL_SYMBOL,
+    )
+    add_edge = ih.add_import_graph_edge
+    adjust_node = ih.adjust_result_symbol_node
+    imp_stmt_id = stmt.stmt_id
 
     header_uids = _resolve_header_unit_ids(state, loader, import_path_str, unit_info, unit_id)
     if not header_uids:
@@ -112,39 +121,40 @@ def resolve_c_include_stmt(data: EventData):
         finally:
             active.discard(hdr_uid)
         ih.add_import_deps(unit_id, hdr_uid)
-        if hdr_uid not in ih.import_graph:
-            continue
-        count = 0
-        for child_id in list(ih.import_graph.successors(hdr_uid)):
-            if count >= _MAX_HEADER_EXPORT_SYMBOLS:
-                break
-            sym_node = ih.symbol_id_to_symbol_node.get(child_id)
-            if (
-                sym_node is None
-                or sym_node.symbol_id <= 0
-                or sym_node.symbol_type == LIAN_SYMBOL_KIND.UNKNOWN_KIND
-                or not sym_node.symbol_name
-            ):
+        exported_nodes = hdr_exports_cache.get(hdr_uid)
+        if exported_nodes is None:
+            hdr_succ = ih.import_graph._succ.get(hdr_uid)
+            if not hdr_succ:
                 continue
-            edge_data = ih.import_graph.get_edge_data(hdr_uid, child_id) or {}
-            if edge_data.get("weight") not in (
-                IMPORT_GRAPH_EDGE_KIND.INTERNAL_SYMBOL,
-                IMPORT_GRAPH_EDGE_KIND.EXTERNAL_SYMBOL,
-            ):
-                continue
-            ih.add_import_graph_edge(
+            exported_nodes = []
+            sym_map = ih.symbol_id_to_symbol_node
+            for child_id, edge_data in hdr_succ.items():
+                if len(exported_nodes) >= _MAX_HEADER_EXPORT_SYMBOLS:
+                    break
+                sym_node = sym_map.get(child_id)
+                if (
+                    sym_node is None
+                    or sym_node.symbol_id <= 0
+                    or sym_node.symbol_type == LIAN_SYMBOL_KIND.UNKNOWN_KIND
+                    or not sym_node.symbol_name
+                ):
+                    continue
+                if edge_data.get("weight") not in valid_weights:
+                    continue
+                exported_nodes.append(sym_node)
+            if hdr_uid in completed_units:
+                hdr_exports_cache[hdr_uid] = exported_nodes
+        for sym_node in exported_nodes:
+            add_edge(
                 unit_id,
                 sym_node.symbol_id,
                 sym_node.symbol_name,
                 edge_kind=IMPORT_GRAPH_EDGE_KIND.EXTERNAL_SYMBOL,
-                import_stmt_id=stmt.stmt_id,
+                import_stmt_id=imp_stmt_id,
                 alias="",
                 symbol_type=sym_node.symbol_type,
             )
-            external_symbols.append(
-                ih.adjust_result_symbol_node(sym_node, unit_id, stmt, "")
-            )
-            count += 1
+            external_symbols.append(adjust_node(sym_node, unit_id, stmt, ""))
     return (
         er.EventHandlerReturnKind.SUCCESS
         | er.EventHandlerReturnKind.STOP_OTHER_EVENT_HANDLERS
