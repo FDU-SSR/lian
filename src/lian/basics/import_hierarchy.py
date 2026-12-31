@@ -2,6 +2,7 @@
 
 from collections import deque
 import os
+import re
 import networkx as nx
 from lian.config.constants import (
     EVENT_KIND,
