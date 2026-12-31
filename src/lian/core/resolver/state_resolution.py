@@ -830,6 +830,17 @@ class StateResolutionMixin:
                     )
                     return {current_space.add(new_state)}
 
+                elif callable(getattr(self.loader, "is_namespace_decl", None)) and self.loader.is_namespace_decl(source_symbol_id):
+
+                    new_state = State(
+                        stmt_id = stmt_id,
+                        source_symbol_id = source_symbol_id,
+                        data_type = LIAN_INTERNAL.NAMESPACE_DECL,
+                        state_type = STATE_TYPE_KIND.REGULAR,
+                        value = source_symbol_id,
+                    )
+                    return {current_space.add(new_state)}
+
                 if source_symbol_id not in current_frame.defined_symbols:
 
                     continue

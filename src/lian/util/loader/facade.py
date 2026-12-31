@@ -883,6 +883,9 @@ class Loader(LoaderQueryMixin):
     def save_unit_id_to_namespace_ids(self, unit_id, namespace_ids):
         return self._unit_id_to_namespace_id_loader.save(unit_id, namespace_ids)
 
+    def is_namespace_decl(self, stmt_id):
+        return self._unit_id_to_namespace_id_loader.is_namespace_decl(stmt_id)
+
     def convert_class_id_to_class_name(self, class_id):
         return self._class_id_to_class_name_loader.convert_many_to_one(class_id)
 

@@ -403,6 +403,15 @@ class P2PrelimSemanticAnalysis(ReachabilityMixin, SummaryBuilderMixin):
                 value = symbol_id
             )
             new_state.access_path = [AccessPoint(key=used_symbol.name, state_id=new_state.state_id)]
+        elif callable(getattr(self.loader, "is_namespace_decl", None)) and self.loader.is_namespace_decl(symbol_id):
+            new_state = State(
+                stmt_id = stmt_id,
+                source_symbol_id = symbol_id,
+                data_type = LIAN_INTERNAL.NAMESPACE_DECL,
+                state_type = STATE_TYPE_KIND.REGULAR,
+                value = symbol_id,
+            )
+            new_state.access_path = [AccessPoint(key=used_symbol.name, state_id=new_state.state_id)]
         elif self.loader.is_unit_id(symbol_id):
             new_state = State(
                 stmt_id = stmt_id,

@@ -27,7 +27,11 @@ class SummaryResolutionMixin:
         access_path = state.access_path.copy()
         caller_symbol_state_space = caller_frame.symbol_state_space
 
-        if self.loader.is_class_decl(state_symbol_id) or self.loader.is_method_decl(state_symbol_id):
+        if (
+            self.loader.is_class_decl(state_symbol_id)
+            or self.loader.is_method_decl(state_symbol_id)
+            or (callable(getattr(self.loader, "is_namespace_decl", None)) and self.loader.is_namespace_decl(state_symbol_id))
+        ):
             return
 
         # 若anything的source是callee参数。

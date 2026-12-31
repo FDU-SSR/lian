@@ -211,6 +211,71 @@ class TestCppEndToEnd(unittest.TestCase):
             self.assertGreaterEqual(tf.get("total_flows", 0), 1, f"Expected taint flows from skill runtime: {tf}")
             self.assertTrue(tf.get("flows"), f"Expected non-empty flow details from skill runtime: {tf}")
 
+    def test_same_file_namespace_and_anonymous_namespace_call_and_taint(self):
+        with tempfile.TemporaryDirectory(prefix="lian_cpp_anon_ns_") as tmp:
+            proj = os.path.join(tmp, "proj")
+            ws_root = os.path.join(tmp, "ws")
+            self._write_file(
+                proj,
+                "util.cpp",
+                "namespace app {\n"
+                "namespace {\n"
+                "void run_cmd(const char* s) {\n"
+                "    system(s);\n"
+                "}\n"
+                "}\n"
+                "}\n"
+                "int main() {\n"
+                '    const char* raw = getenv("X");\n'
+                "    app::run_cmd(raw);\n"
+                "    return 0;\n"
+                "}\n",
+            )
+            self._run_lian([
+                "lian", "run", "-l", "cpp", "--enable-p2", "--sarif",
+                "--nomock", "-q", "-f", "-w", ws_root, proj,
+            ])
+            real_ws = os.path.join(ws_root, "lian_workspace")
+            loader = Loader(SimpleNamespace(
+                workspace=real_ws,
+                strict_parse_mode=False,
+                strict_semantic_mode=False,
+                graph=False,
+                enable_p2=True,
+                lang=["cpp"],
+                lang_extensions=[".cpp", ".hpp", ".h"],
+            ))
+            try:
+                loader.restore(lazy=True)
+                main_ids = loader.convert_method_name_to_method_ids("main")
+                self.assertTrue(main_ids)
+                sites = loader.get_call_sites_by_caller_in_p3(main_ids[0])
+                callee_names = {loader.convert_method_id_to_method_name(cid) for _, _, cid in sites}
+                self.assertIn("run_cmd", callee_names, f"Missing app::run_cmd in P3 call sites: {callee_names}")
+            finally:
+                loader.close()
+
+            with open(os.path.join(real_ws, "taint", "taint_data_flow.json"), encoding="utf-8") as f:
+                flows = json.load(f)
+            self.assertTrue(
+                any(fl.get("vuln_type") == "command_injection" for fl in flows),
+                f"Expected command_injection taint flow: {flows}",
+            )
+
+    def test_scope_files_expands_cpp_includes(self):
+        from lian.preparation import _expand_scope_files
+
+        with tempfile.TemporaryDirectory(prefix="lian_cpp_scope_") as tmp:
+            api_h = self._write_file(tmp, "include/pkg/api.h", "#pragma once\nvoid api();\n")
+            api_inl = self._write_file(tmp, "include/pkg/api-inl.h", '#include "pkg/api.h"\nvoid api() {}\n')
+            entry = self._write_file(tmp, "src/entry.cpp", '#include <pkg/api-inl.h>\nint main() { api(); }\n')
+            lang_exts = {".cpp", ".cc", ".h", ".hpp", ".inl"}
+            selected, seeds = _expand_scope_files(tmp, [entry], lang_exts, hops=2, max_files=20)
+            selected_set = {os.path.realpath(p) for p in selected}
+            self.assertIn(os.path.realpath(entry), {os.path.realpath(p) for p in seeds})
+            self.assertIn(os.path.realpath(api_inl), selected_set)
+            self.assertIn(os.path.realpath(api_h), selected_set)
+
 
 if __name__ == "__main__":
     unittest.main()
