@@ -30,7 +30,7 @@ _EXT_TO_LANG: dict[str, str] = {
     ".rb": "ruby",
     ".rs": "rust",
     ".c": "c", ".h": "c",
-    ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp",
+    ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp", ".hxx": "cpp", ".c++": "cpp",
 }
 _SKIP_LITERAL_CALLS = frozenset({"open", "os.path.join", "re.compile", "Environment", "urllib.parse.urljoin"})
 _SQL_FRAGMENT_RE = re.compile(
