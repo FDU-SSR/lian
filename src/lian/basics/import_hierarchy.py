@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 from collections import deque
+import os
 import re
 import networkx as nx
 from lian.config.constants import (
@@ -32,6 +33,9 @@ class ImportHierarchy:
         self.symbol_id_to_symbol_node = {}
         self.module_name_to_symbol_nodes = {}
         self._delta_log = None
+        self._header_index = None
+        self._header_abs_to_uid = None
+        self._active_header_imports = set()
 
     def begin_delta_recording(self):
         self._delta_log = []
@@ -339,6 +343,115 @@ class ImportHierarchy:
             new_node.symbol_name = alias
         return new_node
 
+    _C_HEADER_EXTS = (".h", ".hpp", ".hh", ".hxx", ".inl", ".inc")
+    _MAX_HEADER_EXPORT_SYMBOLS = 500
+
+    def _get_header_index(self):
+        if self._header_index is not None:
+            return self._header_index, self._header_abs_to_uid
+        suffix_index = {}
+        abs_to_uid = {}
+        for item in self.loader.get_module_symbol_table():
+            if item.symbol_type != LIAN_SYMBOL_KIND.UNIT_SYMBOL:
+                continue
+            orig_path = getattr(item, "original_path", "") or ""
+            if not orig_path:
+                mod_info = self.loader.convert_module_id_to_module_info(item.module_id)
+                orig_path = getattr(mod_info, "original_path", "") if mod_info is not None else ""
+            if not orig_path:
+                continue
+            norm = os.path.normpath(orig_path).replace("\\", "/")
+            if not norm.lower().endswith(self._C_HEADER_EXTS):
+                continue
+            abs_to_uid[norm] = item.module_id
+            parts = [p for p in norm.split("/") if p]
+            for k in range(1, min(4, len(parts)) + 1):
+                suffix = "/".join(parts[-k:])
+                suffix_index.setdefault(suffix, []).append(item.module_id)
+        self._header_index = suffix_index
+        self._header_abs_to_uid = abs_to_uid
+        return suffix_index, abs_to_uid
+
+    def _resolve_header_unit_ids(self, include_str, unit_info, current_unit_id):
+        suffix_index, abs_to_uid = self._get_header_index()
+        if not suffix_index:
+            return []
+        inc = include_str.replace("\\", "/").strip()
+        while inc.startswith("./"):
+            inc = inc[2:]
+        cur_path = getattr(unit_info, "original_path", "") if unit_info is not None else ""
+        if cur_path:
+            rel_candidate = os.path.normpath(os.path.join(os.path.dirname(cur_path), inc)).replace("\\", "/")
+            hit_uid = abs_to_uid.get(rel_candidate)
+            if hit_uid is not None and hit_uid != current_unit_id:
+                return [hit_uid]
+
+        while inc.startswith("../"):
+            inc = inc[3:]
+        inc = inc.lstrip("/")
+        if not inc:
+            return []
+
+        exact_hits = [uid for uid in suffix_index.get(inc, ()) if uid != current_unit_id]
+        if exact_hits:
+            return exact_hits[:3]
+
+        if "/" not in inc:
+            return []
+        basename = inc.rsplit("/", 1)[-1]
+        base_hits = [uid for uid in suffix_index.get(basename, ()) if uid != current_unit_id]
+        if len(base_hits) == 1:
+            return base_hits
+        return []
+
+    def _resolve_c_include_stmt(self, unit_id, unit_info, stmt, import_path_str, external_symbols):
+        header_uids = self._resolve_header_unit_ids(import_path_str, unit_info, unit_id)
+        if not header_uids:
+            return False
+        for hdr_uid in header_uids:
+            if hdr_uid in self._active_header_imports:
+                continue
+            self._active_header_imports.add(hdr_uid)
+            try:
+                self.analyze_unit_import_stmts(hdr_uid)
+            finally:
+                self._active_header_imports.discard(hdr_uid)
+            self.add_import_deps(unit_id, hdr_uid)
+            if hdr_uid not in self.import_graph:
+                continue
+            count = 0
+            for child_id in list(self.import_graph.successors(hdr_uid)):
+                if count >= self._MAX_HEADER_EXPORT_SYMBOLS:
+                    break
+                sym_node = self.symbol_id_to_symbol_node.get(child_id)
+                if (
+                    sym_node is None
+                    or sym_node.symbol_id <= 0
+                    or sym_node.symbol_type == LIAN_SYMBOL_KIND.UNKNOWN_KIND
+                    or not sym_node.symbol_name
+                ):
+                    continue
+                edge_data = self.import_graph.get_edge_data(hdr_uid, child_id) or {}
+                if edge_data.get("weight") not in (
+                    IMPORT_GRAPH_EDGE_KIND.INTERNAL_SYMBOL,
+                    IMPORT_GRAPH_EDGE_KIND.EXTERNAL_SYMBOL,
+                ):
+                    continue
+                self.add_import_graph_edge(
+                    unit_id,
+                    sym_node.symbol_id,
+                    sym_node.symbol_name,
+                    edge_kind=IMPORT_GRAPH_EDGE_KIND.EXTERNAL_SYMBOL,
+                    import_stmt_id=stmt.stmt_id,
+                    alias="",
+                    symbol_type=sym_node.symbol_type,
+                )
+                external_symbols.append(
+                    self.adjust_result_symbol_node(sym_node, unit_id, stmt, "")
+                )
+                count += 1
+        return True
+
     def analyze_import_stmt(self, unit_id, unit_info, stmt, external_symbols = None):
         if external_symbols is None:
             external_symbols = []
@@ -349,6 +462,10 @@ class ImportHierarchy:
 
         alias = ""
         import_path_str = self.get_import_path_from_stmt(stmt)
+        stmt_attrs = getattr(stmt, "attrs", "") or ""
+        if stmt_attrs in ("local", "system") or import_path_str.lower().endswith(self._C_HEADER_EXTS):
+            if self._resolve_c_include_stmt(unit_id, unit_info, stmt, import_path_str, external_symbols):
+                return external_symbols
         if util.is_available(stmt.alias):
             alias = stmt.alias
         else:

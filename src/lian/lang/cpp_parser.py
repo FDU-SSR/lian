@@ -61,6 +61,7 @@ class Parser(c_parser.Parser):
         super().init()
         self.class_bases_by_type = {}
         self._class_context_stack = []
+        self._in_function_depth = 0
 
         self.CONSTANTS_MAP.update({
             "nullptr": LIAN_INTERNAL.NULL,
@@ -612,7 +613,11 @@ class Parser(c_parser.Parser):
 
         body = self.find_child_by_field(node, "body")
         if body is not None:
-            yield _ParseCall(body, body_stmts)
+            self._in_function_depth += 1
+            try:
+                yield _ParseCall(body, body_stmts)
+            finally:
+                self._in_function_depth -= 1
 
         method_payload = {
             "attrs": attrs,
@@ -974,7 +979,11 @@ class Parser(c_parser.Parser):
             new_body = []
             body = self.find_child_by_field(node, "body")
             if body is not None:
-                yield _ParseCall(body, new_body)
+                self._in_function_depth += 1
+                try:
+                    yield _ParseCall(body, new_body)
+                finally:
+                    self._in_function_depth -= 1
             self.append_stmts(
                 statements,
                 node,
@@ -1057,7 +1066,11 @@ class Parser(c_parser.Parser):
                 yield from self._parse_member_initializer_list(init_list, owner_class, new_body)
             body = self.find_child_by_field(node, "body")
             if body is not None:
-                yield _ParseCall(body, new_body)
+                self._in_function_depth += 1
+                try:
+                    yield _ParseCall(body, new_body)
+                finally:
+                    self._in_function_depth -= 1
 
         self.append_stmts(
             statements,
@@ -1165,6 +1178,33 @@ class Parser(c_parser.Parser):
 
         self.append_stmts(statements, node, {"parameter_decl": payload})
 
+    def _try_extract_vexing_parse_ctor_args(self, node, func_decl, mytype, shadow_type):
+        if self._in_function_depth <= 0 or func_decl.type != "function_declarator":
+            return None, None
+        if not self._is_cpp_value_class_type(mytype, shadow_type):
+            return None, None
+        name_node = self.find_child_by_field(func_decl, "declarator")
+        params_node = self.find_child_by_field(func_decl, "parameters")
+        if name_node is None or params_node is None or name_node.type != "identifier":
+            return None, None
+        named_params = [c for c in params_node.named_children if not self.is_comment(c)]
+        if not named_params:
+            return None, None
+        args = []
+        for p in named_params:
+            if p.type != "parameter_declaration":
+                return None, None
+            if self.find_child_by_field(p, "declarator") is not None:
+                return None, None
+            p_type = self.find_child_by_field(p, "type")
+            if p_type is None or p_type.type in ("primitive_type", "struct_specifier", "class_specifier", "union_specifier", "enum_specifier"):
+                return None, None
+            arg_text = self._format_qualified_name(p_type)
+            if not arg_text:
+                return None, None
+            args.append(arg_text)
+        return self.read_node_text(name_node), args
+
     def variable_declaration(self, node, statements):
         modifiers = []
         self.search_for_modifiers(node, modifiers)
@@ -1228,6 +1268,25 @@ class Parser(c_parser.Parser):
                         shadow_type += self._extract_reference_suffix(cur)
                     cur = child_decl
                 if is_func_proto:
+                    ctor_name, ctor_args = self._try_extract_vexing_parse_ctor_args(node, cur, mytype, shadow_type)
+                    if ctor_name and ctor_args is not None:
+                        tmp = self.tmp_variable()
+                        self.append_stmts(
+                            statements,
+                            node,
+                            {"new_object": {"data_type": shadow_type, "positional_args": ctor_args, "target": tmp}},
+                        )
+                        self.append_stmts(
+                            statements,
+                            node,
+                            {"variable_decl": {"attrs": list(modifiers), "data_type": shadow_type, "name": ctor_name}},
+                        )
+                        self.append_stmts(
+                            statements,
+                            node,
+                            {"assign_stmt": {"target": ctor_name, "operand": tmp, "data_type": shadow_type}},
+                        )
+                        last_name = ctor_name
                     continue
                 shadow_type += array_suffix
                 name = self.extract_declarator_name(cur) or self.read_node_text(cur)

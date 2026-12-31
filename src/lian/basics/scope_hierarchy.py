@@ -325,12 +325,24 @@ class UnitScopeHierarchyAnalysis:
             if util.is_available(stmt.nested):
                 nested_block = self.unit_gir.read_block(stmt.nested)
                 if nested_block:
-                    class_decl_stmts = nested_block.query_operation("class_decl")
-                    for class_decl in class_decl_stmts:
-                        item = self.scope_space.find_first_by_id(class_decl.stmt_id)
-                        if item is not None:
-                            item.scope_id = stmt_id
-                        self.stmt_id_to_scope_id_cache[class_decl.stmt_id] = stmt_id
+                    for nested_decl in nested_block:
+                        if nested_decl.operation in CLASS_DECL_OPERATION and nested_decl.parent_stmt_id == stmt.nested:
+                            item = self.scope_space.find_first_by_id(nested_decl.stmt_id)
+                            if item is not None:
+                                item.scope_id = stmt_id
+                            self.stmt_id_to_scope_id_cache[nested_decl.stmt_id] = stmt_id
+
+        for stmt_id in self.namespace_stmt_ids:
+            stmt = self.unit_gir.get_stmt_by_id(stmt_id)
+            if util.is_available(stmt.body):
+                body_block = self.unit_gir.read_block(stmt.body)
+                if body_block:
+                    for child_stmt in body_block:
+                        if child_stmt.parent_stmt_id == stmt.body:
+                            item = self.scope_space.find_first_by_id(child_stmt.stmt_id)
+                            if item is not None:
+                                item.scope_id = stmt_id
+                            self.stmt_id_to_scope_id_cache[child_stmt.stmt_id] = stmt_id
 
 
         for stmt_id in self.method_stmt_ids:

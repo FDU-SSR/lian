@@ -1009,7 +1009,10 @@ class ContainerStmtsMixin:
 
                 elif self.is_state_a_class_decl(each_receiver_state):
                     first_found_class_id = -1  # 记录从下往上找到该方法的第一个class_id。最后只返回该class中所有的同名方法，不继续向上找。
-                    class_methods = self.loader.get_methods_in_class(each_receiver_state.value)
+                    class_id_val = each_receiver_state.value
+                    if isinstance(class_id_val, str) and class_id_val.lstrip("-").isdigit():
+                        class_id_val = int(class_id_val)
+                    class_methods = self.loader.get_methods_in_class(class_id_val)
                     if class_methods:
                         for method in class_methods:
                             if method.name == field_name:
@@ -1038,6 +1041,14 @@ class ContainerStmtsMixin:
                                 )
                                 self.update_access_path_state_id(state_index)
                                 each_defined_states.add(state_index)
+
+                elif each_receiver_state.data_type == LIAN_INTERNAL.NAMESPACE_DECL:
+                    ns_states = self._resolve_namespace_member_states(
+                        stmt_id, status, each_receiver_state, field_name
+                    )
+                    if ns_states:
+                        each_defined_states.update(ns_states)
+                        continue
 
                 # 创建一个新的receiver_symbol，只创建一次。并将更新后的receiver_states赋给它
                 self.change_field_read_receiver_state(

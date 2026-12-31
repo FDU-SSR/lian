@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import re
 
 from lian.core.resolver import Resolver
@@ -171,10 +172,74 @@ class TypeHierarchy:
 
         self.loader.save_methods_in_class(class_id, methods_in_class)
 
+    def attach_cpp_out_of_line_methods(self):
+        class_name_to_entries = {}
+        unit_dir_map = {}
+        cpp_unit_ids = []
+        for unit_id in self.unit_list:
+            if self.loader.convert_unit_id_to_lang_name(unit_id) != "cpp":
+                continue
+            cpp_unit_ids.append(unit_id)
+            mod_info = self.loader.convert_module_id_to_module_info(unit_id)
+            orig_path = getattr(mod_info, "original_path", "") if mod_info is not None else ""
+            unit_dir_map[unit_id] = os.path.dirname(orig_path) if orig_path else ""
+            for cid in (self.loader.convert_unit_id_to_class_ids(unit_id) or ()):
+                cname = self.loader.convert_class_id_to_class_name(cid)
+                if cname:
+                    class_name_to_entries.setdefault(cname, []).append((unit_id, cid))
+        if not class_name_to_entries:
+            return
+
+        import_deps = self.loader.get_import_deps()
+        attached_ids_by_class = {
+            cid: {m.stmt_id for m in methods}
+            for cid, methods in self.class_to_methods.items()
+        }
+        for uid in cpp_unit_ids:
+            u_dir = unit_dir_map.get(uid, "")
+            imported_uids = set(import_deps.successors(uid)) if (import_deps is not None and uid in import_deps) else set()
+            for mid in (self.loader.convert_unit_id_to_method_ids(uid) or ()):
+                if self.loader.convert_method_id_to_class_id(mid) > 0:
+                    continue
+                mname = self.loader.convert_method_id_to_method_name(mid)
+                if not mname or "::" not in mname:
+                    continue
+                parts = [p for p in mname.split("::") if p]
+                if len(parts) < 2:
+                    continue
+                owner_cls, short_name = parts[-2], parts[-1]
+                candidates = class_name_to_entries.get(owner_cls)
+                if not candidates:
+                    continue
+                _, best_cid = min(
+                    candidates,
+                    key=lambda item: (
+                        0 if item[0] == uid else (1 if item[0] in imported_uids else (2 if unit_dir_map.get(item[0], "") == u_dir else 3)),
+                        item[1],
+                    ),
+                )
+                seen_mids = attached_ids_by_class.setdefault(best_cid, set())
+                if mid not in seen_mids:
+                    self.class_to_methods.setdefault(best_cid, []).append(
+                        MethodInClass(
+                            unit_id=uid,
+                            class_id=best_cid,
+                            name=short_name,
+                            stmt_id=mid,
+                        )
+                    )
+                    seen_mids.add(mid)
+                existing = list(self.loader.convert_class_id_to_method_ids(best_cid) or ())
+                if mid not in existing:
+                    existing.append(mid)
+                    self.loader.save_class_id_to_method_ids(best_cid, existing)
+
     @profile
     def run(self):
         for unit_id in self.unit_list:
             self.analyze_type_hierarchy(unit_id)
+
+        self.attach_cpp_out_of_line_methods()
 
         # adjust methods in class and save
         for each_node in self.type_graph.graph.nodes():

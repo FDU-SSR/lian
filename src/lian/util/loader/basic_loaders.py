@@ -1024,12 +1024,18 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
         if not self._dirty or len(self.one_to_many) == 0:
             return
 
+        seen_pairs = set()
         if self.metadata_store is not None:
-            rows = [
-                (to_int(m.unit_id), to_int(m.class_id), str(m.name), to_int(m.stmt_id))
-                for methods in self.one_to_many.values()
-                for m in methods
-            ]
+            rows = []
+            for owner_class_id, methods in self.one_to_many.items():
+                owner_cid = to_int(owner_class_id)
+                for m in methods:
+                    m_sid = to_int(m.stmt_id)
+                    pair = (owner_cid, m_sid)
+                    if pair in seen_pairs:
+                        continue
+                    seen_pairs.add(pair)
+                    rows.append((to_int(m.unit_id), owner_cid, str(m.name), m_sid))
             with self.metadata_store.write_session() as sess:
                 conn = sess.conn()
                 conn.execute("DELETE FROM class_methods")
@@ -1042,10 +1048,14 @@ class ClassIDToMethodsLoader(OneToManyMapLoader):
             return
 
         results = []
-        for (class_id, methods) in self.one_to_many.items():
+        for owner_class_id, methods in self.one_to_many.items():
             for each_method in methods:
+                pair = (owner_class_id, each_method.stmt_id)
+                if pair in seen_pairs:
+                    continue
+                seen_pairs.add(pair)
                 results.append([
-                    each_method.unit_id, each_method.class_id, each_method.name, each_method.stmt_id
+                    each_method.unit_id, owner_class_id, each_method.name, each_method.stmt_id
                 ])
         DataModel(results, columns = schema.class_id_to_methods_schema).save(self.path)
         self._dirty = False
