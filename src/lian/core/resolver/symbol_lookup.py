@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 
 from lian.config.constants import (
+    EVENT_KIND,
     IMPORT_GRAPH_EDGE_KIND,
     LIAN_SYMBOL_KIND,
 )
+from lian.events import event_return as er
+from lian.events.handler_template import EventData
 from lian.util import util
 from lian.common_structs import (
     SourceSymbolScopeInfo,
@@ -66,19 +69,23 @@ class SymbolLookupMixin:
         if result:
             return result
 
-        if self.loader.convert_unit_id_to_lang_name(unit_id) == "cpp":
-            import_deps = self.loader.get_import_deps()
-            imported_uids = set(import_deps.successors(unit_id)) if (import_deps is not None and unit_id in import_deps) else set()
-            matched_cids = []
-            for cid in (self.loader.convert_class_name_to_class_ids(simple_name) or ()):
-                cuid = self.loader.convert_stmt_id_to_unit_id(cid)
-                if cuid is None or cuid < 0 or self.loader.convert_unit_id_to_lang_name(cuid) != "cpp":
-                    continue
-                matched_cids.append((0 if cuid == unit_id else (1 if cuid in imported_uids else 2), cid))
-            if matched_cids:
-                matched_cids.sort()
-                best_rank = matched_cids[0][0]
-                result.extend(cid for rank, cid in matched_cids if rank == best_rank)
+        if self.event_manager is not None:
+            unit_lang = self.loader.convert_unit_id_to_lang_name(unit_id)
+            if unit_lang and self.event_manager.has_handlers(EVENT_KIND.RESOLVER_CLASS_NAME_FALLBACK, unit_lang):
+                event = EventData(
+                    unit_lang,
+                    EVENT_KIND.RESOLVER_CLASS_NAME_FALLBACK,
+                    {
+                        "resolver": self,
+                        "loader": self.loader,
+                        "unit_id": unit_id,
+                        "scope_id": scope_id,
+                        "class_name": class_name,
+                        "simple_name": simple_name,
+                        "result": result,
+                    },
+                )
+                self.event_manager.notify(event)
 
         return result
 
@@ -128,35 +135,6 @@ class SymbolLookupMixin:
 
         self.implicit_root_scopes_cache.put(unit_id, implicit_root_scopes)
         return implicit_root_scopes
-
-    def resolve_global_c_function_by_name(self, symbol_name):
-        method_ids = self.loader.convert_method_name_to_method_ids(symbol_name)
-        if not method_ids:
-            return None
-
-        for method_id in method_ids:
-            target_unit_id = self.loader.convert_method_id_to_unit_id(method_id)
-            if target_unit_id is None or target_unit_id < 0:
-                continue
-            scope_id = self.loader.convert_stmt_id_to_scope_id(method_id)
-            return SourceSymbolScopeInfo(target_unit_id, method_id, scope_id)
-
-        return None
-
-    def resolve_global_cpp_class_by_name(self, symbol_name):
-        lookup = symbol_name.split("::")[-1] if "::" in symbol_name else symbol_name
-        class_ids = self.loader.convert_class_name_to_class_ids(lookup)
-        if not class_ids:
-            return None
-        for cid in sorted(class_ids):
-            target_unit_id = self.loader.convert_stmt_id_to_unit_id(cid)
-            if target_unit_id is None or target_unit_id < 0:
-                continue
-            if self.loader.convert_unit_id_to_lang_name(target_unit_id) != "cpp":
-                continue
-            scope_id = self.loader.convert_stmt_id_to_scope_id(cid)
-            return SourceSymbolScopeInfo(target_unit_id, cid, scope_id)
-        return None
 
     def resolve_symbol_source_decl(self, unit_id, stmt_id, symbol_name:str, unit_symbol_decl_summary, source_symbol_must_be_global = False):
         # if symbol_name == LIAN_INTERNAL.THIS:
@@ -212,27 +190,28 @@ class SymbolLookupMixin:
                     self.loader.convert_stmt_id_to_scope_id(import_node.symbol_id),
                 )
 
-        unit_lang = self.loader.convert_unit_id_to_lang_name(unit_id)
-        if unit_lang == "cpp" and stmt_id > 0:
-            enclosing_mid = self.loader.convert_stmt_id_to_method_id(stmt_id)
-            enclosing_cid = self.loader.convert_method_id_to_class_id(enclosing_mid) if enclosing_mid and enclosing_mid > 0 else -1
-            if enclosing_cid and enclosing_cid > 0:
-                for m in (self.loader.get_methods_in_class(enclosing_cid) or ()):
-                    if m.name == symbol_name:
-                        return SourceSymbolScopeInfo(
-                            m.unit_id,
-                            m.stmt_id,
-                            self.loader.convert_stmt_id_to_scope_id(m.stmt_id),
-                        )
-
-        if unit_lang in ("c", "cpp"):
-            global_result = self.resolve_global_c_function_by_name(symbol_name)
-            if global_result is not None:
-                return global_result
-            if unit_lang == "cpp":
-                global_cls = self.resolve_global_cpp_class_by_name(symbol_name)
-                if global_cls is not None:
-                    return global_cls
+        if self.event_manager is not None:
+            unit_lang = self.loader.convert_unit_id_to_lang_name(unit_id)
+            if unit_lang and self.event_manager.has_handlers(EVENT_KIND.RESOLVER_SYMBOL_DECL_FALLBACK, unit_lang):
+                event = EventData(
+                    unit_lang,
+                    EVENT_KIND.RESOLVER_SYMBOL_DECL_FALLBACK,
+                    {
+                        "resolver": self,
+                        "loader": self.loader,
+                        "unit_id": unit_id,
+                        "stmt_id": stmt_id,
+                        "symbol_name": symbol_name,
+                        "unit_symbol_decl_summary": unit_symbol_decl_summary,
+                        "source_symbol_must_be_global": source_symbol_must_be_global,
+                        "result": None,
+                    },
+                )
+                app_return = self.event_manager.notify(event)
+                if er.is_event_successfully_processed(app_return):
+                    resolved = getattr(event.out_data, "result", None)
+                    if resolved is not None:
+                        return resolved
 
         return default_return
 

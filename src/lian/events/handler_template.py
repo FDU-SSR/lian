@@ -2,10 +2,10 @@
 
 import dataclasses
 from types import SimpleNamespace
-from lian.util import util
+
 
 class EventData:
-    def __init__(self, lang = "", event = -1, in_data = None, out_data = None):
+    def __init__(self, lang="", event=-1, in_data=None, out_data=None, context=None):
         self.lang = lang
         self.event = event
         if in_data is None:
@@ -15,21 +15,45 @@ class EventData:
         else:
             self.in_data = in_data
         self.out_data = SimpleNamespace() if out_data is None else out_data
+        if isinstance(context, dict):
+            self.context = SimpleNamespace(**context)
+        else:
+            self.context = context
 
     def __repr__(self):
-        return f"EventData(lang={self.lang}, event={self.event}, in_data={self.in_data}, out_data={self.out_data})"
+        base = (
+            f"EventData(lang={self.lang}, event={self.event}, "
+            f"in_data={self.in_data}, out_data={self.out_data}"
+        )
+        if self.context is not None:
+            return f"{base}, context={self.context})"
+        return f"{base})"
+
 
 @dataclasses.dataclass
 class EventHandler:
-    langs: str
+    langs: object
     event: int
     handler: object
+    priority: int = 0
+
 
 class EventHandlerManager:
+    langs: tuple[str, ...] = ()
+
     def __init__(self, event_manager):
         self.event_manager = event_manager
         self.app_path = __file__
 
+    def on(self, event, handler, langs=None, priority: int = 0):
+        target_langs = self.langs if langs is None else langs
+        if not target_langs:
+            raise ValueError(
+                f"{type(self).__name__}.on() requires non-empty langs for event {event}"
+            )
+        self.event_manager.register(
+            event, handler, langs=target_langs, priority=priority
+        )
+
     def enable(self):
-        # self.event_manager.register(event, None)
         pass

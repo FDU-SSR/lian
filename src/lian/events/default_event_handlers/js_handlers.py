@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 
 from lian.common_structs import State
-from lian.events.handler_template import EventData
+from lian.events.handler_template import EventData, EventHandlerManager
 import lian.events.event_return as er
 from lian.config.constants import (
+    EVENT_KIND,
     LIAN_INTERNAL,
     JS_PROTOTYPE
 )
@@ -124,4 +125,17 @@ def new_object_proto(data: EventData):
                     app_return = er.config_continue_event_processing(app_return)
     data.out_data = data.in_data
     return app_return
+
+
+class JavaScriptPlugin(EventHandlerManager):
+    langs = ("javascript",)
+
+    def enable(self):
+        from lian.events.default_event_handlers import add_var_decl, basic
+
+        self.on(EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED, basic.unify_this)
+        self.on(EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED, add_var_decl.adjust_variable_decls)
+        self.on(EVENT_KIND.P2STATE_FIELD_READ_BEFORE, field_read_prototype, priority=-10)
+        self.on(EVENT_KIND.P2STATE_GENERATE_EXTERNAL_STATES, method_decl_prototype)
+        self.on(EVENT_KIND.P2STATE_NEW_OBJECT_BEFORE, new_object_proto, priority=0)
 

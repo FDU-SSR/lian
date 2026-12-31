@@ -50,7 +50,7 @@ from lian.core.resolver import Resolver
 from lian.core.stmt_states import StmtStates
 from lian.events import event_return as er
 from lian.events.default_event_handlers import js_handlers
-from lian.events.default_event_handlers.this_field_write import appstorage_read_and_write
+from lian.events.default_event_handlers.abc_handlers import appstorage_read_and_write
 from lian.events.event_manager import EventManager
 from lian.events.handler_template import EventData
 from lian.externs.extern_rule import Rule

@@ -17,6 +17,7 @@ class Resolver(SymbolLookupMixin, StateResolutionMixin, SummaryResolutionMixin):
         self.implicit_root_scopes_cache = util.LRUCache(config.IMPLICIT_ROOT_SCOPES_CACHE_CAPACITY)
 
         self.ras_result_cache = {}
+        self.plugin_state = {}
 
 __all__ = [
     "Resolver",

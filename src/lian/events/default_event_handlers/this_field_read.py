@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-from lian.common_structs import AccessPoint, State, ComputeFrame, Symbol
+from lian.common_structs import AccessPoint, State, ComputeFrame, Symbol, SourceSymbolScopeInfo
 from lian.core.stmt_states import StmtStates
 from lian.events.handler_template import EventData
 from lian.config.constants import (
@@ -246,3 +246,30 @@ def read_from_this_class(data: EventData):
     data.out_data.receiver_states = receiver_states
     app_return = er.config_continue_event_processing(app_return)
     return app_return
+
+
+def resolve_enclosing_class_member_method(data: EventData):
+    """Reusable OOP fallback: resolve bare calls to enclosing class methods."""
+    in_data = data.in_data
+    if in_data.source_symbol_must_be_global or in_data.stmt_id <= 0:
+        return er.config_event_unprocessed()
+    loader: Loader = in_data.loader
+    enclosing_mid = loader.convert_stmt_id_to_method_id(in_data.stmt_id)
+    enclosing_cid = (
+        loader.convert_method_id_to_class_id(enclosing_mid)
+        if enclosing_mid and enclosing_mid > 0
+        else -1
+    )
+    if not enclosing_cid or enclosing_cid <= 0:
+        return er.config_event_unprocessed()
+    symbol_name = in_data.symbol_name
+    for m in (loader.get_methods_in_class(enclosing_cid) or ()):
+        if m.name == symbol_name:
+            in_data.result = SourceSymbolScopeInfo(
+                m.unit_id,
+                m.stmt_id,
+                loader.convert_stmt_id_to_scope_id(m.stmt_id),
+            )
+            data.out_data = in_data
+            return er.EventHandlerReturnKind.SUCCESS | er.EventHandlerReturnKind.STOP_OTHER_EVENT_HANDLERS
+    return er.config_event_unprocessed()

@@ -12,60 +12,29 @@ import lian.events.event_return as er
 from lian.events.handler_template import EventData
 from lian.events.event_registers import DefaultEventHandlerManager
 
+
 class EventManager:
     def __init__(self, options):
         """
-        the format of these hangles:
-        {
-            lang1: <hanglers>,
-            lang2: <handlers>,
-            ....
-            "%"(ANY_LANG): <handlers>
-        }
+        Registry of lifecycle event handlers keyed by EVENT_KIND.
+        Each entry is stored as (priority, seq, langs, handler), sorted by
+        ascending priority and preserving registration order on ties.
         """
         self.options = options
-        self.optional_event_handler_paths = options.event_handlers
-        self.mock_source_code_handlers = []
-        self.source_code_handlers = []
-        self.gir_list_handlers = []
-        self.flattened_gir_list_handlers = []
-        self.gir_data_model_handlers = []
-        self.p2state_field_read_before_handlers = []
-        self.p2state_field_read_after_handlers = []
-        self.p2state_call_stmt_before_handlers = []
-        self.p2state_field_write_after_handlers = []
-        self.p2state_return_stmt_after_handlers = []
-        self.p2state_generate_external_states_handlers = []
-        self.p2state_new_object_before_handlers = []
-        self.p2state_new_object_after_handlers = []
-        self.p2state_builtin_function_before_handlers = []
-        self.p2state_extern_callee_handlers = []
-
+        self.optional_event_handler_paths = getattr(options, "event_handlers", None) or []
         self.event_handlers = {
-            EVENT_KIND.MOCK_SOURCE_CODE_READY                        : self.mock_source_code_handlers,
-            EVENT_KIND.ORIGINAL_SOURCE_CODE_READY                    : self.source_code_handlers,
-            EVENT_KIND.UNFLATTENED_GIR_LIST_GENERATED                : self.gir_list_handlers,
-            EVENT_KIND.GIR_LIST_GENERATED                            : self.flattened_gir_list_handlers,
-            EVENT_KIND.GIR_DATA_MODEL_GENERATED                      : self.gir_data_model_handlers,
-
-            EVENT_KIND.P2STATE_FIELD_READ_BEFORE                     : self.p2state_field_read_before_handlers,
-            EVENT_KIND.P2STATE_FIELD_READ_AFTER                      : self.p2state_field_read_after_handlers,
-            EVENT_KIND.P2STATE_CALL_STMT_BEFORE                     : self.p2state_call_stmt_before_handlers,
-            EVENT_KIND.P2STATE_GENERATE_EXTERNAL_STATES              : self.p2state_generate_external_states_handlers,
-            EVENT_KIND.P2STATE_NEW_OBJECT_BEFORE                     : self.p2state_new_object_before_handlers,
-            EVENT_KIND.P2STATE_NEW_OBJECT_AFTER                      : self.p2state_new_object_after_handlers,
-            EVENT_KIND.P2STATE_BUILTIN_FUNCTION_BEFORE               : self.p2state_builtin_function_before_handlers,
-            EVENT_KIND.P2STATE_EXTERN_CALLEE                         : self.p2state_extern_callee_handlers,
-            EVENT_KIND.P2STATE_FIELD_WRITE_AFTER                     : self.p2state_field_write_after_handlers,
-            EVENT_KIND.P2STATE_RETURN_STMT_AFTER                     : self.p2state_return_stmt_after_handlers,
+            event_id: []
+            for event_id in EVENT_KIND
+            if event_id != EVENT_KIND.NONE
         }
-
+        self._handler_seq = 0
         self._dispatch_cache = {}
         self.register_default_event_handlers()
         self.register_optional_event_handlers()
 
-    def add_handler(self, handler_list:list, func, langs):
-        handler_list.append((langs, func))
+    def add_handler(self, handler_list: list, func, langs, priority: int = 0):
+        handler_list.append((priority, self._handler_seq, langs, func))
+        self._handler_seq += 1
         self._dispatch_cache.clear()
 
     def _get_handlers(self, event, lang):
@@ -77,18 +46,20 @@ class EventManager:
         if not all_handlers:
             matched = ()
         else:
-            matched = tuple(
-                handler
-                for langs, handler in all_handlers
+            candidates = [
+                (priority, seq, handler)
+                for priority, seq, langs, handler in all_handlers
                 if lang in langs or config.ANY_LANG in langs
-            )
+            ]
+            candidates.sort(key=lambda item: (item[0], item[1]))
+            matched = tuple(handler for _, _, handler in candidates)
         self._dispatch_cache[key] = matched
         return matched
 
     def has_handlers(self, event, lang) -> bool:
         return bool(self._get_handlers(event, lang))
 
-    def notify(self, data:EventData):
+    def notify(self, data: EventData):
         event_return = er.config_event_unprocessed()
         handlers = self._get_handlers(data.event, data.lang)
         data.out_data = data.in_data
@@ -96,7 +67,7 @@ class EventManager:
         if not handlers:
             return event_return
 
-        debug = self.options.debug
+        debug = getattr(self.options, "debug", False)
         for handler in handlers:
             if debug:
                 util.debug("Handling the event: ", EVENT_KIND[data.event], " with the handler: ", handler)
@@ -109,68 +80,70 @@ class EventManager:
 
         return event_return
 
+    def register_plugin(self, plugin_cls):
+        plugin_cls(self).enable()
+
+    def register_plugins(self, plugin_classes):
+        for plugin_cls in plugin_classes:
+            self.register_plugin(plugin_cls)
+
     def register_default_event_handlers(self):
         DefaultEventHandlerManager(self).enable()
 
     def register_extern_system(self, extern_system):
         if extern_system:
             self.register(
-                event = EVENT_KIND.P2STATE_EXTERN_CALLEE,
-                handler = extern_system.handle,
-                langs = [config.ANY_LANG]
+                event=EVENT_KIND.P2STATE_EXTERN_CALLEE,
+                handler=extern_system.handle,
+                langs=[config.ANY_LANG],
             )
-
-    # def register_problem_monitor(self, problem_monitor:ProblemMonitor):
-    #     if problem_monitor:
-    #         self.register(
-    #             event = EVENT_KIND.P2STATE_EXTERN_CALLEE,
-    #             handler = problem_monitor.method_call_handler,
-    #             langs = [config.ANY_LANG]
-    #         )
 
     def register_optional_event_handlers(self):
         def get_concrete_classes(module):
             from lian.events.handler_template import EventHandlerManager
             classes = inspect.getmembers(module, inspect.isclass)
-
-            for class_name, class_type in classes:
+            result = []
+            for _class_name, class_type in sorted(classes, key=lambda item: item[0]):
                 if (
                     class_type.__module__ == module.__name__
                     and not inspect.isabstract(class_type)
                     and issubclass(class_type, EventHandlerManager)
                     and class_type is not EventHandlerManager
                 ):
-                    return class_type
-
-            return None
+                    result.append(class_type)
+            return result
 
         def create_instance_from_path(app_path):
-            module_name = "tmp_module"
+            module_name = f"lian_optional_event_plugin_{abs(hash(app_path))}"
             spec = importlib.util.spec_from_file_location(module_name, app_path)
             if spec is None or spec.loader is None:
                 return
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
 
-            concrete_class = get_concrete_classes(module)
-            if concrete_class:
-                concrete_class(self).enable()
+            for concrete_class in get_concrete_classes(module):
+                self.register_plugin(concrete_class)
 
         for path in self.optional_event_handler_paths:
             create_instance_from_path(path)
 
-    def register(self, event, handler, langs = config.ANY_LANG):
+    def register(self, event, handler, langs=config.ANY_LANG, priority: int = 0):
         if event not in self.event_handlers:
             util.warn(f"Unknown event: {event}")
             return
 
         if isinstance(langs, str):
             langs = [langs]
-        elif isinstance(langs, set):
+        elif isinstance(langs, (set, tuple)):
             langs = list(langs)
 
-        self.add_handler(self.event_handlers[event], handler, langs)
+        self.add_handler(self.event_handlers[event], handler, langs, priority=priority)
 
     def register_list(self, handler_list):
         for element in handler_list:
-            self.register(element.event, element.handler, element.langs)
+            self.register(
+                element.event,
+                element.handler,
+                element.langs,
+                priority=getattr(element, "priority", 0),
+            )

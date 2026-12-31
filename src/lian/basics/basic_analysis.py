@@ -248,7 +248,7 @@ class P1BasicSemanticAnalysis:
 
         unit_list.reverse()
         import_analysis = ImportHierarchy(self.lian, self.loader, self.resolver, unit_list).run()
-        TypeHierarchy(self.loader, self.resolver, unit_list).run()
+        TypeHierarchy(self.loader, self.resolver, unit_list, event_manager=self.event_manager).run()
 
         # Conduct basic analysis, i.e., context-insensitive and flow-insensitive analysis
         # reversed() is to improve cache hit rates
