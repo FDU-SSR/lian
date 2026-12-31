@@ -676,6 +676,189 @@ class TestLianCodecordonUpgrades(unittest.TestCase):
             self.assertIn("alpha", ep_names)
             self.assertGreaterEqual(len(ep_names), 2)
 
+    def test_module1_entry_ranking_confidence_redos_rules_and_parity(self):
+        # 1. Entry ranking keeps sink-bearing & route handlers over larger benign helpers
+        res_rank = self._run_slice(
+            {
+                "app.py": (
+                    "import os\n\n"
+                    + "\n".join(
+                        f"def helper_{i}(a, b, c):\n"
+                        f"    x = a + b + c\n"
+                        f"    y = x * 2\n"
+                        f"    z = y - 1\n"
+                        f"    return z + {i}\n"
+                        for i in range(6)
+                    )
+                    + "\ndef run_cmd(cmd):\n"
+                    "    return os.system(cmd)\n\n"
+                    "def view(request):\n"
+                    "    return request.args.get('q')\n"
+                )
+            },
+            "python",
+            ["app.py"],
+            max_auto_entries=2,
+        )
+        data_rank = res_rank.get("data") or res_rank
+        kept = {e["name"] for e in data_rank.get("entry_points", [])}
+        self.assertEqual(kept, {"run_cmd", "view"}, f"Expected sink & route entries kept, got {kept}")
+
+        # 2. Provenance confidence tiers: cert_file -> low, web source -> high, generic param -> medium
+        res_conf = self._run_slice(
+            {
+                "certs.py": (
+                    "def verify_cert(cert_file):\n"
+                    "    return open(cert_file).read()\n\n"
+                    "def read_user_file(user_path):\n"
+                    "    return open(user_path).read()\n\n"
+                    "def download(request):\n"
+                    "    return open(request.args.get('p')).read()\n\n"
+                    "def download_env():\n"
+                    "    import os\n"
+                    "    return open(os.getenv('TARGET_FILE')).read()\n\n"
+                    "class CertHelper:\n"
+                    "    def create_cert(self, info, request=False):\n"
+                    "        return open(info).read()\n"
+                )
+            },
+            "python",
+            ["certs.py"],
+        )
+        dc = res_conf.get("data") or res_conf
+        by_method_sinks = {}
+        for s in dc.get("unguarded_sinks", []):
+            by_method_sinks.setdefault(s["method"], []).append(s)
+        self.assertTrue(by_method_sinks.get("verify_cert"))
+        self.assertEqual(by_method_sinks["verify_cert"][0]["confidence"], "low", by_method_sinks["verify_cert"])
+        self.assertTrue(by_method_sinks.get("read_user_file"))
+        self.assertEqual(by_method_sinks["read_user_file"][0]["confidence"], "medium", by_method_sinks["read_user_file"])
+        self.assertTrue(by_method_sinks.get("download"))
+        self.assertEqual(by_method_sinks["download"][0]["confidence"], "high", by_method_sinks["download"])
+
+        flows_c = dc.get("taint_flows", [])
+        cert_flows = [f for f in flows_c if "cert_file" in f.get("source_code", "")]
+        dl_flows = [f for f in flows_c if "request.args.get" in f.get("sink_code", "")]
+        env_flows = [f for f in flows_c if "os.getenv" in f.get("source_code", "")]
+        self.assertTrue(cert_flows, flows_c)
+        self.assertTrue(all(f.get("confidence") == "low" and f.get("source_kind") == "entry_param" for f in cert_flows), cert_flows)
+        self.assertTrue(dl_flows, flows_c)
+        self.assertTrue(all(f.get("confidence") == "high" for f in dl_flows), dl_flows)
+        self.assertTrue(env_flows, flows_c)
+        self.assertTrue(all(f.get("confidence") == "high" and f.get("source_kind") == "explicit_source" for f in env_flows), env_flows)
+        cert_flag_flows = [f for f in flows_c if "create_cert" in f.get("source_code", "")]
+        self.assertTrue(cert_flag_flows, flows_c)
+        self.assertTrue(all(f.get("confidence") != "high" for f in cert_flag_flows), cert_flag_flows)
+
+        # 3. Cross-language ReDoS literal analysis (module-level, multiline, JS vs Go RE2 safe)
+        res_re = self._run_slice(
+            {
+                "patterns.py": (
+                    "import re\n"
+                    'BAD_RE = re.compile(r"(a+)+")\n'
+                    "BAD_RE2 = re.compile(\n"
+                    '    r"(\\s*\\w+)+"\n'
+                    ")\n"
+                    'GOOD_RE = re.compile(r"\\S")\n'
+                    'GOOD_RE2 = re.compile(r"^[a-z0-9_]+$")\n'
+                    'LINEAR_SEP = re.compile(r"([a-z]+(?:-[a-z]+)*)")\n'
+                    "def match_dyn(user_pat, text):\n"
+                    "    return re.search(user_pat, text)\n"
+                )
+            },
+            "python",
+            ["patterns.py"],
+        )
+        re_sinks = (res_re.get("data") or res_re).get("unguarded_sinks", [])
+        re_redos = [s for s in re_sinks if s.get("vuln_type") == "resource_exhaustion"]
+        redos_lits = [s for s in re_redos if s.get("reason") == "redos_literal"]
+        self.assertEqual(len(redos_lits), 2, f"Expected exactly 2 ReDoS literals, got {re_redos}")
+        self.assertTrue(all(s.get("confidence") == "high" for s in redos_lits), redos_lits)
+        self.assertTrue(any(s.get("method") == "match_dyn" and s.get("call") == "re.search" for s in re_redos), re_redos)
+        self.assertFalse(any("GOOD_RE" in s.get("code", "") or "LINEAR_SEP" in s.get("code", "") for s in re_redos), re_redos)
+
+        res_js_re = self._run_slice(
+            {"rx.js": 'function f(s) { return new RegExp("(a|aa)+").test(s); }\n'},
+            "javascript",
+            ["rx.js"],
+        )
+        js_redos = [s for s in (res_js_re.get("data") or res_js_re).get("unguarded_sinks", []) if s.get("reason") == "redos_literal"]
+        self.assertTrue(js_redos, (res_js_re.get("data") or res_js_re).get("unguarded_sinks", []))
+
+        res_go_re = self._run_slice(
+            {"rx.go": 'package main\nimport "regexp"\nfunc f() *regexp.Regexp { return regexp.MustCompile("(a+)+") }\n'},
+            "go",
+            ["rx.go"],
+        )
+        go_redos = [s for s in (res_go_re.get("data") or res_go_re).get("unguarded_sinks", []) if s.get("vuln_type") == "resource_exhaustion"]
+        self.assertEqual(go_redos, [], go_redos)
+
+        # 4. New YAML rules: rmtree, Path.write_text, decompress max_length, lxml resolve_entities=False
+        res_rules = self._run_slice(
+            {
+                "ops.py": (
+                    "import shutil\n"
+                    "from pathlib import Path\n"
+                    "from lxml import etree\n\n"
+                    "def wipe(user_dir):\n"
+                    "    shutil.rmtree(user_dir)\n\n"
+                    "def save(user_path, data):\n"
+                    "    Path(user_path).write_text(data)\n\n"
+                    "def unpack_bad(dec, data):\n"
+                    "    return dec.decompress(data)\n\n"
+                    "def unpack_ok(dec, data):\n"
+                    "    return dec.decompress(data, max_length=1024)\n\n"
+                    "def xml_bad(data):\n"
+                    "    return etree.XML(data)\n\n"
+                    "def xml_ok(data):\n"
+                    "    parser = etree.XMLParser(resolve_entities=False)\n"
+                    "    return etree.XML(data, parser=parser) # resolve_entities=False\n"
+                )
+            },
+            "python",
+            ["ops.py"],
+        )
+        rs = (res_rules.get("data") or res_rules).get("unguarded_sinks", [])
+        self.assertTrue(any(s["method"] == "wipe" and s["unguarded"] for s in rs), rs)
+        self.assertTrue(any(s["method"] == "save" and "write_text" in s["call"] for s in rs), rs)
+        self.assertTrue(any(s["method"] == "unpack_bad" and s["unguarded"] for s in rs), rs)
+        self.assertTrue(any(s["method"] == "unpack_ok" and not s["unguarded"] for s in rs), rs)
+        self.assertTrue(any(s["method"] == "xml_bad" and s["unguarded"] for s in rs), rs)
+        self.assertTrue(any(s["method"] == "xml_ok" and not s["unguarded"] for s in rs), rs)
+
+        # 5. Sibling parity drops form-layout noise while catching missing set_headers on response_serve
+        res_sib = self._run_slice(
+            {
+                "forms.py": (
+                    "class BaseForm: pass\n"
+                    "class FormA(BaseForm):\n"
+                    "    validators = []\n"
+                    "    max_length = 10\n"
+                    "    min_length = 1\n"
+                    "class FormB(BaseForm):\n"
+                    "    validators = []\n"
+                    "    max_length = 10\n"
+                    "    min_length = 1\n"
+                    "class FormC(BaseForm):\n"
+                    "    pass\n"
+                ),
+                "views/peer1.py": "def serve(p):\n    set_headers(p)\n    return send_file(p)\n",
+                "views/peer2.py": "def serve(p):\n    set_headers(p)\n    return send_file(p)\n",
+                "views/target.py": "def serve(p):\n    return send_file(p)\n",
+            },
+            "python",
+            ["forms.py", "views/target.py"],
+            include_sibling_files=10,
+        )
+        sibs = (res_sib.get("data") or res_sib).get("sibling_parity", [])
+        form_sec = [d for d in sibs if d.get("target_class") == "FormC" and d.get("has_security_trait")]
+        self.assertEqual(form_sec, [], f"Form layout words must not trigger [SEC]: {form_sec}")
+        resp_gap = [
+            d for d in sibs
+            if d.get("target_class") == "<response_serve>" and "set_headers" in d.get("missing_common_calls", [])
+        ]
+        self.assertTrue(resp_gap, f"Expected response_serve missing set_headers: {sibs}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -74,7 +74,7 @@ def run_lian(
     cores: int = 1,
     scope_files: list[str] | None = None,
     scope_hops: int = 1,
-    max_scope_files: int = 60,
+    max_scope_files: int = 80,
     entry_methods: list[str] | None = None,
     auto_entry_on_scope: bool = False,
     taint_entry_params: bool = False,

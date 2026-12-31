@@ -484,7 +484,7 @@ class WorkspaceBuilder:
                     scope_files,
                     lang_exts,
                     hops=getattr(self.options, "scope_hops", 1),
-                    max_files=getattr(self.options, "max_scope_files", 60),
+                    max_files=getattr(self.options, "max_scope_files", 80),
                     include_siblings=getattr(self.options, "include_sibling_files", 0),
                     inbound_out=inbound_added,
                 )

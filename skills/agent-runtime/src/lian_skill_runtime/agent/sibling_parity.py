@@ -42,10 +42,12 @@ _GENERIC_CALL_NOISE = frozenset({
     "flush", "debug", "info", "warning", "warn", "error", "exception", "read", "write",
 })
 _SECURITY_PARITY_RE = re.compile(
-    r"(auth|login|perm|admin|staff|csrf|role|policy|valid|check|verify|"
-    r"sanitiz|escap|quote|safe|guard|allow|forbid|deny|throttle|limit|rate|"
-    r"acl|chown|chmod|umask|owner|token|secret|secur|protect|priv|access|restrict|expose|"
-    r"max_length|min_length|validator|header|xframe|frame|csp|cors|origin|cookie|samesite|httponly)",
+    r"(auth|login|perm|admin|staff|csrf|role|policy|verify|"
+    r"sanitiz|escap|quote|safe|guard|forbid|deny|throttle|rate_?limit|"
+    r"acl|chown|chmod|umask|token|secret|secur|protect|priv|access_?control|restrict|"
+    r"header|xframe|csp|cors|origin|cookie|samesite|httponly|content_?disposition|"
+    r"check_(?:auth|perm|access|origin|path|csrf|token|role|admin|owner|user|signature)|"
+    r"validate_(?:auth|perm|access|origin|path|url|host|token|csrf|signature|redirect))",
     re.IGNORECASE,
 )
 _DECORATOR_SEC_RE = re.compile(
@@ -59,6 +61,18 @@ _PERSIST_CREATE_CALLS = frozenset({
 _PERSIST_HARDEN_CALLS = frozenset({
     "manage_permission", "chmod", "chown", "umask", "set_acl", "authorize", "check_permission",
 })
+_RESPONSE_SERVE_CALLS = frozenset({
+    "send_file", "send_from_directory", "FileResponse", "StreamingHttpResponse",
+    "stream_data", "sendFile", "send_data",
+})
+_RESPONSE_HARDEN_CALLS = frozenset({
+    "set_headers", "setHeader", "set_header", "add_header",
+    "content_disposition", "escape", "sanitize",
+})
+_PARITY_CALL_PAIRS = (
+    ("<persistence>", _PERSIST_CREATE_CALLS, _PERSIST_HARDEN_CALLS),
+    ("<response_serve>", _RESPONSE_SERVE_CALLS, _RESPONSE_HARDEN_CALLS),
+)
 
 
 def _is_sec_trait(name: str) -> bool:
@@ -132,6 +146,8 @@ def _extract_persistence_security_parity(
                 target_pdirs.add(pdir)
     if not target_dirs and not target_pdirs:
         return []
+    all_create_calls = frozenset().union(*(c for _, c, _ in _PARITY_CALL_PAIRS))
+    all_harden_calls = frozenset().union(*(h for _, _, h in _PARITY_CALL_PAIRS))
     unit_info: list[tuple[str, str, str, str, set[str], set[str]]] = []
     for unit_id, fp, dpath, pdir in all_units:
         if dpath not in target_dirs and (not pdir or pdir not in target_pdirs):
@@ -144,48 +160,52 @@ def _extract_persistence_security_parity(
                 if stmt is None or str(getattr(stmt, "operation", "") or "") not in ("call_stmt", "object_call_stmt"):
                     continue
                 short = str(getattr(stmt, "name", "") or "").strip().rsplit(".", 1)[-1]
-                if short in _PERSIST_CREATE_CALLS:
+                if short in all_create_calls:
                     create_calls.add(short)
-                elif short in _PERSIST_HARDEN_CALLS:
+                elif short in all_harden_calls:
                     harden_calls.add(short)
         if create_calls or harden_calls:
             unit_info.append((fp, rel_path(fp, root_dir), dpath, pdir, create_calls, harden_calls))
 
     out: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
-    for fp, rel, dpath, pdir, t_create, t_harden in unit_info:
-        if not t_create or not matches_target_file(fp, targets_norm, root_dir):
-            continue
-        req_sibs = max(1, int(min_siblings))
-        by_shared_missing: dict[tuple[str, str], list[str]] = {}
-        for _ofp, orel, odpath, opdir, o_create, o_harden in unit_info:
-            if orel == rel or not o_harden:
+    seen: set[tuple[str, str, str, str]] = set()
+    req_sibs = max(1, int(min_siblings))
+    for pair_label, pair_create, pair_harden in _PARITY_CALL_PAIRS:
+        for fp, rel, dpath, pdir, t_create, t_harden in unit_info:
+            tc = t_create & pair_create
+            th = t_harden & pair_harden
+            if not tc or not matches_target_file(fp, targets_norm, root_dir):
                 continue
-            if odpath != dpath and (not pdir or opdir != pdir):
-                continue
-            shared = sorted(t_create & o_create)
-            missing = sorted(o_harden - t_harden)
-            if not shared or not missing:
-                continue
-            for sh_call in shared[:2]:
-                for ms_call in missing[:4]:
-                    by_shared_missing.setdefault((sh_call, ms_call), []).append(orel)
-        for (sh_call, ms_call), peers in sorted(by_shared_missing.items()):
-            uniq_peers = sorted(set(peers))
-            if len(uniq_peers) < req_sibs:
-                continue
-            key = (rel, sh_call, ms_call)
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append({
-                "file": rel, "target_class": "<persistence>", "base_class": f"<shared_call:{sh_call}>",
-                "sibling_count": len(uniq_peers), "sample_siblings": uniq_peers[:4],
-                "missing_common_attrs": [], "missing_common_methods": [],
-                "missing_common_calls": [ms_call], "has_security_trait": True,
-            })
-            if len(out) >= max_diffs:
-                return out
+            by_shared_missing: dict[tuple[str, str], list[str]] = {}
+            for _ofp, orel, odpath, opdir, o_create, o_harden in unit_info:
+                oh = o_harden & pair_harden
+                if orel == rel or not oh:
+                    continue
+                if odpath != dpath and (not pdir or opdir != pdir):
+                    continue
+                shared = sorted(tc & o_create)
+                missing = sorted(oh - th)
+                if not shared or not missing:
+                    continue
+                for sh_call in shared[:2]:
+                    for ms_call in missing[:4]:
+                        by_shared_missing.setdefault((sh_call, ms_call), []).append(orel)
+            for (sh_call, ms_call), peers in sorted(by_shared_missing.items()):
+                uniq_peers = sorted(set(peers))
+                if len(uniq_peers) < req_sibs:
+                    continue
+                key = (pair_label, rel, sh_call, ms_call)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({
+                    "file": rel, "target_class": pair_label, "base_class": f"<shared_call:{sh_call}>",
+                    "sibling_count": len(uniq_peers), "sample_siblings": uniq_peers[:4],
+                    "missing_common_attrs": [], "missing_common_methods": [],
+                    "missing_common_calls": [ms_call], "has_security_trait": True,
+                })
+                if len(out) >= max_diffs:
+                    return out
     return out
 
 

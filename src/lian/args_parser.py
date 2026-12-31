@@ -52,11 +52,11 @@ class ArgsParser:
             parser.add_argument("--enable-context-budget", action="store_true", help="Enable P3 context budget (per-method/per-entry context limits, default off)")
             parser.add_argument("--scope-files", default=[], action="append", help="Limit analysis to target seed file(s) and their local import neighborhood (repeatable or comma-separated)")
             parser.add_argument("--scope-hops", default=1, type=int, help="Import-expansion hop depth from --scope-files (default: 1)")
-            parser.add_argument("--max-scope-files", default=60, type=int, help="Maximum files included in a scoped slice (default: 60)")
+            parser.add_argument("--max-scope-files", default=80, type=int, help="Maximum files included in a scoped slice (default: 80)")
             parser.add_argument("--include-sibling-files", default=0, type=int, help="Include up to N same-directory sibling files for parity checks (not added as entry seeds)")
             parser.add_argument("--entry-methods", default=[], action="append", help="Extra entry method(s) as method_name or rel/path.py:method_name (repeatable or comma-separated)")
             parser.add_argument("--auto-entry-on-scope", action="store_true", help="Automatically register methods in seed --scope-files as P3 entry points")
-            parser.add_argument("--max-auto-entries", default=40, type=int, help="Maximum auto-discovered entry points when --auto-entry-on-scope is set (0 = unlimited, default: 40)")
+            parser.add_argument("--max-auto-entries", default=60, type=int, help="Maximum auto-discovered entry points when --auto-entry-on-scope is set (0 = unlimited, default: 60)")
             parser.add_argument("--max-entry-seconds", default=0, type=int, help="Override per-entry wall-clock limit in seconds (0 = use config default)")
             parser.add_argument("--max-global-seconds", default=0, type=int, help="Override global P3 wall-clock limit in seconds (0 = unlimited / env default)")
             parser.add_argument("--max-total-context", default=0, type=int, help="Override P3 MAX_TOTAL_CONTEXT budget (0 = use config default)")
@@ -121,11 +121,11 @@ class ArgsParser:
             enable_context_budget = False,
             scope_files = [],
             scope_hops = 1,
-            max_scope_files = 60,
+            max_scope_files = 80,
             include_sibling_files = 0,
             entry_methods = [],
             auto_entry_on_scope = False,
-            max_auto_entries = 40,
+            max_auto_entries = 60,
             max_entry_seconds = 0,
             max_global_seconds = 0,
             max_total_context = 0,

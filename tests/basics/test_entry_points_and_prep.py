@@ -735,7 +735,7 @@ class TestEntryPointsAndPreparation(unittest.TestCase):
             self.assertTrue(is_test_file_path("/tmp/tests/proj/tests/test_a.py", "/tmp/tests/proj"))
             all_missing_attrs = {a for sc in sibs for a in (sc.get("missing_common_attrs") or [])}
             all_missing_calls = {c for sc in sibs for c in (sc.get("missing_common_calls") or [])}
-            self.assertIn("max_length", all_missing_attrs)
+            self.assertNotIn("max_length", all_missing_attrs)
             self.assertTrue(any("secure_headers" in a for a in all_missing_attrs), all_missing_attrs)
             self.assertIn("chmod", all_missing_calls)
             sink_types = {s["vuln_type"] for s in (res.get("unguarded_sinks") or [])}

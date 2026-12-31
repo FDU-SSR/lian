@@ -632,7 +632,7 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--cores", "-c", type=int, default=1)
     analyze.add_argument("--scope-files", action="append", default=[], help="limit analysis to target file(s) and their local import neighborhood")
     analyze.add_argument("--scope-hops", type=int, default=1, help="import-expansion hop depth from --scope-files")
-    analyze.add_argument("--max-scope-files", type=int, default=60, help="maximum files in a scoped slice")
+    analyze.add_argument("--max-scope-files", type=int, default=80, help="maximum files in a scoped slice")
     analyze.add_argument("--entry-methods", action="append", default=[], help="extra entry method(s) as method or path:method")
     analyze.add_argument("--auto-entry-on-scope", action="store_true", help="register methods in seed --scope-files as entries")
     analyze.add_argument("--taint-entry-params", action="store_true", help="treat entry-point formal parameters as taint sources")

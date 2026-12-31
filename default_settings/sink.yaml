@@ -226,6 +226,7 @@
       name: re.compile
       target: ["%arg0"]
       vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
     - operation: call_stmt
       name: mark_safe
       target: ["%arg0"]
@@ -282,14 +283,333 @@
       name: xml.etree.ElementTree.fromstring
       target: ["%arg0"]
       vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
     - operation: object_call_stmt
       name: xml.etree.ElementTree.parse
       target: ["%arg0"]
       vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
     - operation: object_call_stmt
       name: lxml.etree.fromstring
       target: ["%arg0"]
       vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: lxml.etree.parse
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: lxml.etree.XML
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: xml.dom.minidom.parseString
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: xml.dom.minidom.parse
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: xml.sax.parseString
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: xml.sax.parse
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: etree.fromstring
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: etree.parse
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: etree.XML
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: minidom.parseString
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: minidom.parse
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: sax.parseString
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: sax.parse
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["defusedxml", "resolve_entities=False"]
+    - operation: object_call_stmt
+      name: os.unlink
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.remove
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.makedirs
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.rmdir
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.chmod
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.chown
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: shutil.rmtree
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: io.open
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: codecs.open
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.rename
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.replace
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: shutil.move
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: shutil.copy
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: shutil.copy2
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: shutil.copyfile
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: shutil.copytree
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: Path.open
+      target: ["%receiver"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.write_text"
+      target: ["%receiver"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.write_bytes"
+      target: ["%receiver"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.read_text"
+      target: ["%receiver"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.read_bytes"
+      target: ["%receiver"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.unlink"
+      target: ["%receiver"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: "%anyname.rmdir"
+      target: ["%receiver"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: asyncio.create_subprocess_shell
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: asyncio.create_subprocess_exec
+      target: ["%arg0"]
+      vuln_type: command_injection
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: os.spawnv
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: os.spawnvp
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: os.spawnl
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: os.execve
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: os.execvpe
+      target: ["%arg0"]
+      vuln_type: command_injection
+    - operation: object_call_stmt
+      name: requests.put
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: requests.delete
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: requests.patch
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: requests.head
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: httpx.put
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: httpx.delete
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: httpx.request
+      target: ["%arg1"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: urllib.request.urlretrieve
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: urllib.request.Request
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: urllib3.PoolManager.request
+      target: ["%arg1"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: requests.Session.request
+      target: ["%arg1"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: httpx.Client.request
+      target: ["%arg1"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: httpx.AsyncClient.request
+      target: ["%arg1"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: http.client.HTTPConnection
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: http.client.HTTPSConnection
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: yaml.unsafe_load
+      target: ["%arg0"]
+      vuln_type: insecure_deserialization
+    - operation: object_call_stmt
+      name: yaml.full_load
+      target: ["%arg0"]
+      vuln_type: insecure_deserialization
+    - operation: object_call_stmt
+      name: shelve.open
+      target: ["%arg0"]
+      vuln_type: insecure_deserialization
+    - operation: object_call_stmt
+      name: jsonpickle.decode
+      target: ["%arg0"]
+      vuln_type: insecure_deserialization
+    - operation: object_call_stmt
+      name: dill.loads
+      target: ["%arg0"]
+      vuln_type: insecure_deserialization
+    - operation: object_call_stmt
+      name: cloudpickle.loads
+      target: ["%arg0"]
+      vuln_type: insecure_deserialization
+    - operation: call_stmt
+      name: HTMLResponse
+      target: ["%arg0"]
+      vuln_type: xss
+    - operation: object_call_stmt
+      name: cherrypy.HTTPRedirect
+      target: ["%arg0"]
+      vuln_type: open_redirect
+    - operation: object_call_stmt
+      name: web.HTTPFound
+      target: ["%arg0"]
+      vuln_type: open_redirect
+    - operation: object_call_stmt
+      name: web.HTTPMovedPermanently
+      target: ["%arg0"]
+      vuln_type: open_redirect
+    - operation: object_call_stmt
+      name: re.match
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: re.search
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: re.fullmatch
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: re.sub
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: re.findall
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: "%anyname.decompress"
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_flags: ["max_length"]
 
 - lang: javascript
   rules:
@@ -506,6 +826,83 @@
       name: crypto.createHash
       target: ["%arg0"]
       vuln_type: weak_crypto
+    - operation: object_call_stmt
+      name: fs.rm
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.rmSync
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.rmdir
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.rmdirSync
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.rename
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.renameSync
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.copyFile
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.copyFileSync
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: new_object
+      name: RegExp
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: zlib.gunzip
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_flags: ["maxOutputLength"]
+    - operation: object_call_stmt
+      name: zlib.gunzipSync
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_flags: ["maxOutputLength"]
+    - operation: object_call_stmt
+      name: zlib.inflate
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_flags: ["maxOutputLength"]
+    - operation: object_call_stmt
+      name: zlib.inflateSync
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_flags: ["maxOutputLength"]
+    - operation: object_call_stmt
+      name: axios.put
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: axios.delete
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: axios.request
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: http.get
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: https.get
+      target: ["%arg0"]
+      vuln_type: ssrf
 
 - lang: typescript
   rules:
@@ -722,6 +1119,83 @@
       name: crypto.createHash
       target: ["%arg0"]
       vuln_type: weak_crypto
+    - operation: object_call_stmt
+      name: fs.rm
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.rmSync
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.rmdir
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.rmdirSync
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.rename
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.renameSync
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.copyFile
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.copyFileSync
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: new_object
+      name: RegExp
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: zlib.gunzip
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_flags: ["maxOutputLength"]
+    - operation: object_call_stmt
+      name: zlib.gunzipSync
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_flags: ["maxOutputLength"]
+    - operation: object_call_stmt
+      name: zlib.inflate
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_flags: ["maxOutputLength"]
+    - operation: object_call_stmt
+      name: zlib.inflateSync
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_flags: ["maxOutputLength"]
+    - operation: object_call_stmt
+      name: axios.put
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: axios.delete
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: axios.request
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: http.get
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: https.get
+      target: ["%arg0"]
+      vuln_type: ssrf
 
 - lang: java
   rules:
@@ -925,6 +1399,7 @@
       name: regexp.Compile
       target: ["%arg0"]
       vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
     - operation: object_call_stmt
       name: md5.New
       target: []
@@ -933,6 +1408,27 @@
       name: sha1.New
       target: []
       vuln_type: weak_crypto
+    - operation: object_call_stmt
+      name: os.Rename
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.Chmod
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: os.MkdirAll
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: regexp.MustCompile
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: http.NewRequest
+      target: ["%arg1"]
+      vuln_type: ssrf
 
 - lang: php
   rules:
@@ -1054,10 +1550,42 @@
       name: preg_match
       target: ["%arg0"]
       vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
     - operation: call_stmt
       name: simplexml_load_string
       target: ["%arg0"]
       vuln_type: xxe
+    - operation: call_stmt
+      name: rmdir
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: call_stmt
+      name: rename
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: call_stmt
+      name: copy
+      target: ["%arg0", "%arg1"]
+      vuln_type: path_traversal
+    - operation: call_stmt
+      name: chmod
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: call_stmt
+      name: preg_replace
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: call_stmt
+      name: preg_match_all
+      target: ["%arg0"]
+      vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: DOMDocument.loadXML
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["LIBXML_NONET"]
 
 - lang: c
   rules:
@@ -1317,6 +1845,32 @@
       name: Regexp.new
       target: ["%arg0"]
       vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: FileUtils.rm_rf
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: FileUtils.rm_r
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: FileUtils.mkdir_p
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: Net::HTTP.get
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: HTTParty.get
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: Nokogiri::XML
+      target: ["%arg0"]
+      vuln_type: xxe
+      safe_flags: ["NONET"]
 
 - lang: rust
   rules:
@@ -1422,3 +1976,20 @@
       name: Regex.new
       target: ["%arg0"]
       vuln_type: resource_exhaustion
+      safe_if_const_args: ["%arg0"]
+    - operation: object_call_stmt
+      name: fs.create_dir_all
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: fs.remove_dir
+      target: ["%arg0"]
+      vuln_type: path_traversal
+    - operation: object_call_stmt
+      name: reqwest.Client.get
+      target: ["%arg0"]
+      vuln_type: ssrf
+    - operation: object_call_stmt
+      name: reqwest.Client.post
+      target: ["%arg0"]
+      vuln_type: ssrf

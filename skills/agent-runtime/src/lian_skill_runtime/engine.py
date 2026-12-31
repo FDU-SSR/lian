@@ -277,7 +277,7 @@ def run_analysis(path: str, language: str, results: str, options: dict, scan: di
             command.extend(("--scope-files", sf))
         if scope_files:
             command.extend(("--scope-hops", str(max(0, int(options.get("scope_hops", 1))))))
-            command.extend(("--max-scope-files", str(max(1, int(options.get("max_scope_files", 60))))))
+            command.extend(("--max-scope-files", str(max(1, int(options.get("max_scope_files", 80))))))
             inc_sibs = int(options.get("include_sibling_files", 0) or 0)
             if inc_sibs > 0:
                 command.extend(("--include-sibling-files", str(inc_sibs)))

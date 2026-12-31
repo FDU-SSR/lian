@@ -1,7 +1,7 @@
 #! /usr/bin/env python3
 import json
 import math
-import os, re, sys
+import os, re, sys, time
 from collections import deque
 
 import lian.config.config as config
@@ -1906,10 +1906,17 @@ class TaintAnalysis:
         return os.path.basename(path) or path
 
     def print_and_write_flows(self, flows):
+        from lian.taint.guard_analysis import enrich_flow_with_guards
+
         quiet = getattr(self.options, "quiet", False)
         output_format = getattr(self.options, "output_format", "text")
         flow_json = []
         summary_entries = []
+        dom_cache = {}
+        line_cache = {}
+        callee_guard_cache = {}
+        web_cache = {}
+        sh_cache = {}
         for each_flow in flows:
             source_stmt = self.loader.get_stmt_gir(each_flow.source_stmt_id)
             source_gir = get_gir_str(source_stmt) if source_stmt is not None else ""
@@ -1986,8 +1993,15 @@ class TaintAnalysis:
                 "data_flow": path_parent_sink_file_node_list,
                 "vuln_type": each_flow.vuln_type,
             }
-            from lian.taint.guard_analysis import enrich_flow_with_guards
-            item = enrich_flow_with_guards(self.loader, item)
+            item = enrich_flow_with_guards(
+                self.loader,
+                item,
+                dom_cache=dom_cache,
+                line_cache=line_cache,
+                callee_guard_cache=callee_guard_cache,
+                web_cache=web_cache,
+                sh_cache=sh_cache,
+            )
             flow_json.append(item)
             summary_entries.append((item, source_method_name))
 
@@ -2085,7 +2099,17 @@ class TaintAnalysis:
         if not summary_map:
             can_prefilter = False
         entry_candidates = sorted(bundle_map.keys()) if bundle_map else self.loader.get_all_method_ids()
+        max_gs = int(getattr(self.options, "max_global_seconds", 0) or getattr(config, "MAX_GLOBAL_ANALYSIS_SECONDS", 0) or 0)
+        taint_cap = max(15, max_gs // 2) if max_gs > 0 else 0
+        taint_start = time.monotonic()
         for method_id in entry_candidates:
+            if taint_cap > 0 and (time.monotonic() - taint_start) > taint_cap:
+                print(
+                    f"[WARNING]: [TaintCap] Phase IV analysis exceeded {taint_cap}s "
+                    f"({time.monotonic() - taint_start:.1f}s elapsed); stopping remaining entries gracefully",
+                    file=sys.stderr,
+                )
+                break
             if can_prefilter:
                 summary = summary_map.get(method_id)
                 if summary is not None:

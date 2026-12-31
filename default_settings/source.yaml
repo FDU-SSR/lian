@@ -53,6 +53,44 @@
       name: request.headers.get
     - operation: object_call_stmt
       name: request.cookies.get
+    - operation: field_read
+      name: cherrypy.request.params
+    - operation: field_read
+      name: cherrypy.request.headers
+    - operation: field_read
+      name: cherrypy.request.body
+    - operation: field_read
+      name: cherrypy.request.cookie
+    - operation: field_read
+      name: request.GET
+    - operation: field_read
+      name: request.POST
+    - operation: field_read
+      name: request.META
+    - operation: field_read
+      name: request.path_params
+    - operation: field_read
+      name: request.rel_url
+    - operation: field_read
+      name: request.match_info
+    - operation: field_read
+      name: REQUEST.form
+    - operation: object_call_stmt
+      name: request.post
+    - operation: object_call_stmt
+      name: request.text
+    - operation: object_call_stmt
+      name: request.read
+    - operation: object_call_stmt
+      name: self.get_argument
+    - operation: object_call_stmt
+      name: self.get_query_argument
+    - operation: object_call_stmt
+      name: self.get_body_argument
+    - operation: object_call_stmt
+      name: self.get_arguments
+    - operation: object_call_stmt
+      name: REQUEST.get
 
 - lang: javascript
   rules:
@@ -68,6 +106,18 @@
       name: req.headers
     - operation: field_read
       name: req.cookies
+    - operation: field_read
+      name: req.originalUrl
+    - operation: field_read
+      name: req.url
+    - operation: field_read
+      name: req.path
+    - operation: field_read
+      name: req.files
+    - operation: object_call_stmt
+      name: req.get
+    - operation: object_call_stmt
+      name: req.header
     - operation: field_read
       name: window.location
     - operation: field_read
@@ -89,6 +139,18 @@
       name: req.headers
     - operation: field_read
       name: req.cookies
+    - operation: field_read
+      name: req.originalUrl
+    - operation: field_read
+      name: req.url
+    - operation: field_read
+      name: req.path
+    - operation: field_read
+      name: req.files
+    - operation: object_call_stmt
+      name: req.get
+    - operation: object_call_stmt
+      name: req.header
     - operation: field_read
       name: window.location
     - operation: field_read
@@ -145,6 +207,16 @@
       name: c.GetRawData
     - operation: object_call_stmt
       name: c.PostFormMap
+    - operation: object_call_stmt
+      name: r.PostFormValue
+    - operation: object_call_stmt
+      name: r.Cookie
+    - operation: object_call_stmt
+      name: c.Cookie
+    - operation: field_read
+      name: r.URL.Path
+    - operation: field_read
+      name: c.Request.Header
     - operation: field_read
       name: r.Body
 
@@ -176,6 +248,12 @@
       name: request.file
     - operation: object_call_stmt
       name: request.header
+    - operation: object_call_stmt
+      name: request.cookie
+    - operation: object_call_stmt
+      name: request.post
+    - operation: object_call_stmt
+      name: request.get
 
 - lang: c
   rules:
@@ -229,6 +307,12 @@
       name: request.raw_post
     - operation: field_read
       name: request.query_parameters
+    - operation: field_read
+      name: request.cookies
+    - operation: field_read
+      name: request.path
+    - operation: field_read
+      name: request.fullpath
     - operation: array_read
       name: ENV
 
@@ -256,3 +340,9 @@
       name: web.Bytes
     - operation: object_call_stmt
       name: req.match_info
+    - operation: object_call_stmt
+      name: req.uri
+    - operation: object_call_stmt
+      name: req.path
+    - operation: object_call_stmt
+      name: req.cookie

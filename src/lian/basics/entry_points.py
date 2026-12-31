@@ -6,7 +6,14 @@ import dataclasses
 from lian.util import util
 from lian.config import config
 from lian.util.loader import Loader
-from lian.taint.guard_analysis import loader_get
+from lian.taint.guard_analysis import (
+    _WEB_ROUTE_DEC_RE,
+    _unit_lang,
+    is_web_param_decl,
+    loader_get,
+    resolve_file_path,
+    sink_short_names_for_lang,
+)
 from lian.config.constants import (LIAN_SYMBOL_KIND)
 
 _AUTO_SKIP_DUNDER_METHODS = frozenset({
@@ -404,11 +411,21 @@ class EntryPointGenerator:
             return
 
         explicit_ids = set(getattr(self, "_explicit_entry_ids", ()) or ())
+        pinned_names = {
+            (self._auto_entry_meta.get(int(mid), ("", ""))[0] or str(loader.convert_method_id_to_method_name(mid) or "")).strip()
+            for mid in explicit_ids
+        }
+        pinned_names.discard("")
         callers_for_name = {}
         unit_by_mid = {}
         cls_by_mid = {}
         fanout = {}
         body_size = {}
+        calls_pinned = {}
+        has_sink_or_route = {}
+        unit_sink_names = {}
+        unit_fp = {}
+        line_cache = {}
         sh_loaded_uids = set()
         for mid in self.entry_point_results:
             imid = int(mid)
@@ -417,6 +434,9 @@ class EntryPointGenerator:
             unit_by_mid[imid] = uid
             if uid >= 0 and uid not in sh_loaded_uids:
                 sh_loaded_uids.add(uid)
+                fp = resolve_file_path(loader, uid)
+                unit_fp[uid] = fp
+                unit_sink_names[uid] = sink_short_names_for_lang(_unit_lang(loader, uid, fp))
                 sh = loader_get(loader, "get_unit_scope_hierarchy", uid, default=())
                 cids = {
                     int(r.stmt_id)
@@ -431,6 +451,10 @@ class EntryPointGenerator:
             imid = int(mid)
             uid = unit_by_mid.get(imid, -1)
             caller_cls = cls_by_mid.get(imid, -1)
+            sink_names = unit_sink_names.get(uid, ())
+            _mname, mattrs = self._auto_entry_meta.get(imid, ("", ""))
+            calls_pinned[imid] = False
+            has_sink_or_route[imid] = bool(mattrs and _WEB_ROUTE_DEC_RE.search(str(mattrs)))
             callees = loader_get(loader, "get_method_internal_callees", mid, default=())
             fanout[imid] = len(callees)
             for item in callees:
@@ -440,8 +464,30 @@ class EntryPointGenerator:
                 stmt = loader.get_stmt_gir(int(sid))
                 raw_name = str(getattr(stmt, "name", "") or "").strip() if stmt is not None else ""
                 if raw_name:
-                    callers_for_name.setdefault((uid, caller_cls, raw_name.rsplit(".", 1)[-1]), set()).add(imid)
-            body_size[imid] = len(loader_get(loader, "convert_method_id_to_stmt_ids", mid, default=()))
+                    short = raw_name.rsplit(".", 1)[-1]
+                    callers_for_name.setdefault((uid, caller_cls, short), set()).add(imid)
+                    if short in pinned_names:
+                        calls_pinned[imid] = True
+                    if sink_names and short in sink_names:
+                        has_sink_or_route[imid] = True
+            sids = loader_get(loader, "convert_method_id_to_stmt_ids", mid, default=())
+            body_size[imid] = len(sids)
+            if not has_sink_or_route[imid]:
+                fp = unit_fp.get(uid, "")
+                p_idx = 0
+                for msid in list(sids)[:16]:
+                    st = loader.get_stmt_gir(int(msid))
+                    if st is None or str(getattr(st, "operation", "") or "") != "parameter_decl":
+                        continue
+                    pname = str(getattr(st, "name", "") or "").strip().lower()
+                    if pname in ("self", "cls", "this", "%this", ""):
+                        continue
+                    if is_web_param_decl(st, fp, line_cache, p_idx):
+                        has_sink_or_route[imid] = True
+                        break
+                    p_idx += 1
+                    if p_idx > 1:
+                        break
 
         pinned = []
         auto_kept = []
@@ -466,16 +512,24 @@ class EntryPointGenerator:
                 for mid in sorted(self.entry_point_results)
             ]
 
-        max_entries = int(getattr(self.options, "max_auto_entries", 40) or 0)
+        max_entries = int(getattr(self.options, "max_auto_entries", 60) or 0)
         if max_entries > 0 and len(auto_kept) > max_entries:
             def _rank(item):
                 mid, mname, attrs = item
                 is_dunder = mname.startswith("__") and mname.endswith("__")
                 is_private = mname.startswith("_") and not is_dunder
                 has_dec = bool(attrs and str(attrs).strip() and str(attrs).strip() != "[]")
-                # Public/decorated orchestrators with calls first, then larger bodies, then private helpers.
+                # Prioritize callers of pinned entries and sink/route handlers before generic orchestrators.
                 tier = 0 if (not is_private and not is_dunder) else (1 if is_dunder and mname == "__init__" else 2)
-                return (tier, 0 if has_dec else 1, -fanout.get(mid, 0), -body_size.get(mid, 0), mid)
+                return (
+                    0 if calls_pinned.get(mid) else 1,
+                    0 if has_sink_or_route.get(mid) else 1,
+                    tier,
+                    0 if has_dec else 1,
+                    -fanout.get(mid, 0),
+                    -body_size.get(mid, 0),
+                    mid,
+                )
 
             auto_kept.sort(key=_rank)
             auto_kept = auto_kept[:max_entries]
